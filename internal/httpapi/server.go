@@ -1,0 +1,256 @@
+// Package httpapi wires LongMorse's HTTP endpoints, middleware, static PWA
+// delivery, and central domain-error mapping.
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"net/netip"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LongMorse/LongMorse/internal/apperr"
+	"github.com/LongMorse/LongMorse/internal/auth"
+	"github.com/LongMorse/LongMorse/internal/authz"
+	"github.com/LongMorse/LongMorse/internal/config"
+	"github.com/LongMorse/LongMorse/internal/obs"
+	"github.com/LongMorse/LongMorse/internal/pluginproxy"
+	"github.com/LongMorse/LongMorse/internal/store"
+	"github.com/google/uuid"
+)
+
+const mainDocCSP = "default-src 'self'; script-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'"
+
+// Options configures the HTTP server dependencies and policy limits.
+type Options struct {
+	Users              store.UserStore
+	Sessions           store.SessionStore
+	Grants             store.GrantStore
+	Sync               store.SyncStore
+	Hasher             *auth.PasswordHasher
+	Manifests          *pluginproxy.ManifestCache
+	Proxy              *pluginproxy.Proxy
+	Logger             *obs.Logger
+	Plugins            config.PluginsConfig
+	TrustedProxies     []netip.Prefix
+	MaxActiveThreads   int
+	InsecureDevCookies bool
+	StaticFS           fs.FS
+	Clock              func() time.Time
+}
+
+// Server serves LongMorse's public HTTP listener on :8080.
+type Server struct {
+	users            store.UserStore
+	sessions         store.SessionStore
+	grants           store.GrantStore
+	syncStore        store.SyncStore
+	hasher           *auth.PasswordHasher
+	sessionMgr       *auth.SessionManager
+	authorizer       *authz.Authorizer
+	manifests        *pluginproxy.ManifestCache
+	proxy            *pluginproxy.Proxy
+	logger           *obs.Logger
+	trustedProxies   []netip.Prefix
+	maxActiveThreads int
+	staticFS         fs.FS
+	now              func() time.Time
+
+	loginIPLimiter   *auth.Limiter
+	loginUserLimiter *auth.Limiter
+	pwChangeLimiter  *auth.Limiter
+	syncUserLimiter  *auth.Limiter
+
+	pluginsMu sync.RWMutex
+	plugins   config.PluginsConfig
+
+	mux *http.ServeMux
+}
+
+type appHandler func(w http.ResponseWriter, r *http.Request) error
+
+// NewServer constructs a fully wired HTTP API Server.
+func NewServer(opts Options) *Server {
+	clock := opts.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	maxThreads := opts.MaxActiveThreads
+	if maxThreads <= 0 {
+		maxThreads = config.DefaultMaxActiveThreads
+	}
+
+	s := &Server{
+		users:            opts.Users,
+		sessions:         opts.Sessions,
+		grants:           opts.Grants,
+		syncStore:        opts.Sync,
+		hasher:           opts.Hasher,
+		sessionMgr:       auth.NewSessionManager(opts.Sessions, opts.InsecureDevCookies).WithClock(clock),
+		authorizer:       authz.NewAuthorizer(opts.Grants),
+		manifests:        opts.Manifests,
+		proxy:            opts.Proxy,
+		logger:           opts.Logger,
+		trustedProxies:   opts.TrustedProxies,
+		maxActiveThreads: maxThreads,
+		staticFS:         opts.StaticFS,
+		now:              clock,
+		loginIPLimiter:   auth.NewLimiter(config.LoginRatePerMinPerIP, config.LoginBurstPerIP).WithClock(clock),
+		loginUserLimiter: auth.NewLimiter(config.LoginRatePerMinPerUser, config.LoginBurstPerUser).WithClock(clock),
+		pwChangeLimiter:  auth.NewLimiter(config.PasswordChangeRatePerMin, config.PasswordChangeRatePerMin).WithClock(clock),
+		syncUserLimiter:  auth.NewLimiter(config.SyncRatePerMinPerUser, config.SyncBurstPerUser).WithClock(clock),
+		plugins:          opts.Plugins,
+		mux:              http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+// ReloadPlugins atomically swaps the active plugins.json policy and flushes plugin caches.
+func (s *Server) ReloadPlugins(cfg config.PluginsConfig) {
+	s.pluginsMu.Lock()
+	s.plugins = cfg
+	s.pluginsMu.Unlock()
+	if s.manifests != nil {
+		s.manifests.InvalidateAll()
+	}
+	if s.proxy != nil {
+		s.proxy.InvalidateConnections()
+	}
+}
+
+func (s *Server) currentPlugins() config.PluginsConfig {
+	s.pluginsMu.RLock()
+	defer s.pluginsMu.RUnlock()
+	return s.plugins
+}
+
+// Handler returns the root http.Handler wrapped with request ID and nosniff middleware.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+		if reqID == "" || len(reqID) > 128 {
+			reqID = uuid.NewString()
+		}
+		ctx := obs.WithRequestID(r.Context(), reqID)
+		w.Header().Set("X-Request-ID", reqID)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		s.mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.Handle("GET /healthz", s.adapt(s.handleHealthz))
+	s.mux.Handle("POST /auth/login", s.adapt(s.handleLogin))
+	s.mux.Handle("POST /auth/logout", s.adapt(s.handleLogout))
+	s.mux.Handle("POST /auth/password", s.adapt(s.handleChangePassword))
+	s.mux.Handle("GET /api/me/bootstrap", s.adapt(s.handleBootstrap))
+
+	s.mux.Handle("GET /api/sync/settings", s.adapt(s.handleGetSettings))
+	s.mux.Handle("PUT /api/sync/settings", s.adapt(s.handlePutSettings))
+	s.mux.Handle("GET /api/sync/threads", s.adapt(s.handleListThreads))
+	s.mux.Handle("GET /api/sync/threads/{id}", s.adapt(s.handleGetThread))
+	s.mux.Handle("PUT /api/sync/threads/{id}", s.adapt(s.handlePutThread))
+	s.mux.Handle("DELETE /api/sync/threads/{id}", s.adapt(s.handleDeleteThread))
+
+	s.mux.Handle("GET /plugins/{id}/api/browse", s.adapt(s.handlePluginBrowse))
+	s.mux.Handle("GET /plugins/{id}/api/search", s.adapt(s.handlePluginSearch))
+	s.mux.Handle("GET /plugins/{id}/api/content/{unitId...}", s.adapt(s.handlePluginContent))
+	s.mux.Handle("GET /plugins/{id}/client/{hash}/{path...}", s.adapt(s.handlePluginClientAsset))
+
+	s.mux.Handle("GET /", s.adapt(s.handleStatic))
+}
+
+func (s *Server) adapt(fn appHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := fn(w, r)
+		if err == nil {
+			return
+		}
+		if apperr.IsClientCanceled(err) {
+			return
+		}
+		reqID := obs.RequestIDFromContext(r.Context())
+		mapped := apperr.WriteJSON(w, err, reqID)
+		if mapped.Internal && s.logger != nil {
+			s.logger.Error("unhandled_http_error", "requestId", reqID, "method", r.Method, "path", r.URL.Path, "error", err.Error())
+		}
+	})
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) error {
+	return writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) error {
+	if s.staticFS == nil {
+		return apperr.NotFound("not found")
+	}
+	cleaned := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if cleaned == "" {
+		cleaned = "index.html"
+	}
+	if path.Base(cleaned) == ".gitkeep" || strings.HasPrefix(path.Base(cleaned), ".") {
+		return apperr.NotFound("not found")
+	}
+
+	raw, err := fs.ReadFile(s.staticFS, cleaned)
+	if err != nil {
+		return apperr.NotFound("not found")
+	}
+
+	ext := path.Ext(cleaned)
+	ct := mime.TypeByExtension(ext)
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	if strings.HasPrefix(ct, "text/html") || cleaned == "index.html" {
+		w.Header().Set("Content-Security-Policy", mainDocCSP)
+		if ct == "application/octet-stream" {
+			ct = "text/html; charset=utf-8"
+		}
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw) //nolint:errcheck // response write errors handled by http.Server
+	return nil
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return apperr.PayloadTooLarge(fmt.Sprintf("request body exceeds %d byte limit", maxBytes))
+		}
+		return apperr.InvalidInput("invalid_json", "malformed JSON request body")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return apperr.PayloadTooLarge(fmt.Sprintf("request body exceeds %d byte limit", maxBytes))
+		}
+		return apperr.InvalidInput("invalid_json", "unexpected trailing JSON data")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal response JSON: %w", err)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw) //nolint:errcheck // response write errors handled by http.Server
+	return nil
+}

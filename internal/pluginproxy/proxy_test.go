@@ -1,0 +1,309 @@
+package pluginproxy_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/LongMorse/LongMorse/contracts"
+	"github.com/LongMorse/LongMorse/internal/apperr"
+	"github.com/LongMorse/LongMorse/internal/authz"
+	"github.com/LongMorse/LongMorse/internal/config"
+	"github.com/LongMorse/LongMorse/internal/obs"
+	"github.com/LongMorse/LongMorse/internal/pluginproxy"
+	"github.com/LongMorse/LongMorse/internal/store"
+)
+
+func buildManifestJSON(id, workerPath, workerHash string, minSchema int, requiresAuth bool) []byte {
+	m := map[string]any{
+		"apiVersion":                   1,
+		"id":                           id,
+		"version":                      "0.1.0",
+		"displayName":                  "Test Plugin",
+		"minCoreDocumentSchemaVersion": minSchema,
+		"maxCoreDocumentSchemaVersion": 1,
+		"requiresAuthenticatedUser":    requiresAuth,
+		"capabilities": map[string]any{
+			"browse":          true,
+			"search":          true,
+			"localExtensions": []string{".txt"},
+			"userCleanup":     false,
+		},
+	}
+	if workerPath != "" {
+		m["clientPlugin"] = map[string]any{
+			"entry":  workerPath,
+			"sha256": workerHash,
+			"assets": []string{workerPath},
+		}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func mustLoadAtomicString(t *testing.T, v *atomic.Value) string {
+	t.Helper()
+	s, ok := v.Load().(string)
+	if !ok {
+		t.Fatalf("expected string in atomic.Value")
+	}
+	return s
+}
+
+func mustWriteTestResp(t *testing.T, w http.ResponseWriter, b []byte) {
+	t.Helper()
+	if _, err := w.Write(b); err != nil {
+		t.Errorf("write test response: %v", err)
+	}
+}
+
+func TestManifestCacheETagCompatibilityAndRewrite(t *testing.T) {
+	ctx := context.Background()
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	var logBuf bytes.Buffer
+	logger := obs.NewLogger(&logBuf)
+
+	var manifestHits atomic.Int32
+	var manifestID atomic.Value
+	manifestID.Store("sample-text")
+	workerHash := sha256Hex("console.log('worker v1');")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/manifest" {
+			http.NotFound(w, r)
+			return
+		}
+		manifestHits.Add(1)
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		id := mustLoadAtomicString(t, &manifestID)
+		mustWriteTestResp(t, w, buildManifestJSON(id, "/v1/client/worker.v1.js", workerHash, 1, false))
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	cache := pluginproxy.NewManifestCache(validator, logger).WithClock(func() time.Time { return now })
+	cfg := config.PluginConfig{ID: "sample-text", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+
+	st := cache.Get(ctx, cfg)
+	if st.Status != pluginproxy.StatusReady || st.BundleHash != workerHash[:16] {
+		t.Fatalf("unexpected manifest state: %+v", st)
+	}
+
+	// Second Get within TTL uses cache without network hit.
+	_ = cache.Get(ctx, cfg)
+	if manifestHits.Load() != 1 {
+		t.Fatalf("expected 1 manifest hit within TTL, got %d", manifestHits.Load())
+	}
+
+	// After TTL, Refresh/Get sends If-None-Match and handles 304.
+	now = now.Add(config.ManifestReadyTTL + time.Second)
+	st2 := cache.Get(ctx, cfg)
+	if st2.Status != pluginproxy.StatusReady || manifestHits.Load() != 2 {
+		t.Fatalf("expected 304 refresh hit=2, got status=%s hits=%d", st2.Status, manifestHits.Load())
+	}
+
+	rewritten := pluginproxy.RewriteClientPlugin("sample-text", st2.Manifest.ClientPlugin)
+	wantEntry := "/plugins/sample-text/client/" + workerHash[:16] + "/worker.v1.js"
+	if rewritten == nil || rewritten.Entry != wantEntry {
+		t.Fatalf("RewriteClientPlugin = %+v, want entry %q", rewritten, wantEntry)
+	}
+
+	// Mismatched manifest.id vs plugins.json.id -> StatusIncompatible.
+	manifestID.Store("different-id")
+	cache.InvalidateAll()
+	stBad := cache.Get(ctx, cfg)
+	if stBad.Status != pluginproxy.StatusIncompatible {
+		t.Fatalf("expected StatusIncompatible when manifest.id != cfg.id, got %+v", stBad)
+	}
+}
+
+func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+
+	hashV1 := sha256Hex("worker-v1")
+	hashV2 := sha256Hex("worker-v2")
+	var currentHash atomic.Value
+	currentHash.Store(hashV1)
+	var currentWorker atomic.Value
+	currentWorker.Store("worker.v1.js")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/manifest":
+			h := mustLoadAtomicString(t, &currentHash)
+			wp := mustLoadAtomicString(t, &currentWorker)
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, buildManifestJSON("sample-text", "/v1/client/"+wp, h, 1, false))
+		case "/v1/browse":
+			if r.Header.Get("X-LongMorse-Evil") != "" {
+				t.Fatalf("inbound X-LongMorse-* header not stripped")
+			}
+			if r.Header.Get("X-LongMorse-User-Id") != "u-1" || r.Header.Get("X-LongMorse-Role") != "user" {
+				t.Fatalf("unexpected injected identity headers: uid=%q role=%q",
+					r.Header.Get("X-LongMorse-User-Id"), r.Header.Get("X-LongMorse-Role"))
+			}
+			if r.Header.Get("X-LongMorse-Language") != "es-MX" {
+				t.Fatalf("expected X-LongMorse-Language=es-MX, got %q", r.Header.Get("X-LongMorse-Language"))
+			}
+			if r.URL.Query().Get("sample-text.edition") != "classic" {
+				t.Fatalf("expected content-variant query param forwarded, got %q", r.URL.RawQuery)
+			}
+			http.SetCookie(w, &http.Cookie{Name: "evil", Value: "1"})
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, []byte(`{"nodes":[]}`))
+		case "/v1/search":
+			w.Header().Set("Location", "http://169.254.169.254/latest")
+			w.WriteHeader(http.StatusFound)
+		case "/v1/content/book/part-1/ch-2":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			mustWriteTestResp(t, w, []byte("chapter body"))
+		case "/v1/client/worker.v1.js":
+			wp := mustLoadAtomicString(t, &currentWorker)
+			if wp != "worker.v1.js" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			mustWriteTestResp(t, w, []byte("export default 1;"))
+		case "/v1/client/badmime.js":
+			w.Header().Set("Content-Type", "text/html")
+			mustWriteTestResp(t, w, []byte("<script>alert(1)</script>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "sample-text", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	// Browse: header stripping/injection, Accept-Language fallback, content-variant query param, Set-Cookie strip.
+	reqBrowse := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/api/browse?sample-text.edition=classic", nil)
+	reqBrowse.Header.Set("X-LongMorse-Evil", "spoof")
+	reqBrowse.Header.Set("X-LongMorse-User-Id", "spoof-uid")
+	reqBrowse.Header.Set("Accept-Language", "es-MX, en;q=0.8")
+	recBrowse := httptest.NewRecorder()
+	if err := proxy.ProxyBrowse(recBrowse, reqBrowse, cfg, user, "req-b"); err != nil {
+		t.Fatalf("ProxyBrowse: %v", err)
+	}
+	if recBrowse.Code != http.StatusOK || recBrowse.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("unexpected browse status=%d set-cookie=%q", recBrowse.Code, recBrowse.Header().Get("Set-Cookie"))
+	}
+
+	// Search returning 3xx redirect must fail with 502 ErrUpstreamBadGateway.
+	reqSearch := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/api/search?q=test", nil)
+	recSearch := httptest.NewRecorder()
+	if err := proxy.ProxySearch(recSearch, reqSearch, cfg, user, "req-s"); !errors.Is(err, apperr.ErrUpstreamBadGateway) {
+		t.Fatalf("expected ErrUpstreamBadGateway on 3xx redirect, got %v", err)
+	}
+
+	// Catch-all multi-segment unitId and invalid traversal rejection.
+	reqContent := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/api/content/book/part-1/ch-2", nil)
+	recContent := httptest.NewRecorder()
+	if err := proxy.ProxyContent(recContent, reqContent, cfg, user, "req-c", "book/part-1/ch-2"); err != nil {
+		t.Fatalf("ProxyContent: %v", err)
+	}
+	if recContent.Body.String() != "chapter body" {
+		t.Fatalf("unexpected content body: %q", recContent.Body.String())
+	}
+	if err := proxy.ProxyContent(httptest.NewRecorder(), reqContent, cfg, user, "req-bad", "book/../secret"); !errors.Is(err, apperr.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for .. in unitId, got %v", err)
+	}
+
+	// Client asset: valid hash returns JS + Worker CSP + immutable cache + nosniff.
+	reqAsset := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/client/"+hashV1[:16]+"/worker.v1.js", nil)
+	recAsset := httptest.NewRecorder()
+	if err := proxy.ProxyClientAsset(recAsset, reqAsset, cfg, user, "req-a1", hashV1[:16], "worker.v1.js"); err != nil {
+		t.Fatalf("ProxyClientAsset v1: %v", err)
+	}
+	if csp := recAsset.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'none'") || !strings.Contains(csp, "'wasm-unsafe-eval'") {
+		t.Fatalf("unexpected Worker CSP: %q", csp)
+	}
+	if recAsset.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing nosniff header")
+	}
+
+	// Client asset with wrong MIME returns 502.
+	if err := proxy.ProxyClientAsset(httptest.NewRecorder(), reqAsset, cfg, user, "req-mime", hashV1[:16], "badmime.js"); !errors.Is(err, apperr.ErrUpstreamBadGateway) {
+		t.Fatalf("expected ErrUpstreamBadGateway for text/html worker asset, got %v", err)
+	}
+
+	// Simulate plugin upgrade: upstream returns 404 on old worker.v1.js while manifest hash moved to hashV2 -> 410 Gone!
+	currentHash.Store(hashV2)
+	currentWorker.Store("worker.v2.js")
+	if err := proxy.ProxyClientAsset(httptest.NewRecorder(), reqAsset, cfg, user, "req-410", hashV1[:16], "worker.v1.js"); !errors.Is(err, apperr.ErrGone) {
+		t.Fatalf("expected 410 ErrGone after upstream upgrade, got %v", err)
+	}
+	// Hash mismatch directly against cached manifest also returns 410 Gone.
+	if err := proxy.ProxyClientAsset(httptest.NewRecorder(), reqAsset, cfg, user, "req-410-2", hashV1[:16], "worker.v2.js"); !errors.Is(err, apperr.ErrGone) {
+		t.Fatalf("expected 410 ErrGone on hash mismatch, got %v", err)
+	}
+
+	// Explicit X-LongMorse-Language header and WASM asset MIME check.
+	reqLang := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLang.Header.Set("X-LongMorse-Language", "fr-CA")
+	if got := pluginproxy.ResolveLanguage(reqLang); got != "fr-CA" {
+		t.Fatalf("ResolveLanguage = %q, want fr-CA", got)
+	}
+	reqBadLang := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqBadLang.Header.Set("X-LongMorse-Language", "not_valid!")
+	if got := pluginproxy.ResolveLanguage(reqBadLang); got != "en" {
+		t.Fatalf("ResolveLanguage invalid fallback = %q, want en", got)
+	}
+
+	// Unreachable plugin caches StatusUnavailable under negative TTL and rejects proxy calls with 503.
+	downCfg := config.PluginConfig{ID: "down-src", Endpoint: "http://127.0.0.1:1", Visibility: config.VisibilityPublic, Enabled: true}
+	if err := proxy.ProxyBrowse(httptest.NewRecorder(), reqBrowse, downCfg, user, "req-down"); !errors.Is(err, apperr.ErrUpstreamUnavailable) {
+		t.Fatalf("expected ErrUpstreamUnavailable for down plugin, got %v", err)
+	}
+	proxy.InvalidateConnections()
+
+	// Incompatible plugin checks: requiresAuthenticatedUser on public visibility and unsupported doc schema.
+	incompatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mustWriteTestResp(t, w, buildManifestJSON("incompat-src", "", "", 2, true))
+	}))
+	defer incompatSrv.Close()
+	incompatCfg := config.PluginConfig{ID: "incompat-src", Endpoint: incompatSrv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	if err := proxy.ProxyBrowse(httptest.NewRecorder(), reqBrowse, incompatCfg, user, "req-inc"); !errors.Is(err, apperr.ErrUpstreamBadGateway) {
+		t.Fatalf("expected ErrUpstreamBadGateway for incompatible plugin, got %v", err)
+	}
+
+	// Path segment rejections.
+	for _, badPath := range []string{"", "/leading", "trailing/", "a//b", "a\\b", "a?b", "a#b", "a\x00b"} {
+		if err := pluginproxy.ValidateRelativePathSegment(badPath); !errors.Is(err, apperr.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for path %q, got %v", badPath, err)
+		}
+	}
+}

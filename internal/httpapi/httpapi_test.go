@@ -1,0 +1,386 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/LongMorse/LongMorse/contracts"
+	"github.com/LongMorse/LongMorse/internal/apperr"
+	"github.com/LongMorse/LongMorse/internal/auth"
+	"github.com/LongMorse/LongMorse/internal/config"
+	"github.com/LongMorse/LongMorse/internal/httpapi"
+	"github.com/LongMorse/LongMorse/internal/obs"
+	"github.com/LongMorse/LongMorse/internal/pluginproxy"
+	"github.com/LongMorse/LongMorse/internal/store"
+	"github.com/LongMorse/LongMorse/internal/store/sqlite"
+)
+
+type testHarness struct {
+	srv      *httpapi.Server
+	handler  http.Handler
+	st       *sqlite.Store
+	hasher   *auth.PasswordHasher
+	logBuf   *bytes.Buffer
+	clockNow *time.Time
+}
+
+func newTestHarness(t *testing.T, pluginSrv *httptest.Server, plugins []config.PluginConfig) *testHarness {
+	t.Helper()
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close() //nolint:errcheck // test cleanup
+	})
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	var logBuf bytes.Buffer
+	logger := obs.NewLogger(&logBuf).WithClock(func() time.Time { return now })
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	manifests := pluginproxy.NewManifestCache(validator, logger).WithClock(func() time.Time { return now })
+	proxy := pluginproxy.NewProxy(manifests)
+	hasher := auth.NewPasswordHasherWithOptions(4, time.Second, 1024, 1, 1)
+
+	staticFS := fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><html><body>LongMorse</body></html>")},
+		".gitkeep":   {Data: []byte("")},
+	}
+
+	if pluginSrv != nil && len(plugins) > 0 {
+		for i := range plugins {
+			if plugins[i].Endpoint == "" {
+				plugins[i].Endpoint = pluginSrv.URL
+			}
+		}
+	}
+
+	apiSrv := httpapi.NewServer(httpapi.Options{
+		Users:              st,
+		Sessions:           st,
+		Grants:             st,
+		Sync:               st,
+		Hasher:             hasher,
+		Manifests:          manifests,
+		Proxy:              proxy,
+		Logger:             logger,
+		Plugins:            config.PluginsConfig{SchemaVersion: 1, Plugins: plugins},
+		MaxActiveThreads:   5,
+		InsecureDevCookies: true,
+		StaticFS:           staticFS,
+		Clock:              func() time.Time { return now },
+	})
+
+	return &testHarness{
+		srv:      apiSrv,
+		handler:  apiSrv.Handler(),
+		st:       st,
+		hasher:   hasher,
+		logBuf:   &logBuf,
+		clockNow: &now,
+	}
+}
+
+func doReq(t *testing.T, h http.Handler, method, target, body string, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var bodyReader *bytes.Reader
+	if body != "" {
+		bodyReader = bytes.NewReader([]byte(body))
+	} else {
+		bodyReader = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, target, bodyReader)
+	req.Host = "longmorse.local"
+	req.RemoteAddr = "198.51.100.10:5000"
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("X-LongMorse-CSRF", "1")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func mustWriteHTTP(t *testing.T, w http.ResponseWriter, b []byte) {
+	t.Helper()
+	if _, err := w.Write(b); err != nil {
+		t.Errorf("write response: %v", err)
+	}
+}
+
+func TestAuthBootstrapAndStaticCSP(t *testing.T) {
+	ctx := context.Background()
+	workerRaw := "console.log('ok');"
+	sum := sha256.Sum256([]byte(workerRaw))
+	workerHash := hex.EncodeToString(sum[:])
+
+	pluginSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/manifest":
+			raw, err := json.Marshal(map[string]any{
+				"apiVersion":                   1,
+				"id":                           "sample-text",
+				"version":                      "0.1.0",
+				"displayName":                  "Sample",
+				"minCoreDocumentSchemaVersion": 1,
+				"maxCoreDocumentSchemaVersion": 1,
+				"requiresAuthenticatedUser":    false,
+				"capabilities": map[string]any{
+					"browse": true, "search": false, "localExtensions": []string{".txt"}, "userCleanup": false,
+				},
+				"clientPlugin": map[string]any{
+					"entry":  "/v1/client/worker.js",
+					"sha256": workerHash,
+					"assets": []string{"/v1/client/worker.js"},
+				},
+			})
+			if err != nil {
+				t.Errorf("marshal manifest: %v", err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteHTTP(t, w, raw)
+		case "/v1/client/worker.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			mustWriteHTTP(t, w, []byte(workerRaw))
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteHTTP(t, w, []byte(`{"nodes":[]}`))
+		case "/v1/search":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteHTTP(t, w, []byte(`{"nodes":[]}`))
+		case "/v1/content/book/ch-1":
+			w.Header().Set("Content-Type", "text/plain")
+			mustWriteHTTP(t, w, []byte("hello"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer pluginSrv.Close()
+
+	h := newTestHarness(t, pluginSrv, []config.PluginConfig{
+		{ID: "sample-text", Endpoint: pluginSrv.URL, Visibility: config.VisibilityPublic, Enabled: true},
+		{ID: "secret-src", Endpoint: "http://127.0.0.1:1", Visibility: config.VisibilityAdminGated, Enabled: true},
+	})
+
+	// Healthz & Static CSP & .gitkeep hidden.
+	if rec := doReq(t, h.handler, http.MethodGet, "/healthz", "", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("/healthz = %d", rec.Code)
+	}
+	recIndex := doReq(t, h.handler, http.MethodGet, "/", "", nil, nil)
+	if recIndex.Code != http.StatusOK || !strings.Contains(recIndex.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatalf("unexpected / response: code=%d csp=%q", recIndex.Code, recIndex.Header().Get("Content-Security-Policy"))
+	}
+	if recGitkeep := doReq(t, h.handler, http.MethodGet, "/.gitkeep", "", nil, nil); recGitkeep.Code != http.StatusNotFound {
+		t.Fatalf(".gitkeep should be 404, got %d", recGitkeep.Code)
+	}
+
+	// Oversized auth body returns 413 Payload Too Large.
+	bigBody := `{"username":"alice","password":"` + strings.Repeat("a", config.MaxAuthBodyBytes+10) + `"}`
+	if rec := doReq(t, h.handler, http.MethodPost, "/auth/login", bigBody, nil, nil); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized auth body = %d, want 413", rec.Code)
+	}
+
+	// Create user alice, login, bootstrap, change password, logout.
+	pwHash, err := h.hasher.Hash(ctx, "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+	alice, err := h.st.CreateLocalUser(ctx, "alice", store.RoleUser, pwHash)
+	if err != nil {
+		t.Fatalf("CreateLocalUser: %v", err)
+	}
+
+	// Expired/invalid cookie on /api/me/bootstrap still returns 200 authenticated:false and clears cookie.
+	recBootExpired := doReq(t, h.handler, http.MethodGet, "/api/me/bootstrap", "", []*http.Cookie{{Name: config.SessionCookieName, Value: "dead-cookie"}}, nil)
+	if recBootExpired.Code != http.StatusOK || !strings.Contains(recBootExpired.Body.String(), `"authenticated":false`) {
+		t.Fatalf("expired bootstrap = %d %s", recBootExpired.Code, recBootExpired.Body.String())
+	}
+	if len(recBootExpired.Result().Cookies()) != 1 || recBootExpired.Result().Cookies()[0].MaxAge != -1 {
+		t.Fatalf("expected expired cookie cleared on bootstrap")
+	}
+
+	// Login with wrong password -> 401; valid password -> 200 + session cookie.
+	if rec := doReq(t, h.handler, http.MethodPost, "/auth/login", `{"username":"alice","password":"wrong password 123"}`, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad login = %d, want 401", rec.Code)
+	}
+	recLogin := doReq(t, h.handler, http.MethodPost, "/auth/login", `{"username":"alice","password":"correct horse battery staple"}`, nil, nil)
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", recLogin.Code, recLogin.Body.String())
+	}
+	sessCookies := recLogin.Result().Cookies()
+	if len(sessCookies) != 1 {
+		t.Fatalf("expected session cookie")
+	}
+
+	// Bootstrap authenticated: sees sample-text (ready, rewritten worker URL), omits secret-src.
+	recBoot := doReq(t, h.handler, http.MethodGet, "/api/me/bootstrap", "", sessCookies, nil)
+	if recBoot.Code != http.StatusOK || strings.Contains(recBoot.Body.String(), "secret-src") || !strings.Contains(recBoot.Body.String(), "/plugins/sample-text/client/"+workerHash[:16]+"/worker.js") {
+		t.Fatalf("unexpected auth bootstrap: %d %s", recBoot.Code, recBoot.Body.String())
+	}
+
+	// Unauthorized secret-src probe returns 404.
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/secret-src/api/browse", "", sessCookies, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized plugin probe = %d, want 404", rec.Code)
+	}
+
+	// Authorized plugin browse, search, content, and traversal rejection.
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/browse", "", sessCookies, nil); rec.Code != http.StatusOK {
+		t.Fatalf("plugin browse = %d", rec.Code)
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/search?q=hi", "", sessCookies, nil); rec.Code != http.StatusOK {
+		t.Fatalf("plugin search = %d", rec.Code)
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/content/book/ch-1", "", sessCookies, nil); rec.Code != http.StatusOK || rec.Body.String() != "hello" {
+		t.Fatalf("plugin content = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/content/book%5Cch-1", "", sessCookies, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("backslash in content path = %d, want 400", rec.Code)
+	}
+	// Unknown user dummy verify returns 401 and invalid JSON returns 400.
+	if rec := doReq(t, h.handler, http.MethodPost, "/auth/login", `{"username":"nobody","password":"correct horse battery staple"}`, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown user login = %d, want 401", rec.Code)
+	}
+	if rec := doReq(t, h.handler, http.MethodPost, "/auth/login", `{bad json`, nil, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed json = %d, want 400", rec.Code)
+	}
+
+	// Worker asset gets Worker CSP (with wasm-unsafe-eval and connect-src 'none').
+	recWorker := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/client/"+workerHash[:16]+"/worker.js", "", sessCookies, nil)
+	if recWorker.Code != http.StatusOK || !strings.Contains(recWorker.Header().Get("Content-Security-Policy"), "'wasm-unsafe-eval'") {
+		t.Fatalf("worker asset = %d csp=%q", recWorker.Code, recWorker.Header().Get("Content-Security-Policy"))
+	}
+
+	// Password change revokes other sessions.
+	if rec := doReq(t, h.handler, http.MethodPost, "/auth/password", `{"currentPassword":"correct horse battery staple","newPassword":"brand new password 123"}`, sessCookies, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("password change = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Logout clears cookie.
+	recLogout := doReq(t, h.handler, http.MethodPost, "/auth/logout", "", sessCookies, nil)
+	if recLogout.Code != http.StatusNoContent {
+		t.Fatalf("logout = %d", recLogout.Code)
+	}
+
+	// Disabled account login returns 403.
+	if err := h.st.SetUserStatus(ctx, alice.UserID, store.StatusDisabled); err != nil {
+		t.Fatalf("SetUserStatus: %v", err)
+	}
+	if rec := doReq(t, h.handler, http.MethodPost, "/auth/login", `{"username":"alice","password":"brand new password 123"}`, nil, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("disabled login = %d, want 403", rec.Code)
+	}
+}
+
+func TestSyncSettingsAndThreadsETagFlows(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t, nil, nil)
+	pwHash, err := h.hasher.Hash(ctx, "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+	if _, err := h.st.CreateLocalUser(ctx, "bob", store.RoleUser, pwHash); err != nil {
+		t.Fatalf("CreateLocalUser: %v", err)
+	}
+
+	recLogin := doReq(t, h.handler, http.MethodPost, "/auth/login", `{"username":"bob","password":"correct horse battery staple"}`, nil, nil)
+	cookies := recLogin.Result().Cookies()
+
+	// Initial GET settings returns revision 0, settings null.
+	if rec := doReq(t, h.handler, http.MethodGet, "/api/sync/settings", "", cookies, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"revision":0`) {
+		t.Fatalf("initial settings = %d %s", rec.Code, rec.Body.String())
+	}
+	// Unconditional PUT settings -> rev-1, If-None-Match -> 304.
+	recPutSet := doReq(t, h.handler, http.MethodPut, "/api/sync/settings", `{"settings":{"wpm":22}}`, cookies, nil)
+	if recPutSet.Code != http.StatusOK || recPutSet.Header().Get("ETag") != `"rev-1"` {
+		t.Fatalf("put settings = %d etag=%q", recPutSet.Code, recPutSet.Header().Get("ETag"))
+	}
+	if rec304 := doReq(t, h.handler, http.MethodGet, "/api/sync/settings", "", cookies, map[string]string{"If-None-Match": `"rev-1"`}); rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304, got %d", rec304.Code)
+	}
+
+	// Oversized settings body -> 413.
+	bigSettings := `{"settings":{"pad":"` + strings.Repeat("x", config.MaxSettingsBodyBytes+10) + `"}}`
+	if rec := doReq(t, h.handler, http.MethodPut, "/api/sync/settings", bigSettings, cookies, nil); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized settings = %d, want 413", rec.Code)
+	}
+
+	// Threads: PUT rev-0 -> 200 rev-1, GET single & list, missing If-Match -> 400, stale If-Match -> 412 with serverThread, DELETE idempotent/412.
+	recT1 := doReq(t, h.handler, http.MethodPut, "/api/sync/threads/th-1", `{"payload":{"pos":1}}`, cookies, map[string]string{"If-Match": `"rev-0"`})
+	if recT1.Code != http.StatusOK || recT1.Header().Get("ETag") != `"rev-1"` {
+		t.Fatalf("put th-1 = %d %s", recT1.Code, recT1.Body.String())
+	}
+	if recGetT1 := doReq(t, h.handler, http.MethodGet, "/api/sync/threads/th-1", "", cookies, nil); recGetT1.Code != http.StatusOK || recGetT1.Header().Get("ETag") != `"rev-1"` {
+		t.Fatalf("get th-1 = %d", recGetT1.Code)
+	}
+	if recList := doReq(t, h.handler, http.MethodGet, "/api/sync/threads", "", cookies, nil); recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), `"th-1"`) {
+		t.Fatalf("list threads = %d %s", recList.Code, recList.Body.String())
+	}
+	if recNoIfMatch := doReq(t, h.handler, http.MethodPut, "/api/sync/threads/th-1", `{"payload":{"pos":1}}`, cookies, nil); recNoIfMatch.Code != http.StatusBadRequest {
+		t.Fatalf("missing If-Match = %d, want 400", recNoIfMatch.Code)
+	}
+	bigThread := `{"payload":{"pad":"` + strings.Repeat("x", config.MaxThreadBodyBytes+10) + `"}}`
+	if rec := doReq(t, h.handler, http.MethodPut, "/api/sync/threads/th-1", bigThread, cookies, map[string]string{"If-Match": `"rev-1"`}); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized thread = %d, want 413", rec.Code)
+	}
+	rec412 := doReq(t, h.handler, http.MethodPut, "/api/sync/threads/th-1", `{"payload":{"pos":2}}`, cookies, map[string]string{"If-Match": `"rev-0"`})
+	if rec412.Code != http.StatusPreconditionFailed || !strings.Contains(rec412.Body.String(), `"serverThread"`) {
+		t.Fatalf("expected 412 with serverThread, got %d %s", rec412.Code, rec412.Body.String())
+	}
+	recDel412 := doReq(t, h.handler, http.MethodDelete, "/api/sync/threads/th-1", "", cookies, map[string]string{"If-Match": `"rev-9"`})
+	if recDel412.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected delete 412, got %d", recDel412.Code)
+	}
+	if recDel := doReq(t, h.handler, http.MethodDelete, "/api/sync/threads/th-1", "", cookies, map[string]string{"If-Match": `"rev-1"`}); recDel.Code != http.StatusNoContent {
+		t.Fatalf("expected delete 204, got %d", recDel.Code)
+	}
+	// Repeat DELETE idempotently returns 204.
+	if recDel2 := doReq(t, h.handler, http.MethodDelete, "/api/sync/threads/th-1", "", cookies, nil); recDel2.Code != http.StatusNoContent {
+		t.Fatalf("expected repeat delete 204, got %d", recDel2.Code)
+	}
+	// GET deleted thread -> 410 Gone.
+	if recGetDel := doReq(t, h.handler, http.MethodGet, "/api/sync/threads/th-1", "", cookies, nil); recGetDel.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone, got %d", recGetDel.Code)
+	}
+
+	// Verify 80% quota alert (maxActiveThreads=5 -> 4th active thread triggers alert).
+	for _, id := range []string{"a1", "a2", "a3", "a4"} {
+		rec := doReq(t, h.handler, http.MethodPut, "/api/sync/threads/"+id, `{"payload":{"pos":0}}`, cookies, map[string]string{"If-Match": `"rev-0"`})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("put %s = %d %s", id, rec.Code, rec.Body.String())
+		}
+	}
+	if !strings.Contains(h.logBuf.String(), `"alert_event":"thread_quota_80"`) {
+		t.Fatalf("expected thread_quota_80 alert in logs: %s", h.logBuf.String())
+	}
+
+	// Also verify ReloadPlugins swaps plugins cleanly.
+	h.srv.ReloadPlugins(config.PluginsConfig{SchemaVersion: 1})
+	if rec := doReq(t, h.handler, http.MethodGet, "/api/me/bootstrap", "", cookies, nil); rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap after reload = %d", rec.Code)
+	}
+	_ = apperr.ErrNotFound
+}

@@ -6,8 +6,8 @@ docs/ephemeral/*
 dist-test/
 web/dist/*
 !web/dist/.gitkeep
-longmorse
-longmorse-tck
+/longmorse
+/longmorse-tck
 coverage.out
 
 # Dependencies & local state
