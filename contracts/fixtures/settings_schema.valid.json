@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "properties": {
+    "showMarkers": {
+      "type": "boolean",
+      "scope": "global",
+      "presentation": { "annotationType": "marker", "whenFalse": "hide" },
+      "label": { "en": "Show markers", "es": "Mostrar marcadores" },
+      "default": true
+    },
+    "readingOrder": {
+      "type": "enum",
+      "scope": "thread",
+      "label": "Reading order",
+      "options": [
+        { "value": "standard", "label": { "en": "Standard", "es": "Estándar" } },
+        { "value": "chronological", "label": { "en": "Chronological", "es": "Cronológico" } }
+      ],
+      "default": "standard"
+    },
+    "editionStyle": {
+      "type": "enum",
+      "scope": "thread",
+      "label": { "en": "Edition" },
+      "dependsOn": "core.language",
+      "optionsByValue": {
+        "en": [
+          { "value": "modern", "label": "Modern" }
+        ],
+        "*": [
+          { "value": "default", "label": "Default" }
+        ]
+      },
+      "defaultByValue": {
+        "en": "modern",
+        "*": "default"
+      }
+    },
+    "contextLines": {
+      "type": "integer",
+      "scope": "global",
+      "label": "Context lines",
+      "min": 0,
+      "max": 10,
+      "step": 1,
+      "default": 2,
+      "visibleWhen": { "setting": "showMarkers", "equals": true }
+    },
+    "customFilter": {
+      "type": "string",
+      "scope": "thread",
+      "label": "Filter",
+      "maxLength": 32,
+      "default": "",
+      "pattern": "^[a-z0-9-]*$"
+    }
+  }
+}

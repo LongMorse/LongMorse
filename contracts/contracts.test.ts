@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(currentDir, "../..");
+const schemasDir = path.join(repoRoot, "contracts", "schemas");
+const fixturesDir = path.join(repoRoot, "contracts", "fixtures");
+
+function loadJSON(filePath: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+}
+
+function createValidator(): Ajv2020 {
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  (addFormats as unknown as (instance: Ajv2020) => void)(ajv);
+
+  const schemaFiles = [
+    "SettingsSchema.schema.json",
+    "PluginManifest.schema.json",
+    "BrowseResponse.schema.json",
+    "LongMorseDocument.schema.json",
+  ];
+
+  for (const file of schemaFiles) {
+    ajv.addSchema(loadJSON(path.join(schemasDir, file)));
+  }
+  return ajv;
+}
+
+const SCHEMA_IDS = {
+  manifest: "https://longmorse.net/schemas/v1/PluginManifest.schema.json",
+  browse: "https://longmorse.net/schemas/v1/BrowseResponse.schema.json",
+  settings: "https://longmorse.net/schemas/v1/SettingsSchema.schema.json",
+  document: "https://longmorse.net/schemas/v1/LongMorseDocument.schema.json",
+} as const;
+
+void test("offline-guard blocks unmocked network fetch", async () => {
+  await assert.rejects(
+    () => globalThis.fetch("https://example.com/blocked"),
+    /Network fetch\(\) is blocked in offline unit tests/,
+  );
+});
+
+void test("golden valid and invalid contract fixtures", () => {
+  const ajv = createValidator();
+
+  const cases: Array<{ name: string; schemaId: string; fixture: string; expected: boolean }> = [
+    { name: "manifest.valid.json", schemaId: SCHEMA_IDS.manifest, fixture: "manifest.valid.json", expected: true },
+    { name: "manifest.invalid.json", schemaId: SCHEMA_IDS.manifest, fixture: "manifest.invalid.json", expected: false },
+    { name: "browse.valid.json", schemaId: SCHEMA_IDS.browse, fixture: "browse.valid.json", expected: true },
+    { name: "browse.invalid.json", schemaId: SCHEMA_IDS.browse, fixture: "browse.invalid.json", expected: false },
+    { name: "settings_schema.valid.json", schemaId: SCHEMA_IDS.settings, fixture: "settings_schema.valid.json", expected: true },
+    { name: "settings_schema.invalid.json", schemaId: SCHEMA_IDS.settings, fixture: "settings_schema.invalid.json", expected: false },
+    { name: "document.valid.json", schemaId: SCHEMA_IDS.document, fixture: "document.valid.json", expected: true },
+    { name: "document.invalid.json", schemaId: SCHEMA_IDS.document, fixture: "document.invalid.json", expected: false },
+  ];
+
+  for (const tc of cases) {
+    const validate = ajv.getSchema(tc.schemaId);
+    assert.ok(validate, `missing compiled schema ${tc.schemaId}`);
+    const payload = loadJSON(path.join(fixturesDir, tc.fixture));
+    const ok = validate(payload);
+    assert.equal(ok, tc.expected, `${tc.name} failed expectation: ${ajv.errorsText(validate.errors)}`);
+  }
+});
+
+void test("targeted contract rejections match Go validation", () => {
+  const ajv = createValidator();
+  const validateDoc = ajv.getSchema(SCHEMA_IDS.document);
+  const validateBrowse = ajv.getSchema(SCHEMA_IDS.browse);
+  const validateSettings = ajv.getSchema(SCHEMA_IDS.settings);
+  assert.ok(validateDoc && validateBrowse && validateSettings);
+
+  const validDoc = loadJSON(path.join(fixturesDir, "document.valid.json"));
+
+  assert.equal(validateDoc({ ...validDoc, schemaVersion: 2 }), false, "reject unknown schemaVersion");
+  assert.equal(
+    validateDoc({ ...validDoc, blocks: [{ blockId: "b-1", kind: "table" }] }),
+    false,
+    "reject invalid block kind",
+  );
+  assert.equal(
+    validateDoc({ ...validDoc, blocks: [{ kind: "divider" }] }),
+    false,
+    "reject missing blockId",
+  );
+
+  assert.equal(
+    validateBrowse({
+      nodes: [{ id: "u1", kind: "unit", title: "Unit", workTitle: "Work" }],
+    }),
+    false,
+    "reject missing workId",
+  );
+
+  assert.equal(
+    validateSettings({
+      type: "object",
+      properties: {
+        nested: { type: "object", scope: "global", label: "Nested" },
+      },
+    }),
+    false,
+    "reject nested object setting",
+  );
+});

@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "rootDir": ".",
+    "outDir": "dist-test",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "sourceMap": true
+  },
+  "include": [
+    "contracts/**/*.ts",
+    "web/src/**/*.ts",
+    "web/test/**/*.ts"
+  ],
+  "exclude": [
+    "docs",
+    "node_modules",
+    "dist-test",
+    "web/dist",
+    "tests/integration"
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "apiVersion": 1,
+  "id": "sample-text",
+  "version": "0.1.0",
+  "displayName": "Sample & Plain Text",
+  "minCoreDocumentSchemaVersion": 1,
+  "maxCoreDocumentSchemaVersion": 1,
+  "requiresAuthenticatedUser": false,
+  "capabilities": {
+    "browse": true,
+    "search": true,
+    "localExtensions": [".txt"],
+    "userCleanup": false
+  },
+  "settingsSchema": {
+    "type": "object",
+    "properties": {
+      "editionStyle": {
+        "type": "enum",
+        "scope": "thread",
+        "label": { "en": "Edition", "es": "Edición" },
+        "dependsOn": "core.language",
+        "optionsByValue": {
+          "en": [
+            { "value": "modern", "label": "Modern Text" },
+            { "value": "classic", "label": "Classic Text" }
+          ],
+          "es": [
+            { "value": "actual", "label": "Texto actual" },
+            { "value": "clasico", "label": "Texto clásico" }
+          ],
+          "*": [
+            { "value": "default", "label": "Default" }
+          ]
+        },
+        "defaultByValue": {
+          "en": "modern",
+          "es": "actual",
+          "*": "default"
+        }
+      },
+      "showSectionMarkers": {
+        "type": "boolean",
+        "scope": "global",
+        "presentation": { "annotationType": "marker", "whenFalse": "hide" },
+        "label": { "en": "Show section numbers", "es": "Mostrar números de sección" },
+        "default": true
+      }
+    }
+  },
+  "clientPlugin": {
+    "entry": "/v1/client/worker.abc123.js",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "assets": ["/v1/client/worker.abc123.js"]
+  }
+}

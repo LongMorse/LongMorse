@@ -1,0 +1,29 @@
+{
+  "name": "longmorse",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "typecheck:contracts": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.build.json --noEmit",
+    "build": "node -e \"const fs=require('node:fs');for(const p of ['web/dist/js','web/dist/icons','web/dist/index.html','web/dist/styles.css','web/dist/manifest.webmanifest','web/dist/sw.js']){fs.rmSync(p,{recursive:true,force:true});}\" && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');const path=require('node:path');fs.mkdirSync('web/dist',{recursive:true});for(const f of ['index.html','styles.css','manifest.webmanifest','sw.js']){const s=path.join('web',f);if(fs.existsSync(s))fs.copyFileSync(s,path.join('web/dist',f));}if(fs.existsSync('web/icons'))fs.cpSync('web/icons','web/dist/icons',{recursive:true});\"",
+    "test": "tsc && node --import ./dist-test/web/test/helpers/offline-guard.js --test \"dist-test/**/*.test.js\"",
+    "test:coverage": "tsc && node --import ./dist-test/web/test/helpers/offline-guard.js --test --experimental-test-coverage --test-coverage-include=\"dist-test/web/src/**/*.js\" \"dist-test/**/*.test.js\"",
+    "test:integration": "node --test tests/integration/offline_sync_e2e.test.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@types/node": "^26.0.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "fake-indexeddb": "^6.0.0",
+    "linkedom": "^0.18.9",
+    "playwright": "^1.51.1",
+    "typescript": "~5.8.0"
+  }
+}

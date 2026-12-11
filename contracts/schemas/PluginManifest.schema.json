@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longmorse.net/schemas/v1/PluginManifest.schema.json",
+  "title": "LongMorse PluginManifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "id",
+    "version",
+    "displayName",
+    "minCoreDocumentSchemaVersion",
+    "maxCoreDocumentSchemaVersion",
+    "requiresAuthenticatedUser",
+    "capabilities"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "minCoreDocumentSchemaVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "maxCoreDocumentSchemaVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "requiresAuthenticatedUser": {
+      "type": "boolean"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["browse", "search", "localExtensions", "userCleanup"],
+      "properties": {
+        "browse": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "boolean"
+        },
+        "localExtensions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[a-z0-9]+$"
+          }
+        },
+        "userCleanup": {
+          "type": "boolean"
+        },
+        "upstreamOAuth": {
+          "type": "boolean"
+        }
+      }
+    },
+    "settingsSchema": {
+      "$ref": "SettingsSchema.schema.json"
+    },
+    "clientPlugin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry", "sha256", "assets"],
+      "properties": {
+        "entry": {
+          "type": "string",
+          "pattern": "^/v1/client/[^\\s]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "assets": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^/v1/client/[^\\s]+$"
+          }
+        }
+      }
+    }
+  }
+}

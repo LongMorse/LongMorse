@@ -1,0 +1,19 @@
+{
+  "apiVersion": 2,
+  "id": "INVALID_ID",
+  "version": "not-semver",
+  "displayName": "",
+  "minCoreDocumentSchemaVersion": 1,
+  "maxCoreDocumentSchemaVersion": 1,
+  "requiresAuthenticatedUser": false,
+  "capabilities": {
+    "browse": true,
+    "search": true,
+    "localExtensions": ["txt"]
+  },
+  "clientPlugin": {
+    "entry": "/wrong/worker.js",
+    "sha256": "deadbeef",
+    "assets": []
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "pluginId": "standard-ebooks",
+  "unitId": "pride-and-prejudice/chapter-1",
+  "parserVersion": 1,
+  "language": "en",
+  "title": "Chapter I",
+  "role": "bodymatter",
+  "blocks": [
+    {
+      "blockId": "b-0001",
+      "kind": "table",
+      "rows": []
+    }
+  ],
+  "warnings": []
+}

@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: "npm"
+
+      - name: Build client core assets
+        run: |
+          npm ci
+          if [ -d web/src ]; then
+            npm run typecheck
+            npm run build
+          else
+            npm run typecheck:contracts
+          fi
+
+      - name: Build static Go binaries
+        run: |
+          mkdir -p dist-release
+          for arch in amd64 arm64; do
+            if [ -d cmd/longmorse ]; then
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist-release/longmorse-linux-$arch" ./cmd/longmorse
+            fi
+            if [ -d cmd/longmorse-tck ]; then
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist-release/longmorse-tck-linux-$arch" ./cmd/longmorse-tck
+            fi
+          done
+
+      - name: Create and verify Go vendor tarball
+        run: |
+          version="${GITHUB_REF_NAME}"
+          go mod vendor
+          tar -czf "dist-release/LongMorse-vendor-${version}.tar.gz" vendor/
+          rm -rf vendor/
+          tmp_dir=$(mktemp -d)
+          git archive HEAD | tar -x -C "$tmp_dir"
+          tar -xzf "dist-release/LongMorse-vendor-${version}.tar.gz" -C "$tmp_dir"
+          if [ -d web/dist ] && [ -d web/src ]; then
+            cp -r web/dist "$tmp_dir/web/"
+          fi
+          (cd "$tmp_dir" && CGO_ENABLED=0 go build -mod=vendor ./...)
+          rm -rf "$tmp_dir"
+
+      - name: Generate checksums
+        run: |
+          cd dist-release
+          sha256sum * > SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist-release/* --generate-notes

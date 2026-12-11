@@ -1,0 +1,26 @@
+{
+  "nodes": [
+    {
+      "id": "pride-and-prejudice",
+      "kind": "group",
+      "title": "Pride and Prejudice",
+      "workId": "pride-and-prejudice",
+      "workTitle": "Pride and Prejudice",
+      "subtitle": "Jane Austen",
+      "language": "en"
+    },
+    {
+      "id": "pride-and-prejudice/chapter-1",
+      "kind": "unit",
+      "title": "Chapter I",
+      "workId": "pride-and-prejudice",
+      "workTitle": "Pride and Prejudice",
+      "language": "en",
+      "role": "bodymatter",
+      "contentType": "application/vnd.longmorse.doc+json",
+      "byteSizeEstimate": 14820,
+      "downloadable": true
+    }
+  ],
+  "nextCursor": "page-2"
+}

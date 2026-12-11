@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "standard-ebooks",
+  "unitId": "pride-and-prejudice/chapter-1",
+  "parserVersion": 1,
+  "language": "en",
+  "title": "Chapter I",
+  "role": "bodymatter",
+  "header": {
+    "display": "Chapter I",
+    "announceInMorse": "Chapter 1"
+  },
+  "blocks": [
+    {
+      "blockId": "b-0001",
+      "kind": "heading",
+      "level": 1,
+      "runs": [
+        { "kind": "text", "text": "Chapter I" }
+      ]
+    },
+    {
+      "blockId": "b-0002",
+      "kind": "prose",
+      "runs": [
+        { "kind": "annotation", "annotationType": "marker", "label": "1", "playability": "visual-only" },
+        { "kind": "text", "text": "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife." },
+        { "kind": "annotation", "annotationType": "speaker", "label": "Narrator", "playability": "keyed" }
+      ]
+    },
+    {
+      "blockId": "b-0003",
+      "kind": "poetry",
+      "lines": [
+        [
+          { "kind": "text", "text": "Line one of verse" }
+        ],
+        [
+          { "kind": "text", "text": "Line two of verse" }
+        ]
+      ]
+    },
+    {
+      "blockId": "b-0004",
+      "kind": "divider"
+    }
+  ],
+  "warnings": []
+}

@@ -1,0 +1,46 @@
+.PHONY: build test lint test-integration hygiene
+
+lint:
+	@unformatted=$$(gofmt -l .); \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files:"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+	go vet ./...
+	golangci-lint run ./...
+
+test:
+	go test -cover ./...
+	@if [ -d web/src ]; then \
+		npm run typecheck; \
+	else \
+		npm run typecheck:contracts; \
+	fi
+	npm test
+
+build:
+	@if [ -d web/src ]; then \
+		npm run build; \
+	fi
+	@if [ -d cmd/longmorse ]; then \
+		CGO_ENABLED=0 go build -o longmorse ./cmd/longmorse; \
+	fi
+	@if [ -d cmd/longmorse-tck ]; then \
+		CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck; \
+	fi
+
+test-integration:
+	@if [ -d tests/integration ]; then \
+		go test -tags=integration ./tests/integration/... && npm run test:integration; \
+	else \
+		echo "tests/integration not yet created"; \
+	fi
+
+hygiene:
+	@bad=$$(git ls-files | xargs -r grep -nE '([/]home/[A-Za-z0-9._-]+|[/]Users/[A-Za-z0-9._-]+|C:\\Users\\[A-Za-z0-9._-]+)' || true); \
+	if [ -n "$$bad" ]; then \
+		echo "Disallowed local filesystem paths in tracked files:"; \
+		echo "$$bad"; \
+		exit 1; \
+	fi

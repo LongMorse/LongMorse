@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "nestedObject": {
+      "type": "object",
+      "scope": "global",
+      "label": "Unsupported"
+    },
+    "editionStyle": {
+      "type": "enum",
+      "scope": "thread",
+      "label": "Edition",
+      "dependsOn": "core.language",
+      "optionsByValue": {
+        "en": [
+          { "value": "modern", "label": "Modern" }
+        ]
+      },
+      "defaultByValue": {
+        "en": "modern"
+      }
+    }
+  }
+}
