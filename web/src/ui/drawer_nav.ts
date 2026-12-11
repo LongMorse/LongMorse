@@ -1,0 +1,585 @@
+import {
+  getSupportedLocalExtensions,
+  resolvePluginsForFile,
+} from "../adapters/local_import.js";
+import type {
+  BootstrapPlugin,
+  BrowseNode,
+  CatalogNodeRecord,
+  ContentOrigin,
+  PluginMetadataRecord,
+} from "../core/types.js";
+
+export type NavSectionId = "library" | "sources" | "account" | "about";
+
+export interface NavDrawerElements {
+  drawer: HTMLElement;
+  backdrop: HTMLElement;
+  closeBtn: HTMLButtonElement;
+  tabButtons: HTMLButtonElement[];
+  panels: Record<NavSectionId, HTMLElement>;
+}
+
+export interface NavDrawerCallbacks {
+  onOpenWork: (
+    pluginId: string,
+    workId: string,
+    workTitle: string,
+    unitId: string,
+    pluginRef: string,
+    origin: ContentOrigin,
+  ) => void;
+  onDeleteWork: (workId: string) => void;
+  onBrowsePlugin: (
+    pluginId: string,
+    parentId?: string,
+    query?: string,
+  ) => Promise<BrowseNode[]>;
+  onDownloadBrowseNode: (pluginId: string, node: BrowseNode) => Promise<void>;
+  onImportLocalFile: (pluginId: string, file: File) => Promise<void>;
+  onLogin: (username: string, password: string) => Promise<void>;
+  onLogout: () => Promise<void>;
+  onChangePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<void>;
+  onSyncNow: () => Promise<void>;
+}
+
+export interface NavDrawerState {
+  plugins: readonly BootstrapPlugin[];
+  catalogNodes: readonly CatalogNodeRecord[];
+  principal: { userId: string; username: string; role: string } | null;
+  online: boolean;
+  pendingOutboxCount: number;
+}
+
+export class NavDrawerController {
+  private activeSection: NavSectionId = "library";
+  private state: NavDrawerState | null = null;
+  private activeSourceId: string | null = null;
+  private browseParentStack: Array<{ id?: string; label: string }> = [];
+  private browseNodes: BrowseNode[] = [];
+  private browseQuery = "";
+  private browseLoading = false;
+  private browseError: string | null = null;
+  private collisionFile: { file: File; candidates: BootstrapPlugin[] } | null = null;
+
+  constructor(
+    private readonly el: NavDrawerElements,
+    private readonly cb: NavDrawerCallbacks,
+  ) {
+    this.el.closeBtn.addEventListener("click", () => this.close());
+    this.el.backdrop.addEventListener("click", () => this.close());
+    for (const btn of this.el.tabButtons) {
+      btn.addEventListener("click", () => {
+        const sec = btn.dataset["navSection"] as NavSectionId | undefined;
+        if (sec) this.selectSection(sec);
+      });
+    }
+  }
+
+  open(state: NavDrawerState, section: NavSectionId = this.activeSection): void {
+    this.state = state;
+    this.el.drawer.hidden = false;
+    this.el.backdrop.hidden = false;
+    this.selectSection(section);
+    this.el.closeBtn.focus();
+  }
+
+  update(state: NavDrawerState): void {
+    this.state = state;
+    if (!this.el.drawer.hidden) {
+      this.renderActiveSection();
+    }
+  }
+
+  close(): void {
+    this.el.drawer.hidden = true;
+    this.el.backdrop.hidden = true;
+  }
+
+  selectSection(section: NavSectionId): void {
+    this.activeSection = section;
+    for (const btn of this.el.tabButtons) {
+      btn.classList.toggle("is-active", btn.dataset["navSection"] === section);
+    }
+    for (const [key, panel] of Object.entries(this.el.panels) as Array<
+      [NavSectionId, HTMLElement]
+    >) {
+      panel.hidden = key !== section;
+    }
+    this.renderActiveSection();
+  }
+
+  private renderActiveSection(): void {
+    const st = this.state;
+    if (!st) return;
+    const panel = this.el.panels[this.activeSection];
+    const doc = panel.ownerDocument;
+    panel.textContent = "";
+
+    if (this.activeSection === "library") {
+      this.renderLibrary(doc, panel, st);
+    } else if (this.activeSection === "sources") {
+      this.renderSources(doc, panel, st);
+    } else if (this.activeSection === "account") {
+      this.renderAccount(doc, panel, st);
+    } else {
+      this.renderAbout(doc, panel);
+    }
+  }
+
+  private renderLibrary(
+    doc: Document,
+    panel: HTMLElement,
+    st: NavDrawerState,
+  ): void {
+    const worksMap = new Map<
+      string,
+      {
+        workId: string;
+        workTitle: string;
+        pluginId: string;
+        origin: ContentOrigin;
+        firstUnit: CatalogNodeRecord | null;
+        unitCount: number;
+      }
+    >();
+    for (const node of st.catalogNodes) {
+      let w = worksMap.get(node.workId);
+      if (!w) {
+        w = {
+          workId: node.workId,
+          workTitle: node.workTitle,
+          pluginId: node.pluginId,
+          origin: node.origin,
+          firstUnit: null,
+          unitCount: 0,
+        };
+        worksMap.set(node.workId, w);
+      }
+      if (node.kind === "unit" && node.unitId) {
+        w.unitCount += 1;
+        if (
+          !w.firstUnit ||
+          (w.firstUnit.role !== "bodymatter" && node.role === "bodymatter")
+        ) {
+          w.firstUnit = node;
+        }
+      }
+    }
+
+    if (worksMap.size === 0) {
+      const p = doc.createElement("p");
+      p.className = "field-help";
+      p.textContent =
+        "Your offline library is empty. Download from Sources or import a local document.";
+      panel.appendChild(p);
+      return;
+    }
+
+    const list = doc.createElement("div");
+    list.className = "card-list";
+    for (const w of worksMap.values()) {
+      const card = doc.createElement("div");
+      card.className = "card-item";
+      const title = doc.createElement("strong");
+      title.textContent = `${w.workTitle}${w.origin === "local" ? " (Local)" : ""}`;
+      const info = doc.createElement("span");
+      info.className = "field-help";
+      info.textContent = `${w.unitCount} section(s)`;
+      const row = doc.createElement("div");
+      row.className = "banner-actions";
+
+      if (w.firstUnit && w.firstUnit.unitId) {
+        const openBtn = doc.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "primary-btn";
+        openBtn.textContent = "Open";
+        const u = w.firstUnit;
+        openBtn.addEventListener("click", () => {
+          this.close();
+          this.cb.onOpenWork(
+            u.pluginId,
+            u.workId,
+            u.workTitle,
+            u.unitId!,
+            u.pluginRef,
+            u.origin,
+          );
+        });
+        row.appendChild(openBtn);
+      }
+
+      const delBtn = doc.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", () => this.cb.onDeleteWork(w.workId));
+      row.appendChild(delBtn);
+
+      card.append(title, info, row);
+      list.appendChild(card);
+    }
+    panel.appendChild(list);
+  }
+
+  private renderSources(
+    doc: Document,
+    panel: HTMLElement,
+    st: NavDrawerState,
+  ): void {
+    const localCard = doc.createElement("div");
+    localCard.className = "card-item";
+    const localHeading = doc.createElement("strong");
+    localHeading.textContent = "Import local document";
+    localCard.appendChild(localHeading);
+
+    const metaPlugins: PluginMetadataRecord[] = st.plugins.map((p) => ({
+      pluginId: p.id,
+      displayName: p.displayName,
+      status: p.status,
+      ...(p.capabilities ? { capabilities: p.capabilities } : {}),
+      ...(p.settingsSchema ? { settingsSchema: p.settingsSchema } : {}),
+      ...(p.clientPlugin ? { clientPlugin: p.clientPlugin } : {}),
+    }));
+    const exts = getSupportedLocalExtensions(metaPlugins);
+    if (exts.length === 0) {
+      const note = doc.createElement("p");
+      note.className = "field-help";
+      note.textContent = "No ready Sources advertise local file extensions.";
+      localCard.appendChild(note);
+    } else {
+      const row = doc.createElement("div");
+      row.className = "field-row";
+      const lbl = doc.createElement("label");
+      lbl.htmlFor = "local-file-import-input";
+      lbl.textContent = `Choose file (${exts.join(", ")})`;
+      const input = doc.createElement("input");
+      input.id = "local-file-import-input";
+      input.type = "file";
+      input.accept = exts.join(",");
+      input.addEventListener("change", () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const matchedMeta = resolvePluginsForFile(file.name, metaPlugins);
+        const candidates = st.plugins.filter((p) =>
+          matchedMeta.some((m) => m.pluginId === p.id),
+        );
+        if (candidates.length === 1 && candidates[0]) {
+          this.collisionFile = null;
+          void this.cb.onImportLocalFile(candidates[0].id, file);
+        } else if (candidates.length > 1) {
+          this.collisionFile = { file, candidates };
+          this.renderActiveSection();
+        }
+      });
+      row.append(lbl, input);
+      localCard.appendChild(row);
+    }
+
+    if (this.collisionFile) {
+      const { file, candidates } = this.collisionFile;
+      const box = doc.createElement("div");
+      box.className = "card-item";
+      const msg = doc.createElement("p");
+      msg.textContent = `Multiple Sources support "${file.name}". Choose one:`;
+      box.appendChild(msg);
+      const btns = doc.createElement("div");
+      btns.className = "banner-actions";
+      for (const cand of candidates) {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.textContent = cand.displayName;
+        b.addEventListener("click", () => {
+          this.collisionFile = null;
+          this.renderActiveSection();
+          void this.cb.onImportLocalFile(cand.id, file);
+        });
+        btns.appendChild(b);
+      }
+      box.appendChild(btns);
+      localCard.appendChild(box);
+    }
+    panel.appendChild(localCard);
+
+    const h = doc.createElement("h3");
+    h.className = "scope-heading";
+    h.textContent = "Available Sources";
+    panel.appendChild(h);
+
+    if (st.plugins.length === 0) {
+      const p = doc.createElement("p");
+      p.className = "field-help";
+      p.textContent = "No Sources available.";
+      panel.appendChild(p);
+      return;
+    }
+
+    const srcList = doc.createElement("div");
+    srcList.className = "card-list";
+    for (const p of st.plugins) {
+      const card = doc.createElement("div");
+      card.className = "card-item";
+      const top = doc.createElement("div");
+      top.className = "card-item-row";
+      const name = doc.createElement("strong");
+      name.textContent = p.displayName;
+      const status = doc.createElement("span");
+      status.className = "field-help";
+      status.textContent = p.status === "ready" ? "Ready" : p.status;
+      top.append(name, status);
+      card.appendChild(top);
+
+      if (p.status === "ready" && p.capabilities?.browse) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.textContent =
+          this.activeSourceId === p.id ? "Refresh catalog" : "Browse Source";
+        btn.addEventListener("click", () => {
+          this.activeSourceId = p.id;
+          this.browseParentStack = [{ label: p.displayName }];
+          this.browseQuery = "";
+          void this.loadBrowse(p.id, undefined, "");
+        });
+        card.appendChild(btn);
+      }
+      srcList.appendChild(card);
+    }
+    panel.appendChild(srcList);
+
+    if (this.activeSourceId) {
+      this.renderBrowseResults(doc, panel, st);
+    }
+  }
+
+  private async loadBrowse(
+    pluginId: string,
+    parentId?: string,
+    query?: string,
+  ): Promise<void> {
+    this.browseLoading = true;
+    this.browseError = null;
+    this.renderActiveSection();
+    try {
+      this.browseNodes = await this.cb.onBrowsePlugin(
+        pluginId,
+        parentId,
+        query,
+      );
+    } catch (err) {
+      this.browseError =
+        err instanceof Error ? err.message : "Failed to load catalog.";
+      this.browseNodes = [];
+    } finally {
+      this.browseLoading = false;
+      this.renderActiveSection();
+    }
+  }
+
+  private renderBrowseResults(
+    doc: Document,
+    panel: HTMLElement,
+    st: NavDrawerState,
+  ): void {
+    const plugin = st.plugins.find((p) => p.id === this.activeSourceId);
+    if (!plugin) return;
+
+    const box = doc.createElement("div");
+    box.className = "card-item";
+
+    const bc = doc.createElement("div");
+    bc.className = "breadcrumb-row";
+    this.browseParentStack.forEach((crumb, idx) => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.textContent = crumb.label;
+      btn.addEventListener("click", () => {
+        this.browseParentStack = this.browseParentStack.slice(0, idx + 1);
+        void this.loadBrowse(plugin.id, crumb.id, "");
+      });
+      bc.appendChild(btn);
+    });
+    box.appendChild(bc);
+
+    if (plugin.capabilities?.search) {
+      const searchForm = doc.createElement("form");
+      searchForm.className = "banner-actions";
+      const input = doc.createElement("input");
+      input.type = "search";
+      input.placeholder = `Search ${plugin.displayName}`;
+      input.value = this.browseQuery;
+      const goBtn = doc.createElement("button");
+      goBtn.type = "submit";
+      goBtn.textContent = "Search";
+      searchForm.append(input, goBtn);
+      searchForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        this.browseQuery = input.value.trim();
+        void this.loadBrowse(plugin.id, undefined, this.browseQuery);
+      });
+      box.appendChild(searchForm);
+    }
+
+    if (this.browseLoading) {
+      const p = doc.createElement("p");
+      p.className = "field-help";
+      p.textContent = "Loading…";
+      box.appendChild(p);
+    } else if (this.browseError) {
+      const p = doc.createElement("p");
+      p.className = "field-error";
+      p.textContent = this.browseError;
+      box.appendChild(p);
+    } else if (this.browseNodes.length === 0) {
+      const p = doc.createElement("p");
+      p.className = "field-help";
+      p.textContent = "No items found.";
+      box.appendChild(p);
+    } else {
+      for (const node of this.browseNodes) {
+        const item = doc.createElement("div");
+        item.className = "card-item-row";
+        const lbl = doc.createElement("span");
+        lbl.textContent = node.subtitle
+          ? `${node.title} — ${node.subtitle}`
+          : node.title;
+        item.appendChild(lbl);
+
+        if (node.kind === "group" && !node.downloadable) {
+          const openBtn = doc.createElement("button");
+          openBtn.type = "button";
+          openBtn.textContent = "Open";
+          openBtn.addEventListener("click", () => {
+            this.browseParentStack.push({ id: node.id, label: node.title });
+            void this.loadBrowse(plugin.id, node.id, "");
+          });
+          item.appendChild(openBtn);
+        } else {
+          const dlBtn = doc.createElement("button");
+          dlBtn.type = "button";
+          dlBtn.className = "primary-btn";
+          dlBtn.textContent = "Download";
+          dlBtn.addEventListener("click", () => {
+            void this.cb.onDownloadBrowseNode(plugin.id, node);
+          });
+          item.appendChild(dlBtn);
+        }
+        box.appendChild(item);
+      }
+    }
+
+    panel.appendChild(box);
+  }
+
+  private renderAccount(
+    doc: Document,
+    panel: HTMLElement,
+    st: NavDrawerState,
+  ): void {
+    const syncInfo = doc.createElement("p");
+    syncInfo.className = "field-help";
+    syncInfo.textContent = `Status: ${st.online ? "Online" : "Offline"} · Pending sync operations: ${st.pendingOutboxCount}`;
+    panel.appendChild(syncInfo);
+
+    if (st.principal) {
+      const who = doc.createElement("p");
+      who.textContent = `Signed in as ${st.principal.username}`;
+      panel.appendChild(who);
+
+      const syncBtn = doc.createElement("button");
+      syncBtn.type = "button";
+      syncBtn.className = "primary-btn";
+      syncBtn.textContent = "Sync now";
+      syncBtn.addEventListener("click", () => void this.cb.onSyncNow());
+
+      const logoutBtn = doc.createElement("button");
+      logoutBtn.type = "button";
+      logoutBtn.textContent = "Sign out";
+      logoutBtn.addEventListener("click", () => void this.cb.onLogout());
+
+      const row = doc.createElement("div");
+      row.className = "banner-actions";
+      row.append(syncBtn, logoutBtn);
+      panel.appendChild(row);
+
+      const h = doc.createElement("h3");
+      h.className = "scope-heading";
+      h.textContent = "Change password";
+      panel.appendChild(h);
+
+      const form = doc.createElement("form");
+      form.className = "card-list";
+      const curInput = doc.createElement("input");
+      curInput.type = "password";
+      curInput.placeholder = "Current password";
+      curInput.autocomplete = "current-password";
+      curInput.required = true;
+      const newInput = doc.createElement("input");
+      newInput.type = "password";
+      newInput.placeholder = "New password (min 12 characters)";
+      newInput.autocomplete = "new-password";
+      newInput.required = true;
+      const submitBtn = doc.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.textContent = "Update password";
+      form.append(curInput, newInput, submitBtn);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.cb.onChangePassword(curInput.value, newInput.value);
+      });
+      panel.appendChild(form);
+      return;
+    }
+
+    const form = doc.createElement("form");
+    form.className = "card-list";
+
+    const uRow = doc.createElement("div");
+    uRow.className = "field-row";
+    const uLbl = doc.createElement("label");
+    uLbl.htmlFor = "login-username";
+    uLbl.textContent = "Username";
+    const uInput = doc.createElement("input");
+    uInput.id = "login-username";
+    uInput.type = "text";
+    uInput.autocomplete = "username";
+    uInput.required = true;
+    uRow.append(uLbl, uInput);
+
+    const pRow = doc.createElement("div");
+    pRow.className = "field-row";
+    const pLbl = doc.createElement("label");
+    pLbl.htmlFor = "login-password";
+    pLbl.textContent = "Password";
+    const pInput = doc.createElement("input");
+    pInput.id = "login-password";
+    pInput.type = "password";
+    pInput.autocomplete = "current-password";
+    pInput.required = true;
+    pRow.append(pLbl, pInput);
+
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "primary-btn";
+    submit.textContent = "Sign in";
+
+    form.append(uRow, pRow, submit);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void this.cb.onLogin(uInput.value.trim(), pInput.value);
+    });
+    panel.appendChild(form);
+  }
+
+  private renderAbout(doc: Document, panel: HTMLElement): void {
+    const p1 = doc.createElement("p");
+    p1.textContent =
+      "LongMorse plays long-form texts as International Morse Code audio with synchronized progressive text reveal and offline reading threads.";
+    const p2 = doc.createElement("p");
+    p2.className = "field-help";
+    p2.textContent =
+      "Navigation: use Play/Pause, Previous/Next sentence, Start, or click any word in the transcript to seek cleanly to that sentence.";
+    panel.append(p1, p2);
+  }
+}

@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  applySourceWordCase,
+  defaultAbbreviationSettingsForLanguage,
+  getCwAbbreviationCatalog,
+  hasCwAbbreviationCatalog,
+  normalizeAbbreviationLanguage,
+  normalizeDisabledAbbreviationIds,
+  resolveSessionAbbreviations,
+  transformWordTokenForAbbreviation,
+} from "../../src/core/abbreviations.js";
+import {
+  detectDefaultLanguage,
+  formatSeparatorValidationError,
+  getLocale,
+  normalizePrimaryLanguage,
+  resolveLocalizedLabel,
+  resolveUiLocale,
+} from "../../src/core/i18n.js";
+import { EN_LOCALE } from "../../src/core/locales/en.js";
+import { ES_LOCALE } from "../../src/core/locales/es.js";
+import {
+  validateParagraphSeparator,
+  validatePoetryLineSeparator,
+} from "../../src/core/morse.js";
+import {
+  createDefaultDeviceSettings,
+  createDefaultListeningThread,
+  createDefaultSyncedSettings,
+  detectDefaultAudioBackend,
+  encodeContentVariantQuery,
+  isFieldVisible,
+  resolveFieldDefault,
+  resolvePresentationStates,
+} from "../../src/core/storage.js";
+import { createAppError, isAppError, type SettingsSchema } from "../../src/core/types.js";
+
+test("storage: detectDefaultAudioBackend (Firefox + Mobile only) and settings defaults/variant queries", () => {
+  assert.equal(
+    detectDefaultAudioBackend(
+      "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0",
+    ),
+    "wav-audio",
+  );
+  assert.equal(
+    detectDefaultAudioBackend(
+      "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+    ),
+    "web-audio",
+  );
+  assert.equal(
+    detectDefaultAudioBackend(
+      "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36",
+    ),
+    "web-audio",
+  );
+
+  const dev = createDefaultDeviceSettings("Firefox/128.0 Android");
+  assert.equal(dev.audioBackend, "wav-audio");
+
+  const synced = createDefaultSyncedSettings();
+  const thread = createDefaultListeningThread({
+    id: "t1",
+    name: "T1",
+    pluginId: "lib",
+    workId: "w1",
+    workTitle: "W1",
+    pluginRef: "w1",
+    unitId: "u1",
+    language: "es",
+    pluginSettings: { translation: "rv1909", showFootnotes: false },
+  });
+
+  const schema: SettingsSchema = {
+    type: "object",
+    properties: {
+      translation: {
+        type: "enum",
+        scope: "thread",
+        label: { en: "Translation", es: "Traducción" },
+        dependsOn: "core.language",
+        optionsByValue: {
+          en: [{ value: "web", label: "WEB" }],
+          es: [{ value: "rv1909", label: "RV1909" }],
+        },
+        defaultByValue: { en: "web", es: "rv1909" },
+      },
+      showFootnotes: {
+        type: "boolean",
+        scope: "thread",
+        label: "Footnotes",
+        default: true,
+        presentation: { annotationType: "footnote", whenFalse: "mute" },
+      },
+      extraTag: {
+        type: "string",
+        scope: "global",
+        label: "Extra",
+        maxLength: 10,
+        default: "std",
+        visibleWhen: { setting: "translation", equals: "rv1909" },
+      },
+    },
+  };
+
+  assert.equal(
+    resolveFieldDefault(schema.properties.translation!, "es", {}),
+    "rv1909",
+  );
+  const pres = resolvePresentationStates("lib", schema, synced, thread);
+  assert.equal(pres.footnote?.enabled, false);
+
+  const qs = encodeContentVariantQuery("lib", schema, synced, thread);
+  assert.equal(qs.toString(), "lib.extraTag=std&lib.translation=rv1909");
+
+  assert.equal(
+    isFieldVisible(schema.properties.extraTag!, "es", schema, thread.pluginSettings),
+    true,
+  );
+  assert.equal(
+    isFieldVisible(schema.properties.extraTag!, "es", schema, {
+      translation: "web",
+    }),
+    false,
+  );
+});
+
+test("abbreviations: en/es catalogs, fallback, and casing preservation", () => {
+  assert.equal(normalizeAbbreviationLanguage("es-419"), "es");
+  assert.equal(normalizeAbbreviationLanguage(""), "en");
+  assert.equal(hasCwAbbreviationCatalog("es-MX"), true);
+  assert.equal(hasCwAbbreviationCatalog("fr-FR"), false);
+  assert.ok(getCwAbbreviationCatalog("en").length > 5);
+  assert.ok(getCwAbbreviationCatalog("es").length > 5);
+  assert.equal(getCwAbbreviationCatalog("fr").length, 0);
+
+  const clean = normalizeDisabledAbbreviationIds(
+    ["AND:ES", "bogus", 42],
+    "en",
+  );
+  assert.deepEqual(clean, ["AND:ES"]);
+  assert.equal(defaultAbbreviationSettingsForLanguage("es").enabled, true);
+
+  assert.equal(applySourceWordCase("WORD", "ABT"), "ABT");
+  assert.equal(applySourceWordCase("Word", "ABT"), "Abt");
+  assert.equal(applySourceWordCase("word", "ABT"), "abt");
+  assert.equal(applySourceWordCase("I", "HI"), "Hi");
+
+  const map = resolveSessionAbbreviations(["GOOD:GUD"], () => 0, "en");
+  const transformed = transformWordTokenForAbbreviation("Good!", map, false);
+  assert.equal(transformed.encodeText, "Gd!");
+});
+
+test("i18n: BCP-47 fallback, LocalizedLabel, locales en & es formatting, and AppError", () => {
+  assert.equal(normalizePrimaryLanguage("pt-BR"), "pt");
+  assert.equal(resolveUiLocale("es-419"), "es");
+  assert.equal(resolveUiLocale("fr-CA"), "en");
+  assert.equal(detectDefaultLanguage("es-ES"), "es-ES");
+  assert.equal(detectDefaultLanguage(""), "en");
+
+  assert.equal(resolveLocalizedLabel("Static"), "Static");
+  assert.equal(
+    resolveLocalizedLabel({ en: "Book", es: "Libro" }, "es-419"),
+    "Libro",
+  );
+  assert.equal(
+    resolveLocalizedLabel({ en: "Book", es: "Libro" }, "ja-JP"),
+    "Book",
+  );
+  assert.equal(resolveLocalizedLabel({ fr: "Livre" }, "ja"), "Livre");
+  assert.equal(resolveLocalizedLabel({}), "");
+  assert.equal(resolveLocalizedLabel({ en: "Hi" }, ""), "Hi");
+
+  for (const loc of [getLocale("en"), getLocale("es")]) {
+    assert.ok(loc.player.formatSentenceProgress(1, 4).includes("1"));
+    assert.ok(loc.player.wakeLockDeniedWithDetail("denied").includes("denied"));
+    assert.ok(loc.settings.configureAbbrevLabel(3, 5).includes("3"));
+    assert.ok(loc.settings.toneRampCap("2.5", 20).includes("2.5"));
+    assert.ok(loc.settings.effectiveWpmCapped(15).includes("15"));
+    assert.ok(loc.settings.effectiveWpmMatches(20).includes("20"));
+    assert.ok(loc.threads.currentWorkHeading("Work").includes("Work"));
+    assert.ok(loc.threads.offlineConflictBanner(2).includes("2"));
+    assert.ok(loc.threads.downloadWorkAction("Work").includes("Work"));
+    assert.ok(loc.threads.renameInputAriaLabel("Thread").includes("Thread"));
+    assert.ok(loc.threads.confirmDelete("Thread").includes("Thread"));
+    assert.ok(loc.errors.upstreamWithStatus(502).includes("502"));
+    assert.ok(loc.errors.unsupportedFileExt(".pdf").includes(".pdf"));
+  }
+
+  for (const bad of ["", "=====", "a b", "☃"]) {
+    const res = validateParagraphSeparator(bad);
+    assert.ok(
+      formatSeparatorValidationError(res, EN_LOCALE, "paragraph").length > 0,
+    );
+    assert.ok(
+      formatSeparatorValidationError(
+        validatePoetryLineSeparator(bad),
+        ES_LOCALE,
+        "poetry",
+      ).length > 0,
+    );
+  }
+
+  const err = createAppError("NETWORK_ERROR", "offline", 0);
+  assert.equal(isAppError(err), true);
+  assert.equal(isAppError("nope"), false);
+});

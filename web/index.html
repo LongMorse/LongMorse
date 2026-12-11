@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>LongMorse</title>
+    <meta name="theme-color" content="#0e1116" />
+    <link
+      rel="manifest"
+      href="./manifest.webmanifest"
+      crossorigin="use-credentials"
+    />
+    <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./js/main.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#transcript-viewport">Skip to transcript</a>
+
+    <header id="top-bar">
+      <button
+        id="menu-btn"
+        type="button"
+        aria-label="Open navigation menu"
+        aria-controls="nav-drawer"
+        aria-expanded="false"
+      >
+        <span aria-hidden="true">&#9776;</span>
+      </button>
+
+      <button
+        id="location-btn"
+        type="button"
+        class="location-btn"
+        aria-label="Choose work and section"
+        aria-controls="location-modal"
+        aria-expanded="false"
+      >
+        <span id="location-label">Choose reading</span>
+      </button>
+
+      <div class="unit-step-group" role="group" aria-label="Section navigation">
+        <button
+          id="prev-unit-btn"
+          type="button"
+          aria-label="Previous section"
+        >
+          &lsaquo;
+        </button>
+        <button
+          id="next-unit-btn"
+          type="button"
+          aria-label="Next section"
+        >
+          &rsaquo;
+        </button>
+      </div>
+
+      <button
+        id="threads-btn"
+        type="button"
+        class="threads-pill"
+        aria-label="Manage reading threads"
+        aria-controls="threads-modal"
+        aria-expanded="false"
+      >
+        <span id="threads-label">Threads</span>
+      </button>
+
+      <button
+        id="settings-btn"
+        type="button"
+        aria-label="Open settings"
+        aria-controls="settings-drawer"
+        aria-expanded="false"
+      >
+        Settings
+      </button>
+    </header>
+
+    <div id="banner-stack">
+      <div id="wake-lock-badge" class="banner banner-info" role="status" hidden></div>
+      <div id="auth-banner" class="banner banner-info" role="status" hidden>
+        <span id="auth-banner-message"></span>
+        <div class="banner-actions">
+          <button id="auth-banner-signin-btn" type="button">Sign in</button>
+          <button id="auth-banner-dismiss-btn" type="button" aria-label="Dismiss notice">Dismiss</button>
+        </div>
+      </div>
+      <div id="error-banner" class="banner banner-error" role="alert" hidden>
+        <span id="error-message"></span>
+        <button id="retry-btn" type="button">Retry</button>
+      </div>
+      <div id="undo-banner" class="banner banner-undo" role="status" hidden>
+        <span id="undo-message"></span>
+        <button id="undo-btn" type="button">Undo</button>
+      </div>
+    </div>
+
+    <main
+      id="transcript-viewport"
+      tabindex="0"
+      aria-label="Morse transcript"
+    >
+      <div
+        id="transcript-prev-context"
+        class="transcript-prev-context"
+        aria-hidden="true"
+        hidden
+      >
+        <div class="transcript-prev-context-clip">
+          <div
+            id="transcript-prev-context-text"
+            class="transcript-prev-context-text"
+          ></div>
+        </div>
+      </div>
+
+      <div id="empty-state" class="empty-state" hidden>
+        <h2>Welcome to LongMorse</h2>
+        <p>Open the menu (&equiv;) to browse Sources or import a local document.</p>
+        <div class="empty-state-actions">
+          <button id="empty-open-sources-btn" type="button" class="primary-btn">
+            Open Sources &amp; Library
+          </button>
+        </div>
+      </div>
+
+      <div id="transcript-content"></div>
+    </main>
+
+    <div id="progress-bar">
+      <span id="time-progress">00:00 / 00:00 (0%)</span>
+      <span id="thread-progress" class="thread-progress" hidden></span>
+      <span id="sentence-progress">Sentence 0 / 0</span>
+      <span id="mute-indicator" class="mute-badge" hidden>Muted</span>
+    </div>
+
+    <footer id="bottom-controls">
+      <button
+        id="unit-start-btn"
+        type="button"
+        aria-label="Restart section from beginning"
+      >
+        Start
+      </button>
+      <button
+        id="prev-sentence-btn"
+        type="button"
+        aria-label="Previous sentence"
+      >
+        &laquo; Prev
+      </button>
+      <button
+        id="play-pause-btn"
+        type="button"
+        class="primary-btn"
+        aria-label="Play Morse audio"
+      >
+        Play
+      </button>
+      <button
+        id="next-sentence-btn"
+        type="button"
+        aria-label="Next sentence"
+      >
+        Next &raquo;
+      </button>
+      <button
+        id="scrub-hint-btn"
+        type="button"
+        aria-label="Jump to reading position help"
+        hidden
+      >
+        Jump
+      </button>
+    </footer>
+
+    <!-- Navigation Drawer -->
+    <div id="nav-backdrop" class="modal-backdrop" hidden></div>
+    <aside
+      id="nav-drawer"
+      class="drawer drawer-left"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nav-drawer-title"
+      hidden
+    >
+      <div class="drawer-header">
+        <h2 id="nav-drawer-title">Menu</h2>
+        <button id="nav-close-btn" type="button" aria-label="Close navigation menu">
+          &times;
+        </button>
+      </div>
+      <nav class="nav-tabs" aria-label="Primary sections">
+        <button type="button" class="nav-tab is-active" data-nav-section="library">
+          Library
+        </button>
+        <button type="button" class="nav-tab" data-nav-section="sources">
+          Sources
+        </button>
+        <button type="button" class="nav-tab" data-nav-section="account">
+          Account &amp; Sync
+        </button>
+        <button type="button" class="nav-tab" data-nav-section="about">
+          Help &amp; About
+        </button>
+      </nav>
+      <div id="nav-body" class="drawer-body">
+        <section id="nav-panel-library" class="nav-panel"></section>
+        <section id="nav-panel-sources" class="nav-panel" hidden></section>
+        <section id="nav-panel-account" class="nav-panel" hidden></section>
+        <section id="nav-panel-about" class="nav-panel" hidden></section>
+      </div>
+    </aside>
+
+    <!-- Settings Drawer (5-tab responsive) -->
+    <div id="settings-backdrop" class="modal-backdrop" hidden></div>
+    <aside
+      id="settings-drawer"
+      class="drawer drawer-right"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-drawer-title"
+      hidden
+    >
+      <div class="drawer-header">
+        <h2 id="settings-drawer-title">Settings</h2>
+        <button id="settings-close-btn" type="button" aria-label="Close settings">
+          &times;
+        </button>
+      </div>
+      <div class="settings-tabs" role="tablist" aria-label="Settings categories">
+        <button
+          id="tab-cw"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="settings-panel-cw"
+          data-settings-tab="cw"
+        >
+          <span class="tab-label-short">CW</span>
+          <span class="tab-label-long">CW Audio</span>
+        </button>
+        <button
+          id="tab-text"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="settings-panel-text"
+          data-settings-tab="text"
+        >
+          <span class="tab-label-short">Text</span>
+          <span class="tab-label-long">Text &amp; Reveal</span>
+        </button>
+        <button
+          id="tab-src"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="settings-panel-src"
+          data-settings-tab="src"
+        >
+          <span class="tab-label-short">Src</span>
+          <span class="tab-label-long">Source</span>
+        </button>
+        <button
+          id="tab-style"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="settings-panel-style"
+          data-settings-tab="style"
+        >
+          <span class="tab-label-short">Style</span>
+          <span class="tab-label-long">Appearance</span>
+        </button>
+        <button
+          id="tab-sys"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="settings-panel-sys"
+          data-settings-tab="sys"
+        >
+          <span class="tab-label-short">Sys</span>
+          <span class="tab-label-long">System</span>
+        </button>
+      </div>
+      <div id="settings-body" class="drawer-body">
+        <div id="settings-panel-cw" role="tabpanel" aria-labelledby="tab-cw"></div>
+        <div id="settings-panel-text" role="tabpanel" aria-labelledby="tab-text" hidden></div>
+        <div id="settings-panel-src" role="tabpanel" aria-labelledby="tab-src" hidden></div>
+        <div id="settings-panel-style" role="tabpanel" aria-labelledby="tab-style" hidden></div>
+        <div id="settings-panel-sys" role="tabpanel" aria-labelledby="tab-sys" hidden></div>
+      </div>
+      <div class="drawer-footer">
+        <button id="settings-reset-btn" type="button">Restore defaults</button>
+      </div>
+    </aside>
+
+    <!-- Threads Modal -->
+    <div id="threads-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="threads-modal"
+      class="modal-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="threads-modal-title"
+      hidden
+    >
+      <div class="drawer-header">
+        <h2 id="threads-modal-title">Reading Threads</h2>
+        <button id="threads-close-btn" type="button" aria-label="Close threads">
+          &times;
+        </button>
+      </div>
+      <div class="drawer-body">
+        <div id="threads-conflict-banner" class="banner banner-info" role="status" hidden></div>
+        <div id="threads-search-wrap" class="search-row" hidden>
+          <label for="threads-search-input">Filter threads</label>
+          <input
+            id="threads-search-input"
+            type="search"
+            placeholder="Search by thread, work, or source"
+          />
+        </div>
+        <div id="threads-current-section" class="threads-section"></div>
+        <div id="threads-other-list" class="threads-section"></div>
+      </div>
+      <div class="drawer-footer">
+        <button id="new-thread-btn" type="button" class="primary-btn">
+          + New thread
+        </button>
+      </div>
+    </section>
+
+    <!-- Location Picker Modal -->
+    <div id="location-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="location-modal"
+      class="modal-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="location-modal-title"
+      hidden
+    >
+      <div class="drawer-header">
+        <h2 id="location-modal-title">Choose Work &amp; Section</h2>
+        <button id="location-close-btn" type="button" aria-label="Close location picker">
+          &times;
+        </button>
+      </div>
+      <div class="drawer-body">
+        <div class="search-row">
+          <label for="location-search-input">Filter works &amp; sections</label>
+          <input
+            id="location-search-input"
+            type="search"
+            placeholder="Filter by title"
+          />
+        </div>
+        <div id="location-breadcrumb" class="breadcrumb-row"></div>
+        <div id="location-tree" class="location-tree"></div>
+      </div>
+    </section>
+  </body>
+</html>

@@ -1,0 +1,479 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolveSessionAbbreviations } from "../../src/core/abbreviations.js";
+import { CORE_DOC_SCHEMA_VERSION } from "../../src/core/constants.js";
+import {
+  computeEffectiveRampSec,
+  encodeTextToCharacters,
+  lookupMorse,
+  normalizeMorseText,
+  parseSeparatorSpec,
+  resolveTiming,
+  validateParagraphSeparator,
+  validatePoetryLineSeparator,
+} from "../../src/core/morse.js";
+import {
+  advanceReveal,
+  assembleLastSentenceRuns,
+  assembleTranscriptRuns,
+  assembleTranscriptText,
+  beginScrub,
+  commitPendingSeek,
+  computeProgress,
+  computeResumeTokenIndex,
+  createPlaybackState,
+  endScrub,
+  endUnit,
+  formatMMSS,
+  getAnchorTokenIndex,
+  isCurrentEpoch,
+  jumpToUnitStart,
+  loadTimeline,
+  pause,
+  play,
+  rebuildTimelinePreservingSentence,
+  rebuildTimelinePreservingToken,
+  recordScheduledWindow,
+  selectDefaultUnitNode,
+  setExposeBeforePlaying,
+  shouldAutoAdvanceAfterUnit,
+  shouldStepToNextUnit,
+  shouldStepToPreviousUnit,
+  stepSentenceBackward,
+  stepSentenceForward,
+  undoUnitStart,
+  updateScrubByDeltaY,
+} from "../../src/core/playback.js";
+import { assignSentences } from "../../src/core/sentences.js";
+import {
+  buildUnitTransitionPrefix,
+  compileUnitTimeline,
+} from "../../src/core/timeline.js";
+import { isAppError, type LongMorseDocument } from "../../src/core/types.js";
+
+test("morse: lookupMorse, normalizeMorseText, resolveTiming, separators, and encodeTextToCharacters", () => {
+  assert.equal(lookupMorse(""), undefined);
+  assert.equal(lookupMorse("a"), ".-");
+  assert.equal(lookupMorse("Á"), ".-");
+  assert.equal(lookupMorse("—"), "-....-");
+  assert.equal(lookupMorse("☃"), undefined);
+
+  const norm = normalizeMorseText("“Café” — façade Æsop & 日本語!");
+  assert.ok(norm.text.includes('"Café"'));
+  assert.ok(norm.text.includes("facade"));
+  assert.ok(norm.text.includes("Aesop"));
+  assert.ok(norm.warnings.length > 0);
+
+  const t1 = resolveTiming({ charWpm: 20 });
+  assert.ok(Math.abs(t1.ditSec - 0.06) < 1e-9);
+  assert.equal(t1.spaceDitSec, t1.ditSec);
+  assert.equal(t1.additionalWordSpaceSec, 0);
+
+  const t2 = resolveTiming({
+    charWpm: 25,
+    effectiveWpm: 12,
+    additionalWordSpaceSec: 0.4,
+  });
+  assert.ok(t2.spaceDitSec > t2.ditSec);
+  assert.equal(t2.additionalWordSpaceSec, 0.4);
+
+  assert.equal(computeEffectiveRampSec(0, 20), 0);
+  assert.ok(computeEffectiveRampSec(0.05, 20, 0.01) <= 0.01);
+
+  assert.equal(validateParagraphSeparator("").errorCode, "empty");
+  assert.equal(validatePoetryLineSeparator("").valid, true);
+  assert.equal(validateParagraphSeparator("=".repeat(32)).errorCode, "too-long");
+  assert.equal(validateParagraphSeparator("a b").errorCode, "contains-space");
+  assert.equal(validateParagraphSeparator("☃").errorCode, "unsupported-char");
+  assert.equal(validateParagraphSeparator("==").valid, true);
+
+  assert.equal(parseSeparatorSpec("").kind, "empty");
+  assert.equal(parseSeparatorSpec("~~").kind, "silent");
+  const keyedSep = parseSeparatorSpec("~BT~");
+  assert.equal(keyedSep.kind, "keyed");
+  assert.ok(keyedSep.leadingPauseDits > 0);
+  assert.ok(keyedSep.trailingPauseDits > 0);
+
+  const encoded = encodeTextToCharacters("CQ~DE W1AW", 0, 2);
+  assert.ok(encoded.characters.length > 0);
+  assert.ok(encoded.endDit > 0);
+});
+
+test("sentences: handles endings, quotes, ellipsis, and boundaries", () => {
+  const { sentences } = assignSentences([
+    { kind: "separator", text: "==", blockBoundaryAfter: false },
+    { kind: "word", text: '""', blockBoundaryAfter: false },
+    { kind: "word", text: "One...", blockBoundaryAfter: false },
+    { kind: "word", text: "two", blockBoundaryAfter: false },
+    { kind: "word", text: 'waits."', blockBoundaryAfter: true },
+    { kind: "word", text: "Next", blockBoundaryAfter: false },
+    { kind: "word", text: "line!", blockBoundaryAfter: true },
+    {
+      kind: "header",
+      text: "Header",
+      standaloneSentence: true,
+      blockBoundaryAfter: true,
+    },
+  ]);
+  assert.equal(sentences.length, 3);
+  assert.equal(sentences[0]?.startTokenIndex, 0);
+  assert.equal(sentences[0]?.endTokenIndex, 4);
+  assert.equal(sentences[2]?.startTokenIndex, 7);
+});
+
+test("timeline: compiles header.announceInMorse, heading, divider, poetry, and annotations", () => {
+  const sampleDoc: LongMorseDocument = {
+    schemaVersion: CORE_DOC_SCHEMA_VERSION,
+    pluginId: "demo-src",
+    unitId: "unit-1",
+    parserVersion: 1,
+    language: "en",
+    title: "Chapter 1",
+    role: "bodymatter",
+    header: { display: "Chapter One", announceInMorse: "Chapter One" },
+    blocks: [
+      {
+        blockId: "h1",
+        kind: "heading",
+        level: 2,
+        runs: [{ kind: "text", text: "The Opening" }],
+      },
+      {
+        blockId: "p1",
+        kind: "prose",
+        runs: [
+          {
+            kind: "annotation",
+            annotationType: "sectionMarker",
+            label: "1",
+            playability: "visual-only",
+          },
+          { kind: "text", text: "Good morning friend." },
+          {
+            kind: "annotation",
+            annotationType: "noteRef",
+            label: "note1",
+            playability: "keyed",
+          },
+          { kind: "text", text: "Listen now." },
+        ],
+      },
+      { blockId: "d1", kind: "divider" },
+      {
+        blockId: "v1",
+        kind: "poetry",
+        lines: [
+          [{ kind: "text", text: "Line one" }],
+          [{ kind: "text", text: "Line two" }],
+        ],
+      },
+    ],
+    warnings: [],
+  };
+
+  const sessionMap = resolveSessionAbbreviations([], () => 0, "en");
+
+  // Case A: visual-only hidden, keyed muted
+  const hiddenTimeline = compileUnitTimeline(sampleDoc, {
+    paragraphSeparator: "==",
+    poetryLineSeparator: "|",
+    abbreviationOptions: {
+      enabled: true,
+      showInTranscript: true,
+      sessionMap,
+    },
+    presentationStates: {
+      sectionMarker: {
+        rule: { annotationType: "sectionMarker", whenFalse: "hide" },
+        enabled: false,
+      },
+      noteRef: {
+        rule: { annotationType: "noteRef", whenFalse: "mute" },
+        enabled: false,
+      },
+    },
+  });
+  assert.equal(
+    hiddenTimeline.tokens.some((t) => t.annotationLabel === "1"),
+    false,
+  );
+  assert.equal(
+    hiddenTimeline.tokens.some((t) => t.annotationLabel === "note1" && t.text === "note1"),
+    false,
+  );
+  assert.ok(hiddenTimeline.tokens.some((t) => t.dividerBefore === true));
+  assert.ok(hiddenTimeline.tokens.some((t) => t.kind === "header"));
+  assert.ok(hiddenTimeline.tokens.some((t) => t.headingLevel === 2));
+
+  // Case B: both enabled, keyed annotation produces Morse
+  const fullTimeline = compileUnitTimeline(sampleDoc, {
+    paragraphSeparator: "==",
+    poetryLineSeparator: "",
+    presentationStates: {
+      sectionMarker: {
+        rule: { annotationType: "sectionMarker", whenFalse: "hide" },
+        enabled: true,
+      },
+      noteRef: {
+        rule: { annotationType: "noteRef", whenFalse: "mute" },
+        enabled: true,
+      },
+    },
+  });
+  assert.ok(fullTimeline.tokens.some((t) => t.annotationLabel === "1"));
+  assert.ok(
+    fullTimeline.tokens.some((t) => t.text === "note1" && t.characters.length > 0),
+  );
+
+  // Unsupported schemaVersion throws AppError("PARSE_ERROR")
+  assert.throws(
+    () => compileUnitTimeline({ ...sampleDoc, schemaVersion: 99 }),
+    (err: unknown) => isAppError(err) && err.code === "PARSE_ERROR",
+  );
+
+  const prefix = buildUnitTransitionPrefix("~==", { extraWordSpaceDits: 1 });
+  assert.ok(prefix.leadingGapDits > 0);
+  assert.ok(prefix.items.length > 0);
+
+  const silentPrefix = buildUnitTransitionPrefix("~~", { extraWordSpaceDits: 1 });
+  assert.ok(silentPrefix.leadingGapDits > 0);
+  assert.equal(silentPrefix.items.length, 0);
+
+  const silentDocTimeline = compileUnitTimeline(sampleDoc, {
+    paragraphSeparator: "~~",
+    poetryLineSeparator: "~",
+  });
+  assert.ok(silentDocTimeline.tokens.some((t) => t.trailingNewline));
+
+  // Empty blocks, trailing annotation-only prose, and invalid separator fallback
+  const edgeDoc: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "demo-src",
+    unitId: "u-edge",
+    parserVersion: 1,
+    language: "en",
+    title: "Edge",
+    role: "bodymatter",
+    blocks: [
+      { blockId: "e1", kind: "prose", runs: [{ kind: "text", text: "   " }] },
+      { blockId: "e2", kind: "heading", level: 3, runs: [{ kind: "text", text: "   " }] },
+      { blockId: "e3", kind: "poetry", lines: [[{ kind: "text", text: "  " }]] },
+      {
+        blockId: "e4",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "tag", label: "A", playability: "visual-only" },
+          { kind: "annotation", annotationType: "tag", label: "B", playability: "visual-only" },
+        ],
+      },
+    ],
+    warnings: [],
+  };
+  const edgeTl = compileUnitTimeline(edgeDoc, {
+    paragraphSeparator: "invalid sep",
+    poetryLineSeparator: "invalid sep",
+  });
+  assert.equal(edgeTl.tokens.length, 1);
+  assert.equal(edgeTl.tokens[0]?.annotationLabel, "A B");
+});
+
+test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcript helpers", () => {
+  const doc: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "demo",
+    unitId: "u1",
+    parserVersion: 1,
+    language: "en",
+    title: "T",
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          {
+            kind: "annotation",
+            annotationType: "sec",
+            label: "1",
+            playability: "visual-only",
+          },
+          { kind: "text", text: "Alpha beta. Gamma delta!" },
+        ],
+      },
+    ],
+    warnings: [],
+  };
+  const timeline = compileUnitTimeline(doc);
+  let state = createPlaybackState(timeline, 0);
+  assert.equal(state.status, "idle");
+  assert.equal(isCurrentEpoch(state, state.sessionEpoch), true);
+
+  state = setExposeBeforePlaying(state, true);
+  assert.equal(state.revealedThroughIndex, 0);
+
+  state = play(state);
+  assert.equal(state.status, "playing");
+  state = recordScheduledWindow(
+    state,
+    state.sessionEpoch,
+    [
+      { tokenIndex: 0, endSec: 0.5 },
+      { tokenIndex: 1, endSec: 1.0 },
+    ],
+    true,
+    [
+      { tokenIndex: 0, startSec: 0.1 },
+      { tokenIndex: 1, startSec: 0.6 },
+    ],
+  );
+
+  const adv1 = advanceReveal(state, 0.7, 0.1, 0.05, [
+    { tokenIndex: 2, startSec: 0.72 },
+  ]);
+  state = adv1.state;
+  assert.ok(state.heardThroughIndex >= 0);
+
+  const pausedMid = pause(state);
+  assert.equal(pausedMid.status, "paused");
+  assert.equal(pause(pausedMid).status, "paused");
+
+  state = play(pausedMid);
+  state = recordScheduledWindow(
+    state,
+    state.sessionEpoch,
+    [{ tokenIndex: timeline.tokens.length - 1, endSec: 2.0 }],
+    true,
+  );
+  const advDone = advanceReveal(state, 5.0, 0.1, 0);
+  assert.equal(advDone.unitEnded, true);
+  assert.equal(advDone.state.status, "ended");
+
+  // Re-playing after end restarts at 0
+  let replayed = play(advDone.state);
+  assert.equal(replayed.status, "playing");
+  assert.equal(replayed.targetTokenIndex, 0);
+  replayed = {
+    ...replayed,
+    heardThroughIndex: timeline.tokens.length - 1,
+  };
+  assert.equal(pause(replayed).status, "ended");
+
+  state = pause(play(advDone.state));
+  assert.equal(computeResumeTokenIndex(play(state)) >= 0, true);
+  assert.equal(computeResumeTokenIndex(state) >= 0, true);
+  assert.equal(getAnchorTokenIndex(state) >= 0, true);
+  assert.equal(shouldStepToPreviousUnit(state), true);
+
+  state = stepSentenceForward(state);
+  assert.ok(state.pendingTargetTokenIndex !== null);
+  state = commitPendingSeek(state);
+  assert.equal(commitPendingSeek(state), state);
+  assert.equal(shouldStepToNextUnit(state), true);
+
+  state = stepSentenceBackward(state, 1000, { charWpm: 20 });
+  state = stepSentenceBackward(state, 1200, { charWpm: 20 });
+  assert.ok(state.targetTokenIndex >= 0);
+  assert.equal(stepSentenceBackward(endUnit(state), 2000, 0.06).status, "paused");
+
+  const scrubStart = beginScrub(play(state));
+  state = updateScrubByDeltaY(scrubStart.state, scrubStart.startWordPos, -36);
+  const pausedDuringScrub = pause(state);
+  assert.equal(pausedDuringScrub.wasPlayingBeforeScrub, false);
+  state = endScrub(state);
+
+  state = jumpToUnitStart(state, 2000);
+  assert.equal(state.targetTokenIndex, 0);
+  const expiredUndo = undoUnitStart(state, 999999);
+  assert.equal(expiredUndo.undoState, null);
+  state = jumpToUnitStart(state, 2000);
+  state = undoUnitStart(state, 3000);
+  assert.equal(state.undoState, null);
+
+  state = rebuildTimelinePreservingSentence(state, timeline);
+  state = rebuildTimelinePreservingToken(play(state), timeline);
+  state = rebuildTimelinePreservingToken(endUnit(state), timeline);
+  state = endUnit(state);
+  assert.equal(state.status, "ended");
+
+  const emptyTl = compileUnitTimeline({
+    ...doc,
+    blocks: [],
+  });
+  assert.equal(assembleTranscriptText(emptyTl, 0), "");
+  assert.deepEqual(assembleTranscriptRuns(emptyTl, 0), []);
+  assert.deepEqual(assembleLastSentenceRuns(emptyTl), []);
+  assert.equal(computeProgress(createPlaybackState(emptyTl), { charWpm: 20 }).percent, 0);
+
+  // Exercise empty-timeline & no-change advanceReveal branches in playback.ts
+  let emptyState = createPlaybackState(emptyTl);
+  emptyState = stepSentenceForward(emptyState);
+  emptyState = stepSentenceBackward(emptyState, 0, 0.06);
+  assert.equal(shouldStepToPreviousUnit(emptyState), false);
+  assert.equal(shouldStepToNextUnit(emptyState), false);
+  const emptyScrub = beginScrub(emptyState);
+  emptyState = updateScrubByDeltaY(emptyScrub.state, emptyScrub.startWordPos, 20);
+  emptyState = endScrub(emptyState);
+  assert.equal(endScrub(emptyState), emptyState);
+
+  const pausedAdv = advanceReveal(state, 0, 0.1, 0);
+  assert.equal(pausedAdv.revealedChanged, false);
+  const noChangeAdv = advanceReveal(play(state), 0, 0.1, 0);
+  assert.equal(noChangeAdv.heardChanged, false);
+
+  const heldState = loadTimeline(timeline, { holdInitialReveal: true, exposeWordBeforePlaying: true, autoplay: true });
+  assert.equal(heldState.status, "playing");
+  assert.equal(heldState.revealedThroughIndex, -1);
+
+  assert.equal(loadTimeline(timeline, { startTokenIndex: 2 }).status, "paused");
+  assert.equal(recordScheduledWindow(state, 999999, [], false), state);
+  assert.equal(jumpToUnitStart(createPlaybackState(timeline, 1), 1000).targetTokenIndex, 0);
+  assert.equal(rebuildTimelinePreservingToken(play(state), emptyTl).status, "ended");
+  assert.equal(selectDefaultUnitNode([]), null);
+  assert.equal(shouldAutoAdvanceAfterUnit(true, 0, 10, { role: "bodymatter" }), true);
+
+  assert.ok(assembleTranscriptText(timeline, 3).includes("Alpha"));
+  assert.ok(assembleTranscriptRuns(timeline, 3).length >= 2);
+  assert.ok(assembleLastSentenceRuns(timeline).length >= 1);
+  assert.equal(formatMMSS(125), "02:05");
+  assert.equal(formatMMSS(-5), "00:00");
+
+  const prog = computeProgress(state, { charWpm: 20, effectiveWpm: 12, additionalWordSpaceSec: 0.2 });
+  assert.equal(prog.percent, 100);
+  assert.equal(computeProgress(createPlaybackState(timeline, 0), { charWpm: 20, effectiveWpm: 12 }).elapsedSec, 0);
+
+  const picked = selectDefaultUnitNode([
+    {
+      pluginId: "p",
+      nodeId: "n0",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Intro",
+      workId: "w",
+      workTitle: "W",
+      unitId: "intro",
+      role: "frontmatter",
+      origin: "remote",
+      pluginRef: "intro",
+    },
+    {
+      pluginId: "p",
+      nodeId: "n1",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Ch 1",
+      workId: "w",
+      workTitle: "W",
+      unitId: "ch1",
+      role: "bodymatter",
+      origin: "remote",
+      pluginRef: "ch1",
+    },
+  ]);
+  assert.equal(picked?.unitId, "ch1");
+
+  assert.equal(shouldAutoAdvanceAfterUnit(true, 3, 1, { role: "bodymatter" }), true);
+  assert.equal(shouldAutoAdvanceAfterUnit(true, 3, 1, { role: "backmatter" }), false);
+  assert.equal(shouldAutoAdvanceAfterUnit(false, 3, 0, { role: "bodymatter" }), false);
+});

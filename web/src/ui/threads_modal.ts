@@ -1,0 +1,266 @@
+import { THREAD_SEARCH_MIN_COUNT } from "../core/constants.js";
+import { groupThreadsByWork } from "../core/threads.js";
+import type { BootstrapPlugin, ThreadRecord } from "../core/types.js";
+
+export interface ThreadsModalOptions {
+  modal: HTMLElement;
+  backdrop: HTMLElement;
+  closeBtn: HTMLButtonElement;
+  conflictBanner: HTMLElement;
+  searchWrap: HTMLElement;
+  searchInput: HTMLInputElement;
+  currentSection: HTMLElement;
+  otherList: HTMLElement;
+  newThreadBtn: HTMLButtonElement;
+  onSelectThread: (threadId: string) => void;
+  onCreateThread: () => void;
+  onRenameThread: (threadId: string, newName: string) => void;
+  onDeleteThread: (threadId: string) => void;
+  onDownloadWork: (pluginId: string, workId: string, pluginRef: string) => void;
+  onResolveKeepOffline: (conflictThreadId: string) => void;
+  onResolveUseServer: (conflictThreadId: string) => void;
+  onResolveKeepBoth: (conflictThreadId: string) => void;
+}
+
+export interface ThreadsModalOpenData {
+  records: ThreadRecord[];
+  activeThreadId: string | null;
+  downloadedWorkIds: ReadonlySet<string>;
+  plugins: readonly BootstrapPlugin[];
+  sourceNames: Readonly<Record<string, string>>;
+}
+
+export class ThreadsModalController {
+  private data: ThreadsModalOpenData | null = null;
+
+  constructor(private readonly opts: ThreadsModalOptions) {
+    this.opts.closeBtn.addEventListener("click", () => this.close());
+    this.opts.backdrop.addEventListener("click", () => this.close());
+    this.opts.searchInput.addEventListener("input", () => this.render());
+    this.opts.newThreadBtn.addEventListener("click", () => {
+      this.opts.onCreateThread();
+    });
+  }
+
+  open(data: ThreadsModalOpenData): void {
+    this.data = data;
+    this.opts.searchInput.value = "";
+    this.opts.modal.hidden = false;
+    this.opts.backdrop.hidden = false;
+    this.render();
+    this.opts.closeBtn.focus();
+  }
+
+  update(data: ThreadsModalOpenData): void {
+    this.data = data;
+    if (!this.opts.modal.hidden) {
+      this.render();
+    }
+  }
+
+  close(): void {
+    this.opts.modal.hidden = true;
+    this.opts.backdrop.hidden = true;
+  }
+
+  private renderThreadCard(
+    doc: Document,
+    rec: ThreadRecord,
+    data: ThreadsModalOpenData,
+  ): HTMLElement {
+    const t = rec.currentThread;
+    const isActive = t.id === data.activeThreadId;
+    const card = doc.createElement("div");
+    card.className = "card-item";
+    card.dataset["threadId"] = t.id;
+
+    const topRow = doc.createElement("div");
+    topRow.className = "card-item-row";
+
+    const title = doc.createElement("strong");
+    title.textContent = isActive ? `${t.name} (Active)` : t.name;
+
+    const meta = doc.createElement("span");
+    meta.className = "field-help";
+    const originTag = rec.origin === "local" ? " · Local" : "";
+    const conflictTag =
+      rec.conflictOfThreadId !== null ? " · Offline conflict copy" : "";
+    meta.textContent = `${t.wpm} WPM · Section ${t.unitId}${originTag}${conflictTag}`;
+
+    topRow.append(title, meta);
+    card.appendChild(topRow);
+
+    const workAvailable = data.downloadedWorkIds.has(t.workId);
+    const pluginInfo = data.plugins.find((p) => p.id === t.pluginId);
+    const actions = doc.createElement("div");
+    actions.className = "banner-actions";
+
+    if (workAvailable) {
+      if (!isActive) {
+        const switchBtn = doc.createElement("button");
+        switchBtn.type = "button";
+        switchBtn.textContent = "Switch";
+        switchBtn.addEventListener("click", () => {
+          this.close();
+          this.opts.onSelectThread(t.id);
+        });
+        actions.appendChild(switchBtn);
+      }
+    } else if (
+      rec.origin === "remote" &&
+      pluginInfo &&
+      pluginInfo.status === "ready"
+    ) {
+      const dlBtn = doc.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.textContent = `Download ${t.workTitle}`;
+      dlBtn.addEventListener("click", () => {
+        this.opts.onDownloadWork(t.pluginId, t.workId, t.pluginRef);
+      });
+      actions.appendChild(dlBtn);
+    } else {
+      const unavail = doc.createElement("span");
+      unavail.className = "field-help";
+      unavail.textContent =
+        rec.origin === "local" ? "Local file unavailable" : "Source unavailable";
+      actions.appendChild(unavail);
+    }
+
+    const renameBtn = doc.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.textContent = "Rename";
+    renameBtn.addEventListener("click", () => {
+      const nextName = doc.defaultView?.prompt?.("Rename thread:", t.name);
+      if (nextName && nextName.trim()) {
+        this.opts.onRenameThread(t.id, nextName.trim());
+      }
+    });
+    actions.appendChild(renameBtn);
+
+    if (!isActive) {
+      const deleteBtn = doc.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.textContent = "Delete";
+      deleteBtn.addEventListener("click", () => {
+        this.opts.onDeleteThread(t.id);
+      });
+      actions.appendChild(deleteBtn);
+    }
+
+    card.appendChild(actions);
+
+    if (rec.conflictOfThreadId !== null) {
+      const conflictRow = doc.createElement("div");
+      conflictRow.className = "banner-actions";
+
+      const keepOffline = doc.createElement("button");
+      keepOffline.type = "button";
+      keepOffline.textContent = "Keep offline copy";
+      keepOffline.addEventListener("click", () =>
+        this.opts.onResolveKeepOffline(t.id),
+      );
+
+      const useServer = doc.createElement("button");
+      useServer.type = "button";
+      useServer.textContent = "Use server version";
+      useServer.addEventListener("click", () =>
+        this.opts.onResolveUseServer(t.id),
+      );
+
+      const keepBoth = doc.createElement("button");
+      keepBoth.type = "button";
+      keepBoth.textContent = "Keep both as separate thread";
+      keepBoth.addEventListener("click", () =>
+        this.opts.onResolveKeepBoth(t.id),
+      );
+
+      conflictRow.append(keepOffline, useServer, keepBoth);
+      card.appendChild(conflictRow);
+    }
+
+    return card;
+  }
+
+  private render(): void {
+    const data = this.data;
+    if (!data) return;
+    const doc = this.opts.modal.ownerDocument;
+    const activeRecord = data.records.find(
+      (r) => r.id === data.activeThreadId,
+    );
+    const activeWorkId = activeRecord?.currentThread.workId ?? null;
+
+    this.opts.searchWrap.hidden = data.records.length < THREAD_SEARCH_MIN_COUNT;
+    this.opts.newThreadBtn.disabled = !activeRecord;
+
+    const grouped = groupThreadsByWork(
+      data.records,
+      activeWorkId,
+      this.opts.searchInput.value,
+      data.sourceNames,
+    );
+
+    const totalConflicts = data.records.filter(
+      (r) => r.conflictOfThreadId !== null,
+    ).length;
+    if (totalConflicts > 0) {
+      this.opts.conflictBanner.hidden = false;
+      this.opts.conflictBanner.textContent = `${totalConflicts} thread(s) have an offline conflict copy — expand below to resolve.`;
+    } else {
+      this.opts.conflictBanner.hidden = true;
+      this.opts.conflictBanner.textContent = "";
+    }
+
+    this.opts.currentSection.textContent = "";
+    if (grouped.currentWork) {
+      const h = doc.createElement("h3");
+      h.className = "scope-heading";
+      h.textContent = `Current: ${grouped.currentWork.workTitle}`;
+      this.opts.currentSection.appendChild(h);
+      const list = doc.createElement("div");
+      list.className = "card-list";
+      for (const rec of grouped.currentWork.threads) {
+        list.appendChild(this.renderThreadCard(doc, rec, data));
+      }
+      this.opts.currentSection.appendChild(list);
+    }
+
+    this.opts.otherList.textContent = "";
+    if (grouped.otherWorks.length === 0 && !grouped.currentWork) {
+      const p = doc.createElement("p");
+      p.className = "field-help";
+      p.textContent = "No reading threads yet. Open a work to create one.";
+      this.opts.otherList.appendChild(p);
+      return;
+    }
+
+    if (grouped.otherWorks.length > 0) {
+      const h = doc.createElement("h3");
+      h.className = "scope-heading";
+      h.textContent = "Other Works";
+      this.opts.otherList.appendChild(h);
+      for (const wg of grouped.otherWorks) {
+        const wrap = doc.createElement("div");
+        wrap.className = "thread-group";
+        const details = doc.createElement("details");
+        const hasConflict = wg.threads.some(
+          (t) => t.conflictOfThreadId !== null,
+        );
+        if (hasConflict) {
+          details.open = true;
+        }
+        const summary = doc.createElement("summary");
+        summary.textContent = `${wg.workTitle} (${wg.threads.length})`;
+        details.appendChild(summary);
+        const list = doc.createElement("div");
+        list.className = "card-list";
+        for (const rec of wg.threads) {
+          list.appendChild(this.renderThreadCard(doc, rec, data));
+        }
+        details.appendChild(list);
+        wrap.appendChild(details);
+        this.opts.otherList.appendChild(wrap);
+      }
+    }
+  }
+}

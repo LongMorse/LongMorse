@@ -1,0 +1,169 @@
+// LongMorse Service Worker
+// Caches ONLY the PWA app shell (longmorse-shell-v1) and plugin worker bundles
+// (longmorse-workers) with strict redirect, HTTP-status, and MIME guards.
+
+const SHELL_CACHE = "longmorse-shell-v1";
+const WORKERS_CACHE = "longmorse-workers";
+
+const SHELL_URLS = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./manifest.webmanifest",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/icon-maskable-512.png",
+  "./js/main.js",
+  "./js/core/constants.js",
+  "./js/core/types.js",
+  "./js/core/morse.js",
+  "./js/core/sentences.js",
+  "./js/core/scheduler.js",
+  "./js/core/wav.js",
+  "./js/core/abbreviations.js",
+  "./js/core/i18n.js",
+  "./js/core/locales/en.js",
+  "./js/core/locales/es.js",
+  "./js/core/timeline.js",
+  "./js/core/playback.js",
+  "./js/core/storage.js",
+  "./js/core/threads.js",
+  "./js/core/sync_diff.js",
+  "./js/adapters/audio-engine.js",
+  "./js/adapters/web-audio-engine.js",
+  "./js/adapters/wav-audio-engine.js",
+  "./js/adapters/wake-lock.js",
+  "./js/adapters/idb.js",
+  "./js/adapters/worker_host.js",
+  "./js/adapters/http_client.js",
+  "./js/adapters/local_import.js",
+  "./js/ui/source_settings_renderer.js",
+  "./js/ui/player_view.js",
+  "./js/ui/drawer_nav.js",
+  "./js/ui/settings_drawer.js",
+  "./js/ui/threads_modal.js",
+  "./js/ui/location_picker.js",
+  "./js/ui/app.js",
+];
+
+function shouldBypassCache(pathname) {
+  if (pathname === "/healthz") return true;
+  if (pathname.startsWith("/auth/")) return true;
+  if (pathname.startsWith("/api/")) return true;
+  if (pathname.startsWith("/admin/")) return true;
+  if (/^\/plugins\/[^/]+\/(api|auth)(\/|$)/.test(pathname)) return true;
+  return false;
+}
+
+function isWorkerBundlePath(pathname) {
+  return /^\/plugins\/[^/]+\/(?:worker[^/]*|assets(\/|$))/.test(pathname);
+}
+
+function isCacheableShellResponse(response) {
+  return Boolean(response && response.ok && !response.redirected && response.status === 200);
+}
+
+function isValidWorkerResponse(pathname, response) {
+  if (!isCacheableShellResponse(response)) return false;
+  const ct = (response.headers && response.headers.get("content-type")) || "";
+  const mime = ct.split(";")[0].trim().toLowerCase();
+  if (pathname.endsWith(".wasm")) {
+    return mime === "application/wasm";
+  }
+  if (pathname.endsWith(".js") || pathname.endsWith(".mjs")) {
+    return (
+      mime === "application/javascript" ||
+      mime === "text/javascript" ||
+      mime === "application/x-javascript"
+    );
+  }
+  return true;
+}
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      await Promise.all(
+        SHELL_URLS.map(async (url) => {
+          try {
+            const resp = await fetch(url, { cache: "reload" });
+            if (isCacheableShellResponse(resp)) {
+              await cache.put(url, resp);
+            }
+          } catch {
+            // Best-effort per shell file during offline install.
+          }
+        })
+      );
+    }).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith("longmorse-shell-") && k !== SHELL_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (!req || req.method !== "GET") return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+  if (shouldBypassCache(url.pathname)) return;
+
+  if (isWorkerBundlePath(url.pathname)) {
+    event.respondWith(
+      caches.open(WORKERS_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached && isValidWorkerResponse(url.pathname, cached)) {
+          return cached;
+        }
+        const netResp = await fetch(req);
+        if (isValidWorkerResponse(url.pathname, netResp)) {
+          await cache.put(req, netResp.clone());
+        }
+        return netResp;
+      })
+    );
+    return;
+  }
+
+  event.respondWith(
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      const cached = await cache.match(req);
+      if (cached) {
+        return cached;
+      }
+      try {
+        const netResp = await fetch(req);
+        if (isCacheableShellResponse(netResp)) {
+          await cache.put(req, netResp.clone());
+        }
+        return netResp;
+      } catch (err) {
+        if (req.mode === "navigate") {
+          const fallback = await cache.match("./index.html");
+          if (fallback) return fallback;
+        }
+        throw err;
+      }
+    })
+  );
+});

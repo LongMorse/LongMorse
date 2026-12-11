@@ -1,0 +1,1725 @@
+import { resolveSessionAbbreviations } from "../core/abbreviations.js";
+import { MAX_DOCUMENT_JSON_BYTES } from "../core/constants.js";
+import {
+  advanceReveal,
+  beginScrub,
+  commitPendingSeek,
+  createPlaybackState,
+  endScrub,
+  endUnit,
+  isCurrentEpoch,
+  jumpToUnitStart,
+  loadTimeline,
+  pause,
+  play,
+  PlaybackState,
+  rebuildTimelinePreservingSentence,
+  recordScheduledWindow,
+  selectDefaultUnitNode,
+  setExposeBeforePlaying,
+  shouldAutoAdvanceAfterUnit,
+  stepSentenceBackward,
+  stepSentenceForward,
+  undoUnitStart,
+  updateScrubByDeltaY,
+} from "../core/playback.js";
+import {
+  createDefaultDeviceSettings,
+  createDefaultListeningThread,
+  createDefaultSyncedSettings,
+  encodeContentVariantQuery,
+  resolvePresentationStates,
+} from "../core/storage.js";
+import {
+  planPostAuthSyncBootstrap,
+  resolveThread412Conflict,
+} from "../core/sync_diff.js";
+import {
+  cloneThreadFromActive,
+  isSyncableThread,
+  stripOfflineCopySuffix,
+} from "../core/threads.js";
+import {
+  buildUnitTransitionPrefix,
+  compileUnitTimeline,
+} from "../core/timeline.js";
+import type {
+  BootstrapPlugin,
+  BrowseNode,
+  CatalogNodeRecord,
+  ContentOrigin,
+  DeviceSettings,
+  ListeningThread,
+  LongMorseDocument,
+  ServerThreadPayload,
+  SessionMeta,
+  SettingScalar,
+  SyncedSettings,
+  SyncedSettingsRecord,
+  ThreadRecord,
+  TimingParams,
+  UnitTimeline,
+} from "../core/types.js";
+import { createAudioEngine, type AudioEngine } from "../adapters/audio-engine.js";
+import {
+  HttpStatusError,
+  LongMorseHttpClient,
+} from "../adapters/http_client.js";
+import {
+  LongMorseIDB,
+  openLongMorseDB,
+} from "../adapters/idb.js";
+import { extractLowerExtension } from "../adapters/local_import.js";
+import {
+  createWakeLockController,
+  type WakeLockController,
+} from "../adapters/wake-lock.js";
+import {
+  flattenCatalogTree,
+  runWorkerImport,
+} from "../adapters/worker_host.js";
+
+const EMPTY_TIMELINE: UnitTimeline = {
+  tokens: [],
+  wordTokenIndices: [],
+  sentences: [],
+  totalDits: 0,
+  totalKeyedDits: 0,
+  totalSpaceDits: 0,
+  totalWordSpaces: 0,
+};
+import { NavDrawerController } from "./drawer_nav.js";
+import { LocationPickerController } from "./location_picker.js";
+import { PlayerView } from "./player_view.js";
+import { SettingsDrawerController } from "./settings_drawer.js";
+import { ThreadsModalController } from "./threads_modal.js";
+
+function byId<T extends HTMLElement>(doc: Document, id: string): T {
+  const el = doc.getElementById(id);
+  if (!el) {
+    throw new Error(`Missing required element #${id}`);
+  }
+  return el as T;
+}
+
+function generateId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export class LongMorseApp {
+  private idb!: LongMorseIDB;
+  private readonly http = new LongMorseHttpClient();
+  private deviceSettings!: DeviceSettings;
+  private syncedSettingsRec!: SyncedSettingsRecord;
+  private sessionMeta: SessionMeta = { lastSignedInUser: null };
+  private plugins: BootstrapPlugin[] = [];
+  private threads: ThreadRecord[] = [];
+  private catalogNodes: CatalogNodeRecord[] = [];
+  private activeDocument: LongMorseDocument | null = null;
+  private timeline: UnitTimeline | null = null;
+  private playback: PlaybackState = createPlaybackState(EMPTY_TIMELINE);
+  private scrubStartWordPos = 0;
+  private audioEngine: AudioEngine | null = null;
+  private wakeLock: WakeLockController | null = null;
+  private rafId: number | null = null;
+  private autoAdvancedCount = 0;
+  private swStatusLabel = "Checking";
+  private principal: { userId: string; username: string; role: string } | null =
+    null;
+
+  private readonly playerView: PlayerView;
+  private readonly navDrawer: NavDrawerController;
+  private readonly settingsDrawer: SettingsDrawerController;
+  private readonly threadsModal: ThreadsModalController;
+  private readonly locationPicker: LocationPickerController;
+
+  constructor(private readonly doc: Document = document) {
+    this.playerView = new PlayerView(
+      {
+        viewport: byId(doc, "transcript-viewport"),
+        prevContextWrap: byId(doc, "transcript-prev-context"),
+        prevContextText: byId(doc, "transcript-prev-context-text"),
+        emptyState: byId(doc, "empty-state"),
+        transcriptContent: byId(doc, "transcript-content"),
+        timeProgress: byId(doc, "time-progress"),
+        threadProgress: byId(doc, "thread-progress"),
+        sentenceProgress: byId(doc, "sentence-progress"),
+        muteIndicator: byId(doc, "mute-indicator"),
+        playPauseBtn: byId(doc, "play-pause-btn"),
+        prevSentenceBtn: byId(doc, "prev-sentence-btn"),
+        nextSentenceBtn: byId(doc, "next-sentence-btn"),
+        unitStartBtn: byId(doc, "unit-start-btn"),
+        prevUnitBtn: byId(doc, "prev-unit-btn"),
+        nextUnitBtn: byId(doc, "next-unit-btn"),
+        locationLabel: byId(doc, "location-label"),
+        threadsLabel: byId(doc, "threads-label"),
+        wakeLockBadge: byId(doc, "wake-lock-badge"),
+        authBanner: byId(doc, "auth-banner"),
+        authBannerMessage: byId(doc, "auth-banner-message"),
+        errorBanner: byId(doc, "error-banner"),
+        errorMessage: byId(doc, "error-message"),
+        undoBanner: byId(doc, "undo-banner"),
+        undoMessage: byId(doc, "undo-message"),
+      },
+      {
+        onTokenClick: (idx) => this.handleTokenClick(idx),
+        onScrubStart: () => {
+          this.stopPlaybackAudio();
+          const res = beginScrub(this.playback);
+          this.playback = res.state;
+          this.scrubStartWordPos = res.startWordPos;
+        },
+        onScrubMoveDeltaY: (dy) => {
+          this.playback = updateScrubByDeltaY(
+            this.playback,
+            this.scrubStartWordPos,
+            dy,
+          );
+          this.playerView.updateTokenHighlights(this.playback);
+        },
+        onScrubEnd: () => {
+          const wasPlaying = this.playback.wasPlayingBeforeScrub;
+          this.playback = endScrub(this.playback);
+          void this.persistActivePosition(this.playback.targetTokenIndex);
+          if (wasPlaying) {
+            void this.startPlaying();
+          } else {
+            this.renderPlayer();
+          }
+        },
+      },
+    );
+
+    this.navDrawer = new NavDrawerController(
+      {
+        drawer: byId(doc, "nav-drawer"),
+        backdrop: byId(doc, "nav-backdrop"),
+        closeBtn: byId(doc, "nav-close-btn"),
+        tabButtons: [...doc.querySelectorAll<HTMLButtonElement>("[data-nav-section]")],
+        panels: {
+          library: byId(doc, "nav-panel-library"),
+          sources: byId(doc, "nav-panel-sources"),
+          account: byId(doc, "nav-panel-account"),
+          about: byId(doc, "nav-panel-about"),
+        },
+      },
+      {
+        onOpenWork: (pluginId, workId, workTitle, unitId, pluginRef, origin) =>
+          void this.openWorkUnit(
+            pluginId,
+            workId,
+            workTitle,
+            unitId,
+            pluginRef,
+            origin,
+          ),
+        onDeleteWork: (workId) => void this.handleDeleteWork(workId),
+        onBrowsePlugin: (pluginId, parentId, query) =>
+          this.handleBrowsePlugin(pluginId, parentId, query),
+        onDownloadBrowseNode: (pluginId, node) =>
+          this.handleDownloadBrowseNode(pluginId, node),
+        onImportLocalFile: (pluginId, file) =>
+          this.handleImportLocalFile(pluginId, file),
+        onLogin: (u, p) => this.handleLogin(u, p),
+        onLogout: () => this.handleLogout(),
+        onChangePassword: (c, n) => this.handleChangePassword(c, n),
+        onSyncNow: () => this.syncNow(),
+      },
+    );
+
+    this.settingsDrawer = new SettingsDrawerController(
+      {
+        drawer: byId(doc, "settings-drawer"),
+        backdrop: byId(doc, "settings-backdrop"),
+        closeBtn: byId(doc, "settings-close-btn"),
+        resetBtn: byId(doc, "settings-reset-btn"),
+        tabButtons: [
+          ...doc.querySelectorAll<HTMLButtonElement>("[data-settings-tab]"),
+        ],
+        panels: {
+          cw: byId(doc, "settings-panel-cw"),
+          text: byId(doc, "settings-panel-text"),
+          src: byId(doc, "settings-panel-src"),
+          style: byId(doc, "settings-panel-style"),
+          sys: byId(doc, "settings-panel-sys"),
+        },
+      },
+      {
+        onDeviceChange: (patch) => void this.updateDeviceSettings(patch),
+        onSyncedChange: (patch) => void this.updateSyncedSettings(patch),
+        onThreadChange: (patch) => void this.updateActiveThread(patch),
+        onThreadPluginSettingChange: (k, v) =>
+          void this.updateThreadPluginSetting(k, v),
+        onGlobalPluginSettingChange: (pid, k, v) =>
+          void this.updateGlobalPluginSetting(pid, k, v),
+        onClearRemoteContent: () => void this.handleClearRemoteContent(),
+        onClearLocalImports: () => void this.handleClearLocalImports(),
+        onResetAllLocalData: () => void this.handleResetAllLocalData(),
+        onExportDiagnostics: () => this.handleExportDiagnostics(),
+        onResetDefaults: () => void this.handleResetDefaults(),
+      },
+    );
+
+    this.threadsModal = new ThreadsModalController({
+      modal: byId(doc, "threads-modal"),
+      backdrop: byId(doc, "threads-backdrop"),
+      closeBtn: byId(doc, "threads-close-btn"),
+      conflictBanner: byId(doc, "threads-conflict-banner"),
+      searchWrap: byId(doc, "threads-search-wrap"),
+      searchInput: byId(doc, "threads-search-input"),
+      currentSection: byId(doc, "threads-current-section"),
+      otherList: byId(doc, "threads-other-list"),
+      newThreadBtn: byId(doc, "new-thread-btn"),
+      onSelectThread: (id) => void this.switchToThread(id),
+      onCreateThread: () => void this.handleCreateThread(),
+      onRenameThread: (id, name) => void this.handleRenameThread(id, name),
+      onDeleteThread: (id) => void this.handleDeleteThread(id),
+      onDownloadWork: (pid, wid, pref) =>
+        void this.downloadWorkById(pid, wid, pref),
+      onResolveKeepOffline: (cid) => void this.resolveConflictKeepOffline(cid),
+      onResolveUseServer: (cid) => void this.resolveConflictUseServer(cid),
+      onResolveKeepBoth: (cid) => void this.resolveConflictKeepBoth(cid),
+    });
+
+    this.locationPicker = new LocationPickerController({
+      modal: byId(doc, "location-modal"),
+      backdrop: byId(doc, "location-backdrop"),
+      closeBtn: byId(doc, "location-close-btn"),
+      searchInput: byId(doc, "location-search-input"),
+      breadcrumbEl: byId(doc, "location-breadcrumb"),
+      treeEl: byId(doc, "location-tree"),
+      onSelectUnit: (pid, wid, wt, uid, pref, orig) =>
+        void this.navigateToUnit(pid, wid, wt, uid, pref, orig),
+    });
+
+    this.bindStaticControls();
+  }
+
+  private bindStaticControls(): void {
+    byId(this.doc, "menu-btn").addEventListener("click", () => {
+      void this.openNavDrawer("library");
+    });
+    byId(this.doc, "empty-open-sources-btn").addEventListener("click", () => {
+      void this.openNavDrawer("sources");
+    });
+    byId(this.doc, "settings-btn").addEventListener("click", () => {
+      this.openSettingsDrawer();
+    });
+    byId(this.doc, "threads-btn").addEventListener("click", () => {
+      this.openThreadsModal();
+    });
+    byId(this.doc, "location-btn").addEventListener("click", () => {
+      const t = this.getActiveThread()?.currentThread;
+      this.locationPicker.open(
+        this.catalogNodes,
+        t?.workId ?? null,
+        t?.unitId ?? null,
+      );
+    });
+    byId(this.doc, "play-pause-btn").addEventListener("click", () => {
+      if (this.playback.status === "playing") {
+        this.pausePlayback();
+      } else {
+        void this.startPlaying();
+      }
+    });
+    byId(this.doc, "prev-sentence-btn").addEventListener("click", () => {
+      this.stepSentence(-1);
+    });
+    byId(this.doc, "next-sentence-btn").addEventListener("click", () => {
+      this.stepSentence(1);
+    });
+    byId(this.doc, "unit-start-btn").addEventListener("click", () => {
+      this.handleJumpToUnitStart();
+    });
+    byId(this.doc, "undo-btn").addEventListener("click", () => {
+      this.handleUndoUnitStart();
+    });
+    byId(this.doc, "prev-unit-btn").addEventListener("click", () => {
+      void this.stepUnit(-1);
+    });
+    byId(this.doc, "next-unit-btn").addEventListener("click", () => {
+      void this.stepUnit(1);
+    });
+    byId(this.doc, "auth-banner-signin-btn").addEventListener("click", () => {
+      void this.openNavDrawer("account");
+    });
+    byId(this.doc, "auth-banner-dismiss-btn").addEventListener("click", () => {
+      this.playerView.showAuthBanner(null);
+    });
+    byId(this.doc, "retry-btn").addEventListener("click", () => {
+      this.playerView.showErrorBanner(null);
+      void this.refreshBootstrapAndSync();
+    });
+
+    this.doc.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        this.navDrawer.close();
+        this.settingsDrawer.close();
+        this.threadsModal.close();
+        this.locationPicker.close();
+      }
+    });
+  }
+
+  async init(): Promise<void> {
+    const db = await openLongMorseDB();
+    this.idb = new LongMorseIDB(db);
+    await this.idb.sweepOrphanedStaging();
+    await this.reloadFromIDB();
+    this.applyThemeAndTypography();
+
+    this.wakeLock = createWakeLockController((status) => {
+      if (this.deviceSettings.wakeLockEnabled && status === "denied") {
+        this.playerView.showWakeLockBadge(
+          "Screen wake lock unavailable in this browser state.",
+        );
+      } else {
+        this.playerView.showWakeLockBadge(null);
+      }
+    });
+
+    await this.refreshBootstrapAndSync();
+    await this.loadActiveThreadDocument();
+  }
+
+  setServiceWorkerStatus(label: string): void {
+    this.swStatusLabel = label;
+  }
+
+  private async reloadFromIDB(): Promise<void> {
+    const ua =
+      typeof navigator !== "undefined" ? navigator.userAgent : "";
+    this.deviceSettings =
+      (await this.idb.getDeviceSettings()) ?? createDefaultDeviceSettings(ua);
+    this.syncedSettingsRec = (await this.idb.getSyncedSettingsRecord()) ?? {
+      key: "current",
+      settings: createDefaultSyncedSettings(),
+      lastSyncedRevision: 0,
+      dirty: false,
+    };
+    this.sessionMeta = (await this.idb.getSessionMeta()) ?? {
+      lastSignedInUser: null,
+    };
+    this.threads = await this.idb.listThreads();
+    this.catalogNodes = await this.idb.listCatalogNodes();
+    const metaList = await this.idb.listPluginMetadata();
+    this.plugins = metaList.map((m) => ({
+      id: m.pluginId,
+      displayName: m.displayName,
+      status: m.status,
+      ...(m.capabilities ? { capabilities: m.capabilities } : {}),
+      ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
+      ...(m.clientPlugin ? { clientPlugin: m.clientPlugin } : {}),
+    }));
+  }
+
+  private getActiveThread(): ThreadRecord | null {
+    const activeId = this.deviceSettings?.activeThreadId;
+    if (activeId) {
+      const found = this.threads.find((t) => t.id === activeId);
+      if (found) return found;
+    }
+    return this.threads[0] ?? null;
+  }
+
+  private getActivePlugin(): BootstrapPlugin | null {
+    const t = this.getActiveThread()?.currentThread;
+    if (!t) return null;
+    return this.plugins.find((p) => p.id === t.pluginId) ?? null;
+  }
+
+  private getCurrentTiming(): TimingParams {
+    const t = this.getActiveThread()?.currentThread;
+    if (!t) {
+      return { charWpm: 20 };
+    }
+    return {
+      charWpm: t.wpm,
+      ...(t.trainingSpaceEnabled ? { effectiveWpm: t.effectiveWpm } : {}),
+      additionalWordSpaceSec: t.additionalWordSpaceMs / 1000,
+    };
+  }
+
+  private applyThemeAndTypography(): void {
+    const root = this.doc.documentElement;
+    let theme = this.deviceSettings.theme;
+    if (theme === "system") {
+      const prefersLight =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-color-scheme: light)").matches;
+      theme = prefersLight ? "light" : "dark";
+    }
+    root.dataset["theme"] = theme;
+    root.style.setProperty("--font-size-px", `${this.deviceSettings.fontSizePx}px`);
+    const vp = this.doc.getElementById("transcript-viewport");
+    if (vp) {
+      vp.style.fontFamily = this.deviceSettings.fontFamily;
+    }
+  }
+
+  private async refreshBootstrapAndSync(): Promise<void> {
+    try {
+      const boot = await this.http.getBootstrap();
+      const merged = await this.idb.mergePluginMetadata(boot.allowedPlugins);
+      this.plugins = merged.map((m) => ({
+        id: m.pluginId,
+        displayName: m.displayName,
+        status: m.status,
+        ...(m.capabilities ? { capabilities: m.capabilities } : {}),
+        ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
+        ...(m.clientPlugin ? { clientPlugin: m.clientPlugin } : {}),
+      }));
+
+      if (boot.authenticated && boot.principal) {
+        this.principal = boot.principal;
+        this.sessionMeta = { lastSignedInUser: boot.principal };
+        await this.idb.saveSessionMeta(this.sessionMeta);
+        this.playerView.showAuthBanner(null);
+        await this.syncNow();
+      } else {
+        this.principal = null;
+        if (this.sessionMeta.lastSignedInUser) {
+          this.playerView.showAuthBanner(
+            `Session expired for ${this.sessionMeta.lastSignedInUser.username} — sign in to resume syncing.`,
+          );
+        }
+      }
+    } catch {
+      // Offline mode continues silently from cached IDB state.
+    }
+  }
+
+  async syncNow(): Promise<void> {
+    if (!this.principal) return;
+    try {
+      const [srvSettings, srvThreads] = await Promise.all([
+        this.http.getSyncedSettings(),
+        this.http.listRemoteThreads(),
+      ]);
+
+      const plan = planPostAuthSyncBootstrap(
+        this.syncedSettingsRec.settings,
+        this.syncedSettingsRec.dirty,
+        srvSettings,
+        this.threads,
+        srvThreads,
+        this.principal.userId,
+      );
+
+      if (plan.uploadSettings) {
+        const res = await this.http.putSyncedSettings(plan.uploadSettings);
+        this.syncedSettingsRec = {
+          key: "current",
+          settings: res.settings,
+          lastSyncedRevision: res.revision,
+          dirty: false,
+        };
+        await this.idb.saveSyncedSettingsRecord(this.syncedSettingsRec);
+      } else if (plan.adoptServerSettings) {
+        this.syncedSettingsRec = {
+          key: "current",
+          settings: plan.adoptServerSettings.settings,
+          lastSyncedRevision: plan.adoptServerSettings.revision,
+          dirty: false,
+        };
+        await this.idb.saveSyncedSettingsRecord(this.syncedSettingsRec);
+      }
+
+      if (plan.reconcile.upserts.length > 0 || plan.reconcile.deletes.length > 0) {
+        await this.idb.applyThreadBatch(
+          plan.reconcile.upserts,
+          plan.reconcile.deletes,
+        );
+      }
+
+      for (const t of plan.uploadThreads) {
+        await this.idb.enqueueSyncOp({
+          opKey: `thread:${t.id}`,
+          kind: "put_thread",
+          threadId: t.id,
+          queuedAt: Date.now(),
+          expectedRevision: t.lastSyncedRevision,
+          payload: t.currentThread,
+        });
+      }
+
+      await this.flushOutbox();
+      this.threads = await this.idb.listThreads();
+      this.renderPlayer();
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.status === 401) {
+        this.principal = null;
+        this.playerView.showAuthBanner(
+          "Session expired — sign in to resume syncing.",
+        );
+      }
+    }
+  }
+
+  private async flushOutbox(): Promise<void> {
+    if (!this.principal) return;
+    const ops = await this.idb.listSyncOutbox();
+    for (const op of ops) {
+      try {
+        if (op.kind === "put_settings") {
+          const res = await this.http.putSyncedSettings(op.payload);
+          this.syncedSettingsRec = {
+            key: "current",
+            settings: res.settings,
+            lastSyncedRevision: res.revision,
+            dirty: false,
+          };
+          await this.idb.saveSyncedSettingsRecord(this.syncedSettingsRec);
+          await this.idb.removeSyncOp(op.opKey);
+        } else if (op.kind === "delete_thread") {
+          try {
+            await this.http.deleteRemoteThread(
+              op.threadId,
+              op.expectedRevision,
+            );
+          } catch (err) {
+            if (!(err instanceof HttpStatusError && err.status === 404)) {
+              throw err;
+            }
+          }
+          await this.idb.removeSyncOp(op.opKey);
+        } else {
+          await this.flushPutThreadOp(op.opKey, op.threadId, op.expectedRevision, op.payload);
+        }
+      } catch (err) {
+        if (err instanceof HttpStatusError && err.status === 401) {
+          throw err;
+        }
+        // Leave remaining ops queued for retry on next online opportunity.
+        return;
+      }
+    }
+  }
+
+  private async flushPutThreadOp(
+    opKey: string,
+    threadId: string,
+    expectedRevision: number,
+    payload: ListeningThread,
+  ): Promise<void> {
+    if (!this.principal) return;
+    try {
+      const saved = await this.http.putRemoteThread(
+        threadId,
+        expectedRevision,
+        payload,
+      );
+      const localRec = await this.idb.getThread(threadId);
+      if (localRec) {
+        await this.idb.saveThread({
+          ...localRec,
+          lastSyncedRevision: saved.revision,
+          lastSyncedSnapshot: { ...saved.payload, id: saved.id },
+          syncedOwnerUserId: this.principal.userId,
+        });
+      }
+      await this.idb.removeSyncOp(opKey);
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.status === 412) {
+        let serverThread: ServerThreadPayload | null = null;
+        try {
+          serverThread = await this.http.getRemoteThread(threadId);
+        } catch (getErr) {
+          if (!(getErr instanceof HttpStatusError && getErr.status === 404)) {
+            throw getErr;
+          }
+        }
+        const localRec = await this.idb.getThread(threadId);
+        if (!localRec) {
+          await this.idb.removeSyncOp(opKey);
+          return;
+        }
+        const existingNames = this.threads.map((t) => t.currentThread.name);
+        const resolvedServerThread: ServerThreadPayload = serverThread ?? {
+          id: threadId,
+          revision: 0,
+          deleted: true,
+          updatedAt: new Date().toISOString(),
+          payload: localRec.currentThread,
+        };
+        const resolution = resolveThread412Conflict(
+          localRec,
+          resolvedServerThread,
+          this.principal.userId,
+          existingNames,
+          generateId("thread"),
+        );
+        if (resolution.kind === "delete_local") {
+          await this.idb.deleteThread(localRec.id);
+        } else if (resolution.kind === "detach_deleted_copy") {
+          await this.idb.saveThread(resolution.offlineCopy);
+        } else if (resolution.kind === "noop_adopt_server") {
+          await this.idb.saveThread(resolution.updatedRecord);
+        } else if (resolution.kind === "fork_offline_copy") {
+          await this.idb.applyThreadBatch(
+            [resolution.serverRecord, resolution.offlineCopy],
+            [],
+          );
+        } else {
+          const saved = await this.http.putRemoteThread(
+            threadId,
+            resolution.expectedRevision,
+            resolution.mergedThread,
+          );
+          await this.idb.saveThread({
+            ...localRec,
+            currentThread: { ...saved.payload, id: saved.id },
+            lastSyncedRevision: saved.revision,
+            lastSyncedSnapshot: { ...saved.payload, id: saved.id },
+            syncedOwnerUserId: this.principal.userId,
+          });
+        }
+        await this.idb.removeSyncOp(opKey);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  private async loadActiveThreadDocument(): Promise<void> {
+    const active = this.getActiveThread();
+    if (!active) {
+      this.activeDocument = null;
+      this.timeline = null;
+      this.playback = createPlaybackState(EMPTY_TIMELINE);
+      this.playerView.setEmptyState(true);
+      this.renderPlayer();
+      return;
+    }
+
+    const t = active.currentThread;
+    const loadedDoc = await this.idb.getLatestDocumentByUnit(t.pluginId, t.unitId);
+    if (!loadedDoc) {
+      this.activeDocument = null;
+      this.timeline = null;
+      this.playback = createPlaybackState(EMPTY_TIMELINE);
+      this.playerView.setEmptyState(true);
+      this.renderPlayer();
+      return;
+    }
+
+    this.activeDocument = loadedDoc;
+    this.rebuildTimeline(true);
+    this.playerView.setEmptyState(false);
+    this.renderPlayer();
+  }
+
+  private rebuildTimeline(initialLoad: boolean): void {
+    const doc = this.activeDocument;
+    const active = this.getActiveThread()?.currentThread;
+    if (!doc || !active) return;
+
+    const plugin = this.getActivePlugin();
+    const presentationStates = resolvePresentationStates(
+      active.pluginId,
+      plugin?.settingsSchema,
+      this.syncedSettingsRec.settings,
+      active,
+    );
+    const langCfg =
+      this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[active.language];
+    const abbrEnabled = langCfg ? langCfg.enabled : true;
+    const sessionMap = abbrEnabled
+      ? resolveSessionAbbreviations(
+          langCfg?.disabledIds ?? [],
+          Math.random,
+          active.language,
+        )
+      : new Map<string, string>();
+
+    const nextTimeline = compileUnitTimeline(doc, {
+      paragraphSeparator: this.syncedSettingsRec.settings.paragraphSeparator,
+      poetryLineSeparator: this.syncedSettingsRec.settings.poetryLineSeparator,
+      spacingParams: this.getCurrentTiming(),
+      abbreviationOptions: {
+        enabled: abbrEnabled,
+        showInTranscript:
+          this.syncedSettingsRec.settings.cwAbbreviationsShowInTranscript,
+        sessionMap,
+      },
+      presentationStates,
+    });
+
+    this.timeline = nextTimeline;
+    if (initialLoad || this.playback.timeline.tokens.length === 0) {
+      this.playback = loadTimeline(nextTimeline, {
+        startTokenIndex: active.tokenIndex,
+        previousEpoch: this.playback.sessionEpoch,
+        exposeWordBeforePlaying: active.exposeWordBeforePlaying,
+      });
+    } else {
+      this.playback = rebuildTimelinePreservingSentence(
+        this.playback,
+        nextTimeline,
+      );
+      this.playback = setExposeBeforePlaying(
+        this.playback,
+        active.exposeWordBeforePlaying,
+      );
+    }
+  }
+
+  private getUnitListForActiveWork(): CatalogNodeRecord[] {
+    const active = this.getActiveThread()?.currentThread;
+    if (!active) return [];
+    return this.catalogNodes
+      .filter((n) => n.workId === active.workId && n.kind === "unit" && n.unitId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+  }
+
+  private renderPlayer(): void {
+    const active = this.getActiveThread()?.currentThread;
+    const units = this.getUnitListForActiveWork();
+    const curUnitIdx = active
+      ? units.findIndex((u) => u.unitId === active.unitId)
+      : -1;
+    const curUnit = curUnitIdx >= 0 ? units[curUnitIdx] : undefined;
+
+    this.playerView.setLocationAndThreadLabels(
+      active?.workTitle ?? "",
+      curUnit?.title ?? active?.unitId ?? "",
+      active?.name ?? "Threads",
+      curUnitIdx > 0,
+      curUnitIdx >= 0 && curUnitIdx < units.length - 1,
+    );
+
+    if (this.timeline) {
+      this.playerView.renderTimeline(this.timeline, this.playback);
+      this.playerView.updateProgress(
+        this.playback,
+        this.getCurrentTiming(),
+        this.deviceSettings.volume <= 0,
+        this.deviceSettings.volume,
+      );
+    }
+  }
+
+  private ensureAudioEngine(): AudioEngine {
+    if (this.audioEngine) return this.audioEngine;
+    this.audioEngine = createAudioEngine(this.deviceSettings.audioBackend, {
+      timing: this.getCurrentTiming(),
+      pitchHz: this.syncedSettingsRec.settings.pitchHz,
+      toneShape: this.syncedSettingsRec.settings.toneShape,
+      volume: this.deviceSettings.volume,
+      envelope: { rampSec: this.syncedSettingsRec.settings.toneRampMs / 1000 },
+      callbacks: {
+        onScheduledWindow: (epoch, ends, completed, starts) => {
+          if (!isCurrentEpoch(this.playback, epoch)) return;
+          this.playback = recordScheduledWindow(
+            this.playback,
+            epoch,
+            ends,
+            completed,
+            starts,
+          );
+        },
+        onUnderrun: (epoch) => {
+          if (!isCurrentEpoch(this.playback, epoch)) return;
+          this.pausePlayback();
+        },
+        onOsInterrupt: () => {
+          this.pausePlayback();
+        },
+      },
+    });
+    return this.audioEngine;
+  }
+
+  private async startPlaying(): Promise<void> {
+    if (!this.timeline || this.timeline.tokens.length === 0) return;
+    const engine = this.ensureAudioEngine();
+    await engine.unlock();
+    this.autoAdvancedCount = 0;
+
+    const includeIdleLeadIn = this.playback.status === "idle";
+    this.playback = play(this.playback);
+    const transition =
+      includeIdleLeadIn || !this.timeline
+        ? undefined
+        : {
+            prefix: buildUnitTransitionPrefix(
+              this.syncedSettingsRec.settings.paragraphSeparator,
+              this.getCurrentTiming(),
+            ),
+            alreadyElapsedSilenceSec: 0,
+          };
+
+    engine.startSegment(
+      this.timeline,
+      this.playback.segmentStartTokenIndex,
+      this.playback.sessionEpoch,
+      includeIdleLeadIn,
+      transition,
+    );
+    void this.wakeLock?.sync(this.deviceSettings.wakeLockEnabled);
+    this.scheduleRevealLoop();
+    this.renderPlayer();
+  }
+
+  private stopPlaybackAudio(): void {
+    this.audioEngine?.stopSegment();
+    if (this.rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    void this.wakeLock?.release();
+  }
+
+  private pausePlayback(): void {
+    this.stopPlaybackAudio();
+    this.playback = pause(this.playback);
+    const active = this.getActiveThread()?.currentThread;
+    if (active) {
+      void this.persistActivePosition(this.playback.targetTokenIndex);
+    }
+    this.renderPlayer();
+  }
+
+  private scheduleRevealLoop(): void {
+    if (typeof requestAnimationFrame !== "function") return;
+    const tick = (): void => {
+      if (this.playback.status !== "playing" || !this.audioEngine) {
+        this.rafId = null;
+        return;
+      }
+      const active = this.getActiveThread()?.currentThread;
+      const nowSec = this.audioEngine.getCurrentTimeSec();
+      const res = advanceReveal(
+        this.playback,
+        nowSec,
+        (active?.wordExposeDelayMs ?? 150) / 1000,
+        (active?.wordExposeLeadMs ?? 0) / 1000,
+        this.audioEngine.getProjectedTokenStarts(nowSec + 0.5),
+      );
+      this.playback = res.state;
+      if (res.revealedChanged || res.heardChanged) {
+        this.playerView.updateTokenHighlights(this.playback);
+      }
+      this.playerView.updateProgress(
+        this.playback,
+        this.getCurrentTiming(),
+        this.deviceSettings.volume <= 0,
+        this.deviceSettings.volume,
+      );
+      if (res.unitEnded) {
+        this.playback = endUnit(this.playback);
+        void this.handleUnitCompleted();
+        return;
+      }
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private async handleUnitCompleted(): Promise<void> {
+    this.stopPlaybackAudio();
+    const active = this.getActiveThread()?.currentThread;
+    if (active) {
+      const units = this.getUnitListForActiveWork();
+      const curIdx = units.findIndex((u) => u.unitId === active.unitId);
+      const next = curIdx >= 0 ? units[curIdx + 1] : undefined;
+      if (
+        next &&
+        next.unitId &&
+        shouldAutoAdvanceAfterUnit(
+          active.autoAdvance,
+          active.autoAdvanceMaxUnits,
+          this.autoAdvancedCount,
+          next,
+        )
+      ) {
+        this.autoAdvancedCount += 1;
+        await this.navigateToUnit(
+          next.pluginId,
+          next.workId,
+          next.workTitle,
+          next.unitId,
+          next.pluginRef,
+          next.origin,
+          true,
+        );
+        return;
+      }
+    }
+    this.renderPlayer();
+  }
+
+  private handleTokenClick(tokenIndex: number): void {
+    const wasPlaying = this.playback.status === "playing";
+    this.stopPlaybackAudio();
+    this.playback = commitPendingSeek({
+      ...this.playback,
+      pendingTargetTokenIndex: tokenIndex,
+    });
+    void this.persistActivePosition(this.playback.targetTokenIndex);
+    if (wasPlaying) {
+      void this.startPlaying();
+    } else {
+      this.renderPlayer();
+    }
+  }
+
+  private stepSentence(dir: -1 | 1): void {
+    const wasPlaying = this.playback.status === "playing";
+    const audioSec = this.audioEngine?.getCurrentTimeSec() ?? 0;
+    this.stopPlaybackAudio();
+    this.playback =
+      dir < 0
+        ? stepSentenceBackward(this.playback, audioSec, Date.now())
+        : stepSentenceForward(this.playback);
+    void this.persistActivePosition(this.playback.targetTokenIndex);
+    if (wasPlaying) {
+      void this.startPlaying();
+    } else {
+      this.renderPlayer();
+    }
+  }
+
+  private handleJumpToUnitStart(): void {
+    const wasPlaying = this.playback.status === "playing";
+    this.stopPlaybackAudio();
+    this.playback = jumpToUnitStart(this.playback, Date.now());
+    this.playerView.showUndoBanner("Jumped to start of section.");
+    void this.persistActivePosition(0);
+    if (wasPlaying) {
+      void this.startPlaying();
+    } else {
+      this.renderPlayer();
+    }
+  }
+
+  private handleUndoUnitStart(): void {
+    this.playback = undoUnitStart(this.playback, Date.now());
+    this.playerView.showUndoBanner(null);
+    void this.persistActivePosition(this.playback.targetTokenIndex);
+    this.renderPlayer();
+  }
+
+  private async stepUnit(dir: -1 | 1): Promise<void> {
+    const active = this.getActiveThread()?.currentThread;
+    if (!active) return;
+    const units = this.getUnitListForActiveWork();
+    const curIdx = units.findIndex((u) => u.unitId === active.unitId);
+    const next = units[curIdx + dir];
+    if (next && next.unitId) {
+      await this.navigateToUnit(
+        next.pluginId,
+        next.workId,
+        next.workTitle,
+        next.unitId,
+        next.pluginRef,
+        next.origin,
+      );
+    }
+  }
+
+  private async persistActivePosition(tokenIndex: number): Promise<void> {
+    await this.updateActiveThread({
+      tokenIndex,
+      lastUsedAt: new Date().toISOString(),
+    });
+  }
+
+  private async navigateToUnit(
+    pluginId: string,
+    workId: string,
+    workTitle: string,
+    unitId: string,
+    pluginRef: string,
+    _origin: ContentOrigin,
+    autoplay = false,
+  ): Promise<void> {
+    this.stopPlaybackAudio();
+    const active = this.getActiveThread();
+    if (active) {
+      const updated: ListeningThread = {
+        ...active.currentThread,
+        pluginId,
+        workId,
+        workTitle,
+        pluginRef,
+        unitId,
+        tokenIndex: 0,
+        lastUsedAt: new Date().toISOString(),
+      };
+      await this.saveThreadAndEnqueue(active, updated);
+    }
+    await this.loadActiveThreadDocument();
+    if (autoplay) {
+      await this.startPlaying();
+    }
+  }
+
+  private async openWorkUnit(
+    pluginId: string,
+    workId: string,
+    workTitle: string,
+    unitId: string,
+    pluginRef: string,
+    origin: ContentOrigin,
+  ): Promise<void> {
+    const existingForWork = this.threads.find(
+      (r) => r.currentThread.workId === workId && r.conflictOfThreadId === null,
+    );
+    if (existingForWork) {
+      this.deviceSettings = {
+        ...this.deviceSettings,
+        activeThreadId: existingForWork.id,
+      };
+      await this.idb.saveDeviceSettings(this.deviceSettings);
+      await this.navigateToUnit(
+        pluginId,
+        workId,
+        workTitle,
+        unitId,
+        pluginRef,
+        origin,
+      );
+      return;
+    }
+
+    const active = this.getActiveThread()?.currentThread;
+    const threadId = generateId("thread");
+    const newThread = createDefaultListeningThread({
+      id: threadId,
+      name: workTitle,
+      pluginId,
+      workId,
+      workTitle,
+      pluginRef,
+      unitId,
+      ...(active
+        ? {
+            wpm: active.wpm,
+            trainingSpaceEnabled: active.trainingSpaceEnabled,
+            effectiveWpm: active.effectiveWpm,
+            additionalWordSpaceMs: active.additionalWordSpaceMs,
+            exposeWordBeforePlaying: active.exposeWordBeforePlaying,
+            wordExposeDelayMs: active.wordExposeDelayMs,
+            wordExposeLeadMs: active.wordExposeLeadMs,
+            autoAdvance: active.autoAdvance,
+            autoAdvanceMaxUnits: active.autoAdvanceMaxUnits,
+          }
+        : {}),
+      lastUsedAt: new Date().toISOString(),
+    });
+    const rec: ThreadRecord = {
+      id: threadId,
+      currentThread: newThread,
+      lastSyncedRevision: 0,
+      lastSyncedSnapshot: null,
+      syncedOwnerUserId: null,
+      conflictOfThreadId: null,
+      origin,
+    };
+    await this.idb.saveThread(rec);
+    if (isSyncableThread(rec)) {
+      await this.idb.enqueueSyncOp({
+        opKey: `thread:${rec.id}`,
+        kind: "put_thread",
+        threadId: rec.id,
+        queuedAt: Date.now(),
+        expectedRevision: 0,
+        payload: newThread,
+      });
+    }
+    this.deviceSettings = { ...this.deviceSettings, activeThreadId: rec.id };
+    await this.idb.saveDeviceSettings(this.deviceSettings);
+    this.threads = await this.idb.listThreads();
+    await this.loadActiveThreadDocument();
+  }
+
+  private async saveThreadAndEnqueue(
+    rec: ThreadRecord,
+    nextThread: ListeningThread,
+  ): Promise<void> {
+    const nextRec: ThreadRecord = { ...rec, currentThread: nextThread };
+    await this.idb.saveThread(nextRec);
+    if (isSyncableThread(nextRec)) {
+      await this.idb.enqueueSyncOp({
+        opKey: `thread:${nextRec.id}`,
+        kind: "put_thread",
+        threadId: nextRec.id,
+        queuedAt: Date.now(),
+        expectedRevision: nextRec.lastSyncedRevision,
+        payload: nextThread,
+      });
+    }
+    this.threads = await this.idb.listThreads();
+  }
+
+  private async updateActiveThread(
+    patch: Partial<ListeningThread>,
+  ): Promise<void> {
+    const active = this.getActiveThread();
+    if (!active) return;
+    const nextThread: ListeningThread = {
+      ...active.currentThread,
+      ...patch,
+    };
+    await this.saveThreadAndEnqueue(active, nextThread);
+    if (
+      patch.wpm !== undefined ||
+      patch.trainingSpaceEnabled !== undefined ||
+      patch.effectiveWpm !== undefined ||
+      patch.additionalWordSpaceMs !== undefined
+    ) {
+      this.audioEngine?.setTiming(this.getCurrentTiming());
+    }
+    if (patch.exposeWordBeforePlaying !== undefined) {
+      this.playback = setExposeBeforePlaying(
+        this.playback,
+        patch.exposeWordBeforePlaying,
+      );
+    }
+    if (patch.language !== undefined) {
+      this.rebuildTimeline(false);
+    }
+    this.renderPlayer();
+    this.refreshOpenDrawers();
+  }
+
+  private async updateThreadPluginSetting(
+    key: string,
+    value: SettingScalar,
+  ): Promise<void> {
+    const active = this.getActiveThread();
+    if (!active) return;
+    const nextThread: ListeningThread = {
+      ...active.currentThread,
+      pluginSettings: { ...active.currentThread.pluginSettings, [key]: value },
+    };
+    await this.saveThreadAndEnqueue(active, nextThread);
+    this.rebuildTimeline(false);
+    this.renderPlayer();
+    this.refreshOpenDrawers();
+  }
+
+  private async updateGlobalPluginSetting(
+    pluginId: string,
+    key: string,
+    value: SettingScalar,
+  ): Promise<void> {
+    const nextPluginSettings = {
+      ...this.syncedSettingsRec.settings.pluginSettings,
+      [pluginId]: {
+        ...(this.syncedSettingsRec.settings.pluginSettings[pluginId] ?? {}),
+        [key]: value,
+      },
+    };
+    await this.updateSyncedSettings({ pluginSettings: nextPluginSettings });
+  }
+
+  private async updateDeviceSettings(
+    patch: Partial<DeviceSettings>,
+  ): Promise<void> {
+    const backendChanged =
+      patch.audioBackend !== undefined &&
+      patch.audioBackend !== this.deviceSettings.audioBackend;
+    this.deviceSettings = { ...this.deviceSettings, ...patch };
+    await this.idb.saveDeviceSettings(this.deviceSettings);
+    this.applyThemeAndTypography();
+
+    if (backendChanged) {
+      this.stopPlaybackAudio();
+      this.audioEngine?.dispose();
+      this.audioEngine = null;
+    } else if (patch.volume !== undefined) {
+      this.audioEngine?.setVolume(patch.volume);
+    }
+    this.renderPlayer();
+    this.refreshOpenDrawers();
+  }
+
+  private async updateSyncedSettings(
+    patch: Partial<SyncedSettings>,
+  ): Promise<void> {
+    const next: SyncedSettings = {
+      ...this.syncedSettingsRec.settings,
+      ...patch,
+    };
+    this.syncedSettingsRec = {
+      ...this.syncedSettingsRec,
+      settings: next,
+      dirty: true,
+    };
+    await this.idb.saveSyncedSettingsRecord(this.syncedSettingsRec);
+    await this.idb.enqueueSyncOp({
+      opKey: "settings",
+      kind: "put_settings",
+      queuedAt: Date.now(),
+      payload: next,
+    });
+    if (patch.pitchHz !== undefined) {
+      this.audioEngine?.setPitchHz(patch.pitchHz);
+    }
+    if (patch.toneShape !== undefined) {
+      this.audioEngine?.setToneShape(patch.toneShape);
+    }
+    if (patch.toneRampMs !== undefined) {
+      this.audioEngine?.setRampSec(patch.toneRampMs / 1000);
+    }
+    this.rebuildTimeline(false);
+    this.renderPlayer();
+    this.refreshOpenDrawers();
+  }
+
+  private async openNavDrawer(
+    section: "library" | "sources" | "account" | "about",
+  ): Promise<void> {
+    const outbox = await this.idb.listSyncOutbox();
+    this.navDrawer.open(
+      {
+        plugins: this.plugins,
+        catalogNodes: this.catalogNodes,
+        principal: this.principal,
+        online: typeof navigator === "undefined" ? true : navigator.onLine,
+        pendingOutboxCount: outbox.length,
+      },
+      section,
+    );
+  }
+
+  private openSettingsDrawer(): void {
+    this.settingsDrawer.open({
+      device: this.deviceSettings,
+      synced: this.syncedSettingsRec.settings,
+      thread: this.getActiveThread()?.currentThread ?? null,
+      activePlugin: this.getActivePlugin(),
+      swStatusLabel: this.swStatusLabel,
+    });
+  }
+
+  private openThreadsModal(): void {
+    const downloadedWorkIds = new Set<string>(
+      this.catalogNodes.map((n) => n.workId),
+    );
+    const sourceNames: Record<string, string> = {};
+    for (const p of this.plugins) {
+      sourceNames[p.id] = p.displayName;
+    }
+    this.threadsModal.open({
+      records: this.threads,
+      activeThreadId: this.getActiveThread()?.id ?? null,
+      downloadedWorkIds,
+      plugins: this.plugins,
+      sourceNames,
+    });
+  }
+
+  private refreshOpenDrawers(): void {
+    this.settingsDrawer.update({
+      device: this.deviceSettings,
+      synced: this.syncedSettingsRec.settings,
+      thread: this.getActiveThread()?.currentThread ?? null,
+      activePlugin: this.getActivePlugin(),
+      swStatusLabel: this.swStatusLabel,
+    });
+    const downloadedWorkIds = new Set<string>(
+      this.catalogNodes.map((n) => n.workId),
+    );
+    const sourceNames: Record<string, string> = {};
+    for (const p of this.plugins) sourceNames[p.id] = p.displayName;
+    this.threadsModal.update({
+      records: this.threads,
+      activeThreadId: this.getActiveThread()?.id ?? null,
+      downloadedWorkIds,
+      plugins: this.plugins,
+      sourceNames,
+    });
+  }
+
+  private async handleDeleteWork(workId: string): Promise<void> {
+    const match = this.catalogNodes.find((n) => n.workId === workId);
+    if (match) {
+      await this.idb.deleteWork(match.pluginId, workId);
+    }
+    this.catalogNodes = await this.idb.listCatalogNodes();
+    this.threads = await this.idb.listThreads();
+    await this.loadActiveThreadDocument();
+    await this.openNavDrawer("library");
+  }
+
+  private async handleBrowsePlugin(
+    pluginId: string,
+    parentId?: string,
+    query?: string,
+  ): Promise<BrowseNode[]> {
+    const activeLang = this.getActiveThread()?.currentThread.language ?? "en";
+    const params = new URLSearchParams();
+    if (parentId) params.set("parentId", parentId);
+    if (query) {
+      params.set("q", query);
+      const res = await this.http.searchPlugin(pluginId, activeLang, params);
+      return res.nodes;
+    }
+    const res = await this.http.browsePlugin(pluginId, activeLang, params);
+    return res.nodes;
+  }
+
+  private async handleDownloadBrowseNode(
+    pluginId: string,
+    node: BrowseNode,
+  ): Promise<void> {
+    await this.downloadWorkById(pluginId, node.workId, node.id, node);
+    this.catalogNodes = await this.idb.listCatalogNodes();
+    const units = this.catalogNodes
+      .filter((n) => n.workId === node.workId && n.kind === "unit" && n.unitId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const first = selectDefaultUnitNode(units);
+    if (first && first.unitId) {
+      this.navDrawer.close();
+      await this.openWorkUnit(
+        pluginId,
+        first.workId,
+        first.workTitle,
+        first.unitId,
+        first.pluginRef,
+        "remote",
+      );
+    }
+  }
+
+  private async downloadWorkById(
+    pluginId: string,
+    workId: string,
+    targetRef: string,
+    nodeHint?: BrowseNode,
+  ): Promise<void> {
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    if (!plugin) return;
+    const active = this.getActiveThread()?.currentThread;
+    const lang = active?.language ?? "en";
+    const qs = encodeContentVariantQuery(
+      pluginId,
+      plugin.settingsSchema,
+      this.syncedSettingsRec.settings,
+      active ?? null,
+    );
+
+    const fetched = await this.http.withStaleBundleRetry(
+      () => this.http.fetchPluginContent(pluginId, targetRef, lang, qs),
+      () => this.refreshBootstrapAndSync(),
+    );
+
+    if (fetched.kind === "document") {
+      const docJsonLen = new TextEncoder().encode(
+        JSON.stringify(fetched.document),
+      ).byteLength;
+      if (docJsonLen > MAX_DOCUMENT_JSON_BYTES) {
+        throw new Error(`Document exceeds ${MAX_DOCUMENT_JSON_BYTES} bytes.`);
+      }
+      const importId = generateId("imp");
+      await this.idb.stageDocument(
+        importId,
+        fetched.document,
+        workId,
+        "remote",
+      );
+      const flat = flattenCatalogTree(
+        pluginId,
+        [
+          {
+            nodeId: `${workId}:${fetched.document.unitId}`,
+            kind: "unit",
+            title: fetched.document.title,
+            workId,
+            workTitle: nodeHint?.workTitle ?? fetched.document.title,
+            unitId: fetched.document.unitId,
+            role: fetched.document.role,
+          },
+        ],
+        "remote",
+        targetRef,
+      );
+      await this.idb.promoteImportStaging(importId, flat);
+      return;
+    }
+
+    if (!plugin.clientPlugin) {
+      throw new Error("Source missing worker parser bundle.");
+    }
+    const importId = generateId("imp");
+    await runWorkerImport({
+      importId,
+      pluginId,
+      workerEntryUrl: plugin.clientPlugin.entry,
+      origin: "remote",
+      pluginRef: targetRef,
+      workIdFallback: workId,
+      idb: this.idb,
+      initialMessage: {
+        type: "parseStream",
+        importId,
+        pluginId,
+        contentType: fetched.contentType,
+        buffer: fetched.buffer,
+        metadata: {
+          workId,
+          workTitle: nodeHint?.workTitle,
+          pluginRef: targetRef,
+          language: lang,
+        },
+      },
+      transfer: [fetched.buffer],
+    });
+  }
+
+  private async handleImportLocalFile(
+    pluginId: string,
+    file: File,
+  ): Promise<void> {
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    if (!plugin?.clientPlugin) return;
+    const importId = generateId("imp");
+    const workId = `local:${importId}`;
+    const ext = extractLowerExtension(file.name);
+    const res = await runWorkerImport({
+      importId,
+      pluginId,
+      workerEntryUrl: plugin.clientPlugin.entry,
+      origin: "local",
+      pluginRef: file.name,
+      workIdFallback: workId,
+      idb: this.idb,
+      initialMessage: {
+        type: "parseLocalFile",
+        importId,
+        pluginId,
+        file,
+        extension: ext,
+        metadata: {
+          language: this.getActiveThread()?.currentThread.language ?? "en",
+        },
+      },
+    });
+    this.catalogNodes = await this.idb.listCatalogNodes();
+    const first = selectDefaultUnitNode(res.catalogNodes);
+    if (first && first.unitId) {
+      this.navDrawer.close();
+      await this.openWorkUnit(
+        pluginId,
+        first.workId,
+        first.workTitle,
+        first.unitId,
+        first.pluginRef,
+        "local",
+      );
+    }
+  }
+
+  private async handleLogin(
+    username: string,
+    password: string,
+  ): Promise<void> {
+    this.principal = await this.http.login(username, password);
+    this.sessionMeta = { lastSignedInUser: this.principal };
+    await this.idb.saveSessionMeta(this.sessionMeta);
+    this.playerView.showAuthBanner(null);
+    await this.syncNow();
+    await this.openNavDrawer("account");
+  }
+
+  private async handleLogout(): Promise<void> {
+    await this.http.logout();
+    this.principal = null;
+    this.sessionMeta = { lastSignedInUser: null };
+    await this.idb.saveSessionMeta(this.sessionMeta);
+    await this.openNavDrawer("account");
+  }
+
+  private async handleChangePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<void> {
+    await this.http.changePassword(currentPassword, newPassword);
+    await this.openNavDrawer("account");
+  }
+
+  private async switchToThread(threadId: string): Promise<void> {
+    this.stopPlaybackAudio();
+    await this.updateDeviceSettings({ activeThreadId: threadId });
+    await this.loadActiveThreadDocument();
+  }
+
+  private async handleCreateThread(): Promise<void> {
+    const active = this.getActiveThread();
+    if (!active) return;
+    const baseName = stripOfflineCopySuffix(active.currentThread.name);
+    const existing = new Set(this.threads.map((t) => t.currentThread.name));
+    let n = 2;
+    while (existing.has(`${baseName} (${n})`)) n += 1;
+    const newId = generateId("thread");
+    const cloned = cloneThreadFromActive(
+      newId,
+      `${baseName} (${n})`,
+      active.currentThread,
+      new Date().toISOString(),
+    );
+    const rec: ThreadRecord = {
+      id: newId,
+      currentThread: cloned,
+      lastSyncedRevision: 0,
+      lastSyncedSnapshot: null,
+      syncedOwnerUserId: null,
+      conflictOfThreadId: null,
+      origin: active.origin,
+    };
+    await this.saveThreadAndEnqueue(rec, cloned);
+    this.deviceSettings = { ...this.deviceSettings, activeThreadId: newId };
+    await this.idb.saveDeviceSettings(this.deviceSettings);
+    this.refreshOpenDrawers();
+    this.renderPlayer();
+  }
+
+  private async handleRenameThread(
+    threadId: string,
+    newName: string,
+  ): Promise<void> {
+    const rec = this.threads.find((t) => t.id === threadId);
+    if (!rec) return;
+    await this.saveThreadAndEnqueue(rec, { ...rec.currentThread, name: newName });
+    this.refreshOpenDrawers();
+    this.renderPlayer();
+  }
+
+  private async handleDeleteThread(threadId: string): Promise<void> {
+    const rec = this.threads.find((t) => t.id === threadId);
+    if (!rec) return;
+    await this.idb.deleteThread(threadId);
+    if (rec.syncedOwnerUserId && rec.lastSyncedRevision > 0) {
+      await this.idb.enqueueSyncOp({
+        opKey: `thread:${threadId}`,
+        kind: "delete_thread",
+        threadId,
+        queuedAt: Date.now(),
+        expectedRevision: rec.lastSyncedRevision,
+      });
+    }
+    this.threads = await this.idb.listThreads();
+    this.refreshOpenDrawers();
+  }
+
+  private async resolveConflictKeepOffline(conflictId: string): Promise<void> {
+    const copy = this.threads.find((t) => t.id === conflictId);
+    if (!copy || copy.conflictOfThreadId === null) return;
+    const parent = this.threads.find((t) => t.id === copy.conflictOfThreadId);
+    if (parent && parent.id !== copy.id) {
+      const overwritten: ListeningThread = {
+        ...copy.currentThread,
+        id: parent.id,
+        name: stripOfflineCopySuffix(parent.currentThread.name),
+      };
+      await this.idb.deleteThread(copy.id);
+      await this.saveThreadAndEnqueue(parent, overwritten);
+      this.deviceSettings = { ...this.deviceSettings, activeThreadId: parent.id };
+      await this.idb.saveDeviceSettings(this.deviceSettings);
+    } else {
+      const cleanName = stripOfflineCopySuffix(copy.currentThread.name);
+      await this.idb.saveThread({
+        ...copy,
+        conflictOfThreadId: null,
+        currentThread: { ...copy.currentThread, name: cleanName },
+      });
+      this.threads = await this.idb.listThreads();
+    }
+    this.refreshOpenDrawers();
+    await this.loadActiveThreadDocument();
+  }
+
+  private async resolveConflictUseServer(conflictId: string): Promise<void> {
+    const copy = this.threads.find((t) => t.id === conflictId);
+    if (!copy) return;
+    await this.idb.deleteThread(copy.id);
+    if (this.deviceSettings.activeThreadId === copy.id && copy.conflictOfThreadId) {
+      this.deviceSettings = {
+        ...this.deviceSettings,
+        activeThreadId: copy.conflictOfThreadId,
+      };
+      await this.idb.saveDeviceSettings(this.deviceSettings);
+    }
+    this.threads = await this.idb.listThreads();
+    this.refreshOpenDrawers();
+    await this.loadActiveThreadDocument();
+  }
+
+  private async resolveConflictKeepBoth(conflictId: string): Promise<void> {
+    const copy = this.threads.find((t) => t.id === conflictId);
+    if (!copy) return;
+    const renamed: ListeningThread = {
+      ...copy.currentThread,
+      name: `${stripOfflineCopySuffix(copy.currentThread.name)} (Kept)`,
+    };
+    const rec: ThreadRecord = {
+      ...copy,
+      conflictOfThreadId: null,
+      currentThread: renamed,
+    };
+    await this.saveThreadAndEnqueue(rec, renamed);
+    this.refreshOpenDrawers();
+  }
+
+  private async handleClearRemoteContent(): Promise<void> {
+    this.stopPlaybackAudio();
+    await this.idb.clearRemoteContent();
+    await this.reloadFromIDB();
+    await this.loadActiveThreadDocument();
+    this.refreshOpenDrawers();
+  }
+
+  private async handleClearLocalImports(): Promise<void> {
+    this.stopPlaybackAudio();
+    await this.idb.clearLocalImports();
+    await this.reloadFromIDB();
+    await this.loadActiveThreadDocument();
+    this.refreshOpenDrawers();
+  }
+
+  private async handleResetAllLocalData(): Promise<void> {
+    this.stopPlaybackAudio();
+    await this.idb.resetAllLocalData();
+    await this.reloadFromIDB();
+    await this.loadActiveThreadDocument();
+    this.refreshOpenDrawers();
+  }
+
+  private async handleResetDefaults(): Promise<void> {
+    const ua =
+      typeof navigator !== "undefined" ? navigator.userAgent : "";
+    await this.updateDeviceSettings(createDefaultDeviceSettings(ua));
+    await this.updateSyncedSettings(createDefaultSyncedSettings());
+  }
+
+  private handleExportDiagnostics(): void {
+    const diag = {
+      exportedAt: new Date().toISOString(),
+      audioBackend: this.deviceSettings.audioBackend,
+      theme: this.deviceSettings.theme,
+      swStatus: this.swStatusLabel,
+      recentFailures: this.http.getRecentFailures(),
+      plugins: this.plugins.map((p) => ({
+        id: p.id,
+        status: p.status,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(diag, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = this.doc.createElement("a");
+    a.href = url;
+    a.download = "longmorse-diagnostics.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
