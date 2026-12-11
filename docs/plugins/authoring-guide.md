@@ -1,0 +1,93 @@
+# LongMorse Plugin Authoring Guide
+
+External LongMorse Sources ("server plugins" + optional "client plugin" Web Workers) integrate with `longmorse` strictly over LongMorse's HTTP + Web Worker contract. Core never bundles source-specific code.
+
+For complete wire schemas and limits, read [Four-Part Plugin Contract](../designs/plugin-contract.md) and inspect the canonical JSON Schemas under [contracts/schemas/](../../contracts/schemas/).
+
+---
+
+## Architecture Overview
+
+A LongMorse plugin consists of up to two halves:
+
+1.  **Server Plugin (`server plugin`):** A standalone HTTP/1.1 service attached to an isolated internal container network (`internal: true`) implementing `/v1/*`.
+2.  **Client Plugin (`client plugin`, optional):** An ES module Web Worker served from the server plugin under `/v1/client/*` (compiled to zero bare npm specifiers) that parses streamed archives (`parseStream`) or local user files (`parseLocalFile`) offline inside the browser.
+
+If a Source already returns JSON `application/vnd.longmorse.doc+json` directly from `/v1/content/{id}`, it does not need a `client plugin` unless it also supports local file imports.
+
+---
+
+## Step 1: Implement `/v1/*` Endpoints
+
+`server core` strips inbound `X-LongMorse-*` headers, authenticates/authorizes the caller via `CanAccessPlugin`, and injects:
+*   `X-LongMorse-User-Id` *(omitted when anonymous on a `"public"` plugin)*
+*   `X-LongMorse-Role` (`"user" | "admin" | "anonymous"`)
+*   `X-LongMorse-Core-Doc-Schema` (currently `1`)
+*   `X-LongMorse-Language` (validated BCP-47 tag, fallback `"en"`)
+*   `X-Request-ID`
+
+Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` rejects redirects with `502` and strips `Set-Cookie`).
+
+### Required & Capability-Gated Routes
+
+1.  **`GET /v1/manifest`** *(required, validated against `plugin_manifest.schema.json`)*:
+    *   `id` must match the `id` in `longmorse`'s static `plugins.json` (otherwise `longmorse` marks the plugin `"incompatible"`).
+    *   `minCoreDocumentSchemaVersion`: set to `1`.
+    *   `capabilities`: `{ browse, search, localExtensions, userCleanup, upstreamOAuth? }`.
+    *   `settingsSchema` *(optional, validated against `settings_schema.schema.json`)*.
+    *   `clientPlugin` *(required if any `localExtensions` or streamed binary content is returned)*: `{ entry: "/v1/client/...", sha256: "<64-hex>", assets: ["/v1/client/..."] }`. No `..`, backslashes, or query strings are permitted.
+    *   Support `ETag` and `304 Not Modified`.
+2.  **`GET /v1/browse`** *(when `capabilities.browse == true`, validated against `browse_response.schema.json`)*:
+    *   Accept optional `?node=...` and `?cursor=...` plus content-variant params (`?<pluginId>.<key>=<value>`).
+    *   Return `{ "nodes": [...], "nextCursor"?: "..." }` where each node has `id`, `kind` (`"group" | "unit"`), `title`, `workId`, `workTitle`, optional `role` (`"frontmatter" | "bodymatter" | "backmatter"`), and `downloadable`.
+3.  **`GET /v1/search`** *(when `capabilities.search == true`, same `BrowseResponse` JSON)*:
+    *   Read `?q=...` and optional `?cursor=...`.
+4.  **`GET /v1/content/{unitId...}`** *(supports multi-segment `/` IDs)*:
+    *   Return either JSON `LongMorseDocument` (`Content-Type: application/vnd.longmorse.doc+json`, validated against `document.schema.json`, `<= 1 MB`) OR an archive/binary stream (`<= 50 MB`, streamed incrementally inside the browser Worker).
+5.  **`GET /v1/client/{path...}`** *(when `clientPlugin` is present)*:
+    *   Serve ES module `.js`/`.mjs` (`application/javascript`) and `.wasm` (`application/wasm`) files (`<= 5 MB` each). `server core` rewrites URLs to `/plugins/{id}/client/{sha256_prefix16}/...` and adds CSP `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'`.
+6.  **`DELETE /v1/users/{userId}`** *(when `capabilities.userCleanup == true`)*:
+    *   Must be **idempotent**: delete any per-user upstream data and return `200`, `204`, or `404` whether the user existed or was already cleaned up.
+
+---
+
+## Step 2: Declare Content-Variant & Presentation `settingsSchema`
+
+Every configurable Source setting specifies `scope` (`"thread"` or `"global"`) and `label` (string or BCP-47 map such as `{ "en": "...", "es": "..." }`):
+
+*   **Content-variant settings** (no `presentation` property): forwarded automatically by `client core` as sorted query parameters `?<pluginId>.<key>=<value>` on `/v1/browse`, `/v1/search`, and `/v1/content/*`.
+*   **Presentation toggles** (`presentation: { "annotationType": "<type>", "whenFalse": "hide" | "mute" }`): evaluated strictly offline in `client core` without re-downloading Works (`"hide"` removes the annotation completely; `"mute"` displays the inline label visually while suppressing Morse keying).
+*   Use `"dependsOn": "core.language"` on `enum` fields to swap option sets and defaults when the listener switches reading language, and `"visibleWhen": { "setting": "<key>", "equals": <val> }` for conditional inputs.
+
+---
+
+## Step 3: Build the `client plugin` Web Worker
+
+Compile your worker as a single ES module bundle (or relative `./` imports also listed in `manifest.clientPlugin.assets`) with **zero bare package specifiers** (e.g. never `import ... from "epubjs"` directly at runtime; bundle dependencies in during build).
+
+Handle `ClientToWorkerMessage` and obey strict `1`-in-flight backpressure:
+
+1.  Receive `parseStream` (`ArrayBuffer` + `contentType` + `metadata`) or `parseLocalFile` (`File` + `extension`).
+2.  For each section/unit produced, post `{ type: "emitDocument", importId, document }` (`schemaVersion: 1`, valid `blocks`, serialized UTF-8 JSON `<= 1 MB`) and **pause parsing until** `client core` replies with `{ type: "emitAck", importId, unitId }` (after gzip-compressing and writing to `import_staging`).
+3.  On archive decompression, enforce `<= 50 MB` compressed input, `<= 150 MB` total uncompressed bytes, and `<= 2,000` archive entries (rejecting with `{ type: "parseError", importId, code: "limit_exceeded", message }`).
+4.  Post `{ type: "parseComplete", importId, catalogTree }` at the end so `client core` promotes all staged documents and catalog nodes atomically.
+5.  Stop promptly on `{ type: "cancelImport", importId }` or errors (`invalid_format`, `limit_exceeded`, `unsupported_encoding`, `cancelled`, `internal_error`).
+
+---
+
+## Step 4: Verify Conformance with `longmorse-tck`
+
+Before integrating into a Compose stack, validate your live plugin server with the standalone Plugin Conformance Test Kit:
+
+```sh
+CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck
+./longmorse-tck --url http://127.0.0.1:8081 --lang en --verbose
+```
+
+`longmorse-tck` verifies:
+*   `/v1/manifest`, `/v1/browse`, `/v1/search`, and `/v1/content/*` JSON against the canonical `contracts/schemas/*.schema.json` Draft 2020-12 schemas.
+*   No `3xx` redirects or outbound `Set-Cookie` headers on any `/v1/*` route.
+*   Declared `/v1/client/*` SHA-256 hashes, valid JS/WASM MIME types, and zero bare ESM specifiers.
+*   Idempotent `DELETE /v1/users/{userId}` cleanup behavior.
+
+Once `./longmorse-tck` exits `0`, add the plugin entry to `plugins.json`, add its endpoint pattern to `LONGMORSE_PLUGIN_URL_ALLOWLIST`, and run `longmorse admin plugin status --refresh` (or grant access with `longmorse admin grant add`).

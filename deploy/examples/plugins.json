@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "sample-reader",
+      "endpoint": "http://plugin-sample:8081",
+      "visibility": "public",
+      "enabled": true
+    },
+    {
+      "id": "public-library",
+      "endpoint": "http://plugin-library:8081",
+      "visibility": "authenticated",
+      "enabled": true
+    },
+    {
+      "id": "private-archive",
+      "endpoint": "http://plugin-private:8081",
+      "visibility": "admin-gated",
+      "enabled": true
+    }
+  ]
+}

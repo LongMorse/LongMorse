@@ -1,0 +1,32 @@
+[Unit]
+Description=LongMorse Morse Code Reader Core Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=longmorse
+Group=longmorse
+RuntimeDirectory=longmorse
+StateDirectory=longmorse
+ConfigurationDirectory=longmorse
+EnvironmentFile=-/etc/longmorse/longmorse.env
+
+ExecStart=/usr/local/bin/longmorse serve \
+  --listen 127.0.0.1:8080 \
+  --db /var/lib/longmorse/longmorse.db \
+  --plugins /etc/longmorse/plugins.json \
+  --pidfile /run/longmorse/longmorse.pid
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+
+# Process hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/longmorse /run/longmorse
+
+[Install]
+WantedBy=multi-user.target

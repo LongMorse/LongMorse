@@ -1,0 +1,38 @@
+# Stage 1: Build TypeScript PWA and copy static shell assets into web/dist/
+FROM docker.io/library/node:26-alpine AS web-builder
+WORKDIR /src
+
+COPY package.json package-lock.json tsconfig.json tsconfig.build.json ./
+COPY contracts ./contracts
+COPY web ./web
+
+RUN npm ci && npm run build
+
+# Stage 2: Build static CGO_ENABLED=0 Go binary with embedded web/dist/**
+FROM docker.io/library/golang:1.27-alpine AS go-builder
+WORKDIR /src
+
+RUN apk add --no-cache ca-certificates
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY cmd ./cmd
+COPY contracts ./contracts
+COPY internal ./internal
+COPY web/embed.go ./web/embed.go
+COPY --from=web-builder /src/web/dist ./web/dist
+
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/longmorse ./cmd/longmorse
+
+# Stage 3: Minimal scratch runtime running directly as PID 1 non-root 65532:65532
+FROM scratch
+
+COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=go-builder /out/longmorse /longmorse
+
+USER 65532:65532
+EXPOSE 8080
+
+ENTRYPOINT ["/longmorse"]
+CMD ["serve"]

@@ -1,0 +1,16 @@
+morse.example.com {
+	# Automatic HTTPS via Let's Encrypt.
+	# Do NOT add a proxy-wide Content-Security-Policy header:
+	# server core emits separate CSP headers for the main shell HTML vs.
+	# /plugins/<id>/client/<hash>/* Worker assets ('wasm-unsafe-eval', connect-src 'none').
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+	}
+
+	# Future operator Admin Web UI restriction:
+	# @admin path /admin*
+	# respond @admin 403
+
+	reverse_proxy longmorse-core:8080
+}

@@ -1,0 +1,38 @@
+services:
+  longmorse-core:
+    build:
+      context: ..
+      dockerfile: deploy/Containerfile.core
+    container_name: longmorse-core
+    restart: unless-stopped
+    ports:
+      # Bind only to loopback behind a TLS-terminating reverse proxy.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # Rootless Podman: ":U" automatically remaps host ownership to UID/GID 65532:65532.
+      # Rootful Docker: remove ",U" and pre-create with `chown 65532:65532 ./data`.
+      - ./data:/data:rw,U
+      - ./config:/config:ro
+    environment:
+      LONGMORSE_LISTEN_ADDR: ":8080"
+      LONGMORSE_DB_PATH: "/data/longmorse.db"
+      LONGMORSE_PLUGINS_FILE: "/config/plugins.json"
+      LONGMORSE_PLUGIN_URL_ALLOWLIST: "http://plugin-*:8081"
+      # Set to proxy CIDR(s) when reverse proxy runs in a container network:
+      LONGMORSE_TRUSTED_PROXIES: "127.0.0.1/32,10.89.0.0/16,172.16.0.0/12"
+    networks:
+      - default
+      - longmorse_internal
+
+  # Example external server plugin container attached ONLY to the isolated
+  # internal network (zero published host ports).
+  # plugin-sample:
+  #   image: ghcr.io/example/longmorse-plugin-sample:latest
+  #   restart: unless-stopped
+  #   networks:
+  #     - longmorse_internal
+
+networks:
+  default: {}
+  longmorse_internal:
+    internal: true
