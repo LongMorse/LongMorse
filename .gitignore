@@ -1,0 +1,18 @@
+# Ephemeral local scratch & staging (never commit)
+docs/ephemeral/*
+!docs/ephemeral/.gitkeep
+
+# Build & test outputs
+dist-test/
+web/dist/*
+!web/dist/.gitkeep
+longmorse
+longmorse-tck
+coverage.out
+
+# Dependencies & local state
+node_modules/
+*.db
+*.db-wal
+*.db-shm
+.longmorse-backup-*.tmp
