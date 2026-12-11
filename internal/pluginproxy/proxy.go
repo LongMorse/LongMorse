@@ -239,7 +239,7 @@ func (p *Proxy) doUpstream(ctx context.Context, inbound *http.Request, target st
 		}
 		return nil, apperr.Wrap(apperr.ErrUpstreamUnavailable, "plugin_unavailable", "Plugin upstream request failed.", err)
 	}
-	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest && resp.StatusCode != http.StatusNotModified {
 		var closeErr error
 		closeBody(resp.Body, &closeErr)
 		return nil, apperr.UpstreamBadGateway("upstream_redirect_blocked", "Upstream plugin redirect blocked.")
