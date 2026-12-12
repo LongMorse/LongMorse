@@ -152,7 +152,7 @@ test("abbreviations: en/es catalogs, fallback, and casing preservation", () => {
     "en",
   );
   assert.deepEqual(clean, ["AND:ES"]);
-  assert.equal(defaultAbbreviationSettingsForLanguage("es").enabled, true);
+  assert.equal(defaultAbbreviationSettingsForLanguage("es").enabled, false);
 
   assert.equal(applySourceWordCase("WORD", "ABT"), "ABT");
   assert.equal(applySourceWordCase("Word", "ABT"), "Abt");

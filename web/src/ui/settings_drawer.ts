@@ -1,4 +1,5 @@
 import {
+  defaultAbbreviationSettingsForLanguage,
   getCwAbbreviationCatalog,
   hasCwAbbreviationCatalog,
   normalizeDisabledAbbreviationIds,
@@ -924,10 +925,9 @@ export class SettingsDrawerController {
       const st = this.state;
       if (!st) return;
       const lang = this.getActiveLanguage(st);
-      const current = st.synced.cwAbbreviationsByLanguage[lang] ?? {
-        enabled: true,
-        disabledIds: [],
-      };
+      const current =
+        st.synced.cwAbbreviationsByLanguage[lang] ??
+        defaultAbbreviationSettingsForLanguage(lang);
       this.cb.onSyncedChange({
         cwAbbreviationsByLanguage: {
           ...st.synced.cwAbbreviationsByLanguage,
@@ -1351,10 +1351,9 @@ export class SettingsDrawerController {
 
     const supported = hasCwAbbreviationCatalog(lang);
     const catalog = supported ? getCwAbbreviationCatalog(lang) : [];
-    const abbrCfg = st.synced.cwAbbreviationsByLanguage[lang] ?? {
-      enabled: true,
-      disabledIds: [],
-    };
+    const abbrCfg =
+      st.synced.cwAbbreviationsByLanguage[lang] ??
+      defaultAbbreviationSettingsForLanguage(lang);
     const disabledIds = supported
       ? normalizeDisabledAbbreviationIds(abbrCfg.disabledIds, lang)
       : [];
@@ -1431,10 +1430,9 @@ export class SettingsDrawerController {
     if (!hasCwAbbreviationCatalog(lang)) return;
 
     const catalog = getCwAbbreviationCatalog(lang);
-    const abbrCfg = st.synced.cwAbbreviationsByLanguage[lang] ?? {
-      enabled: true,
-      disabledIds: [],
-    };
+    const abbrCfg =
+      st.synced.cwAbbreviationsByLanguage[lang] ??
+      defaultAbbreviationSettingsForLanguage(lang);
     const disabledSet = new Set(
       normalizeDisabledAbbreviationIds(abbrCfg.disabledIds, lang),
     );
@@ -1496,10 +1494,9 @@ export class SettingsDrawerController {
     this.dismissAbbrevModal();
 
     if (st) {
-      const current = st.synced.cwAbbreviationsByLanguage[lang] ?? {
-        enabled: true,
-        disabledIds: [],
-      };
+      const current =
+        st.synced.cwAbbreviationsByLanguage[lang] ??
+        defaultAbbreviationSettingsForLanguage(lang);
       this.cb.onSyncedChange({
         cwAbbreviationsByLanguage: {
           ...st.synced.cwAbbreviationsByLanguage,

@@ -306,6 +306,12 @@ test("wcag_controls: thread settings remain visible when thread is null and CW A
   assert.ok(langSelect);
   assert.equal(document.querySelectorAll("[id^='set-cw-abbr-item-']").length, 0);
 
+  const abbrToggle = document.getElementById("set-cw-abbr-lang-enabled") as HTMLInputElement;
+  const abbrShow = document.getElementById("set-cw-abbr-show") as HTMLInputElement;
+  assert.equal(abbrToggle.checked, false);
+  assert.equal(abbrShow.checked, true);
+  assert.equal(abbrShow.disabled, true);
+
   const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
   assert.match(cfgBtn.textContent ?? "", /^Configure \(\d+\/\d+\)$/);
   cfgBtn.click();

@@ -151,7 +151,7 @@ export function defaultAbbreviationSettingsForLanguage(
   language: string,
 ): LanguageCwAbbreviationSettings {
   void language;
-  return { enabled: true, disabledIds: [] };
+  return { enabled: false, disabledIds: [] };
 }
 
 /**

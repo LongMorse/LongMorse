@@ -1,4 +1,7 @@
-import { resolveSessionAbbreviations } from "../core/abbreviations.js";
+import {
+  defaultAbbreviationSettingsForLanguage,
+  resolveSessionAbbreviations,
+} from "../core/abbreviations.js";
 import { MAX_DOCUMENT_JSON_BYTES } from "../core/constants.js";
 import { getLocale } from "../core/i18n.js";
 import {
@@ -789,7 +792,9 @@ export class LongMorseApp {
     );
     const langCfg =
       this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[active.language];
-    const abbrEnabled = langCfg ? langCfg.enabled : true;
+    const abbrEnabled = langCfg
+      ? langCfg.enabled
+      : defaultAbbreviationSettingsForLanguage(active.language).enabled;
     const sessionMap = abbrEnabled
       ? resolveSessionAbbreviations(
           langCfg?.disabledIds ?? [],
