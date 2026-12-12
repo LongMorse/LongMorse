@@ -1,6 +1,8 @@
-# LongMorse Self-Hosting & Operations Guide
+# LongMorse Production Self-Hosting & Operations Guide
 
-This guide covers deploying `longmorse` (`server core`), running rootless Podman cleanly from an external runtime directory (zero checkout pollution), attaching external server plugins, configuring reverse proxies, backing up and restoring SQLite, and operating the CLI.
+This guide covers production deployment of `longmorse` (`server core`) using versioned container images or bare-metal `systemd`, attaching external server plugins, TLS reverse proxies, SQLite online backups/restores, and operational CLI tasks.
+
+For local development, building `:local` test images without version tags, or running over plain `http://127.0.0.1:8080`, see [Local Development Deployment](../development/local-deployment.md).
 
 ## Architecture Summary
 
@@ -12,36 +14,44 @@ This guide covers deploying `longmorse` (`server core`), running rootless Podman
 
 ## Option A: Container Deployment (Rootless Podman / Docker)
 
-Build the image from your checkout once (and again when upgrading), then run everything from a **separate runtime directory** outside the repository so database files, subuid ownership changes, and config edits never touch git state.
+Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using explicit version tags (`LONGMORSE_IMAGE=...:vX.Y.Z`) so image upgrades are deterministic and database/config state stays outside any git checkout. *(If you are building `:local` repeatedly without changing tags, follow [Local Development Deployment](../development/local-deployment.md) and `--force-recreate`.)*
 
-1.  **Build the `longmorse-core` image from the repository root:**
+1.  **Prepare the runtime directory and starter files:**
     ```sh
-    podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
-    ```
-    *(Replace `podman` with `docker` if using Docker, or skip building and set `LONGMORSE_IMAGE=...` once a registry image is available.)*
-
-2.  **Create a runtime directory outside the checkout and copy the starter files:**
-    ```sh
-    DEPLOY_DIR="../longmorse-deploy"   # or /srv/longmorse in production
+    DEPLOY_DIR="/srv/longmorse"
     mkdir -p "$DEPLOY_DIR/data" "$DEPLOY_DIR/config"
     cp deploy/podman-compose.yml "$DEPLOY_DIR/podman-compose.yml"
     cp deploy/examples/plugins.json "$DEPLOY_DIR/config/plugins.json"
     cd "$DEPLOY_DIR"
     ```
-    The starter [plugins.json](../../deploy/examples/plugins.json) declares `"plugins": []` so a fresh deployment starts cleanly and lets you test login, sync, local imports, and `admin plugin status --refresh` immediately before attaching external plugin containers.
+    The starter [plugins.json](../../deploy/examples/plugins.json) declares `"plugins": []` so a fresh deployment starts cleanly before attaching external plugin containers.
 
-3.  **Volume permissions & TLS vs. local HTTP dev cookies (`65532:65532`):**
+2.  **Pin a versioned image tag (or build with an explicit version tag):**
+    Set `LONGMORSE_IMAGE` (for example in `$DEPLOY_DIR/.env` or directly in `$DEPLOY_DIR/podman-compose.yml`):
+    ```sh
+    # Example using a published versioned release tag:
+    export LONGMORSE_IMAGE="ghcr.io/<org>/longmorse-core:v1.0.0"
+
+    # Or, when building your own release image from a checkout:
+    # podman build -t localhost/longmorse-core:v1.0.0 -f deploy/Containerfile.core .
+    # export LONGMORSE_IMAGE="localhost/longmorse-core:v1.0.0"
+    ```
+
+3.  **Verify volume permissions & proxy settings (`65532:65532`):**
     *   **Rootless Podman:** `podman-compose.yml` mounts `./data:/data:rw,U,Z` and `./config:/config:ro,Z`. `:U` automatically maps `./data` inside your runtime directory to UID/GID `65532:65532` (`USER 65532:65532` in `Containerfile.core`), and `:Z` sets SELinux labels cleanly.
     *   **Rootful Docker (or non-SELinux):** Change volume suffixes in `$DEPLOY_DIR/podman-compose.yml` to `:rw` / `:ro` and run `chown 65532:65532 "$DEPLOY_DIR/data"`.
-    *   **Local testing without a TLS reverse proxy:** Session cookies carry the `Secure` attribute by default, so browsers will ignore login cookies on plain `http://127.0.0.1:8080`. When testing locally over HTTP only, uncomment `LONGMORSE_INSECURE_DEV_COOKIES: "true"` in `$DEPLOY_DIR/podman-compose.yml` (keep it commented/unset behind HTTPS).
+    *   **HTTPS reverse proxy:** Keep `LONGMORSE_INSECURE_DEV_COOKIES` unset so session cookies always require HTTPS, and set `LONGMORSE_TRUSTED_PROXIES` to match your proxy's IP/CIDR.
 
-4.  **Start the stack, verify health, and create an initial user:**
+4.  **Start the stack, verify health, and create an initial admin user:**
     ```sh
     podman compose up -d
     curl -fsS http://127.0.0.1:8080/healthz
     podman exec -it longmorse-core longmorse admin user create --username alice --role admin
     ```
     *(Enter a password of `12`–`128` characters at the hidden TTY prompt; use `podman exec -i` without `-t` when piping a single line from a script.)*
+
+5.  **Upgrading to a new release:**
+    Update `LONGMORSE_IMAGE` (or `image:` in `podman-compose.yml`) to the new version tag, then run `podman compose up -d` so Compose detects the changed image tag and rolls `longmorse-core`.
 
 ---
 
@@ -139,7 +149,7 @@ The repository provides [longmorse.service](../../deploy/systemd/longmorse.servi
 
 Templates are provided at [nginx.conf](../../deploy/reverse-proxy/nginx.conf) and [Caddyfile](../../deploy/reverse-proxy/Caddyfile).
 
-*   Always terminate HTTPS at the reverse proxy (unless strictly testing on `http://localhost` / `http://127.0.0.1` with `LONGMORSE_INSECURE_DEV_COOKIES=true`).
+*   Terminate HTTPS at the reverse proxy (for local HTTP development without TLS, see [Local Development Deployment](../development/local-deployment.md)).
 *   Set `client_max_body_size` >= `52m` in nginx so streamed 50 MB plugin archives succeed.
 *   **Important — Do NOT set a proxy-wide `Content-Security-Policy` header:** `server core` sets a strict shell CSP (`script-src 'self'`) on main HTML pages while serving `/plugins/{id}/client/{hash}/*` Web Workers with `'wasm-unsafe-eval'` and `connect-src 'none'`. An outer proxy CSP header would intersect and break Worker parsing/WASM execution.
 
@@ -247,6 +257,6 @@ cp ./config/plugins.json plugins.json.bak
 ## Common Troubleshooting
 
 *   **Startup fails with allowlist error:** Ensure `LONGMORSE_PLUGIN_URL_ALLOWLIST` covers every configured plugin `endpoint` in `config/plugins.json` using `http://<host-glob>:<port-or-glob>`.
-*   **Login succeeds (`200`), but subsequent `/api/sync/*` calls return `401` over local HTTP:** Set `LONGMORSE_INSECURE_DEV_COOKIES: "true"` in `$DEPLOY_DIR/podman-compose.yml` while testing over plain `http://127.0.0.1:8080` without HTTPS.
+*   **Login succeeds (`200`), but subsequent `/api/sync/*` calls return `401`:** Session cookies carry `Secure` and require HTTPS from the reverse proxy (including `X-Forwarded-Proto: https`). For plain HTTP local testing, see [Local Development Deployment](../development/local-deployment.md).
 *   **Clients report `410 stale_plugin_bundle`:** A plugin restarted with a new `/v1/client/*` SHA-256 hash. Clients automatically refresh `/api/me/bootstrap` and retry once; run `admin plugin status --refresh` if core's 60s manifest TTL has not yet expired.
 *   **Logins return `503 auth_busy` with `Retry-After: 5`:** All 4 concurrent Argon2id verification slots are saturated (`>500 ms` wait). Ensure `LONGMORSE_TRUSTED_PROXIES` is accurate so per-IP rate limiting distributes cleanly.

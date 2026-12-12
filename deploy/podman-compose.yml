@@ -1,8 +1,9 @@
 services:
   longmorse-core:
-    # Build locally from the repo root with:
+    # Local development build (rebuild & restart with `podman compose up -d --force-recreate`,
+    # see docs/development/local-deployment.md):
     #   podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
-    # Or override LONGMORSE_IMAGE with a published image tag.
+    # Production: set LONGMORSE_IMAGE to a versioned release tag (docs/self-hosting/deployment.md).
     image: ${LONGMORSE_IMAGE:-localhost/longmorse-core:local}
     container_name: longmorse-core
     restart: unless-stopped

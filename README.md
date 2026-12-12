@@ -14,6 +14,10 @@ LongMorse cleanly separates the core player and gateway from external content pl
 
 ## Documentation
 
+* [User Guide](docs/user/guide.md) — listening controls, threads, CW settings, and offline library use.
+* [Local Development Deployment](docs/development/local-deployment.md) — running `:local` Podman builds (`--force-recreate`) or `go run` for local HTTP testing.
+* [Production Self-Hosting & Operations](docs/self-hosting/deployment.md) — versioned container or `systemd` deployment, reverse proxies, plugins, and SQLite backups.
+* [Plugin Authoring Guide](docs/plugins/authoring-guide.md) — building external server and Web Worker plugins.
 * [Design Documents](docs/designs/README.md) — system architecture, four-part plugin contract, admin UI, and security designs.
 * [Implementation & Engineering Plans](docs/plans/README.md) — bootstrap allowlist, API/store contracts, client state, CW porting rules, and engineering standards.
 
