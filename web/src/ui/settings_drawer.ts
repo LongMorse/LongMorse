@@ -62,6 +62,7 @@ export interface SettingsDrawerCallbacks {
   onClearRemoteContent: () => void;
   onClearLocalImports: () => void;
   onResetAllLocalData: () => void;
+  onReloadApp: () => void;
   onExportDiagnostics: () => void;
   onResetDefaults: () => void;
 }
@@ -607,6 +608,7 @@ export class SettingsDrawerController {
   private readonly sysDeviceHeading: HTMLElement;
   private readonly swStatusLine: HTMLElement;
   private readonly sysButtons: {
+    reloadApp: { btn: HTMLButtonElement; help: HTMLElement };
     clearRemote: { btn: HTMLButtonElement; help: HTMLElement };
     clearLocal: { btn: HTMLButtonElement; help: HTMLElement };
     resetAll: { btn: HTMLButtonElement; help: HTMLElement };
@@ -1021,6 +1023,9 @@ export class SettingsDrawerController {
       return { btn, help };
     };
     this.sysButtons = {
+      reloadApp: makeSysCard("sys-reload-app-btn", () =>
+        this.cb.onReloadApp(),
+      ),
       clearRemote: makeSysCard("sys-clear-remote-btn", () =>
         this.cb.onClearRemoteContent(),
       ),
@@ -1401,6 +1406,11 @@ export class SettingsDrawerController {
     this.swStatusLine.textContent = isEs
       ? `Service worker sin conexión: ${st.swStatusLabel}`
       : `Offline service worker: ${st.swStatusLabel}`;
+    this.sysButtons.reloadApp.btn.textContent =
+      t["sys-reload-app-btn"] ?? "Reload App";
+    this.sysButtons.reloadApp.help.textContent = isEs
+      ? "Comprueba si hay actualizaciones y recarga LongMorse."
+      : "Checks for app updates and reloads LongMorse.";
     this.sysButtons.clearRemote.btn.textContent =
       t["sys-clear-remote-btn"] ?? "Clear Remote Content";
     this.sysButtons.clearRemote.help.textContent = isEs

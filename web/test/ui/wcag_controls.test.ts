@@ -133,6 +133,7 @@ function createControllerHarness() {
       onClearRemoteContent: () => cleared.push("remote"),
       onClearLocalImports: () => cleared.push("local"),
       onResetAllLocalData: () => cleared.push("all"),
+      onReloadApp: () => cleared.push("reload"),
       onExportDiagnostics: () => cleared.push("diag"),
       onResetDefaults: () => {},
     },
@@ -175,11 +176,13 @@ test("wcag_controls: SettingsDrawerController renders scope headings and Clear-D
   assert.ok(sysPanel.querySelector("#set-wake-lock"));
   assert.equal(document.getElementById("settings-panel-cw")!.querySelector("#set-audio-backend"), null);
   assert.equal(document.getElementById("settings-panel-style")!.querySelector("#set-wake-lock"), null);
+  assert.ok(sysPanel.querySelector("#sys-reload-app-btn"));
+  (document.getElementById("sys-reload-app-btn") as HTMLButtonElement).click();
   (document.getElementById("sys-clear-remote-btn") as HTMLButtonElement).click();
   (document.getElementById("sys-clear-local-btn") as HTMLButtonElement).click();
   (document.getElementById("sys-reset-all-btn") as HTMLButtonElement).click();
   (document.getElementById("sys-export-diag-btn") as HTMLButtonElement).click();
-  assert.deepEqual(cleared, ["remote", "local", "all", "diag"]);
+  assert.deepEqual(cleared, ["reload", "remote", "local", "all", "diag"]);
 });
 
 test("wcag_controls: ThreadsModalController displays conflict banner, Current work, >= 7 search threshold, and Download/Source unavailable", () => {
@@ -473,6 +476,12 @@ test("wcag_controls: SettingsDrawerController switches labels, scope headings, a
   ]);
   const wpmLabel = document.querySelector('label[for="set-wpm"]');
   assert.equal(wpmLabel?.textContent, "Velocidad");
+
+  controller.selectTab("sys");
+  assert.equal(
+    document.getElementById("sys-reload-app-btn")?.textContent,
+    "Recargar app",
+  );
 
   controller.selectTab("text");
   const langLabel = document.querySelector('label[for="set-language"]');

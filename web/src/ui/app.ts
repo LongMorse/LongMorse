@@ -271,6 +271,7 @@ export class LongMorseApp {
         onClearRemoteContent: () => void this.handleClearRemoteContent(),
         onClearLocalImports: () => void this.handleClearLocalImports(),
         onResetAllLocalData: () => void this.handleResetAllLocalData(),
+        onReloadApp: () => this.handleReloadApp(),
         onExportDiagnostics: () => this.handleExportDiagnostics(),
         onResetDefaults: () => void this.handleResetDefaults(),
       },
@@ -1816,6 +1817,39 @@ export class LongMorseApp {
       await this.updateActiveThread(createDefaultThreadPrefs(navLang));
     }
     this.applyLocale();
+  }
+
+  private handleReloadApp(): void {
+    this.stopPlaybackAudio();
+    let reloaded = false;
+    const reloadNow = (): void => {
+      if (reloaded) {
+        return;
+      }
+      reloaded = true;
+      this.doc.defaultView?.location.reload();
+    };
+
+    if (
+      typeof navigator === "undefined" ||
+      !("serviceWorker" in navigator) ||
+      typeof navigator.serviceWorker.getRegistration !== "function"
+    ) {
+      reloadNow();
+      return;
+    }
+
+    const fallbackTimer = globalThis.setTimeout(reloadNow, 1500);
+    void navigator.serviceWorker
+      .getRegistration("./")
+      .then((registration) => registration?.update())
+      .catch(() => {
+        // Proceed with reload even if SW update check fails offline.
+      })
+      .finally(() => {
+        globalThis.clearTimeout(fallbackTimer);
+        reloadNow();
+      });
   }
 
   private handleExportDiagnostics(): void {
