@@ -65,7 +65,11 @@ import type {
   TimingParams,
   UnitTimeline,
 } from "../core/types.js";
-import { createAudioEngine, type AudioEngine } from "../adapters/audio-engine.js";
+import {
+  createAudioEngine,
+  type AudioEngine,
+  type UnitTransitionOptions,
+} from "../adapters/audio-engine.js";
 import {
   HttpStatusError,
   LongMorseHttpClient,
@@ -98,6 +102,46 @@ import { LocationPickerController } from "./location_picker.js";
 import { PlayerView } from "./player_view.js";
 import { SettingsDrawerController } from "./settings_drawer.js";
 import { ThreadsModalController } from "./threads_modal.js";
+
+export interface StartPlayingOptions {
+  includeIdleLeadIn?: boolean;
+  autoAdvanceTransition?: {
+    alreadyElapsedSilenceSec: number;
+  };
+}
+
+export interface PlaybackStartPlan {
+  includeIdleLeadIn: boolean;
+  resetAutoAdvanceCount: boolean;
+  transition: UnitTransitionOptions | undefined;
+}
+
+/**
+ * Resolves lead-in silence and optional auto-advance separator transitions
+ * before starting playback of a segment.
+ */
+export function buildPlaybackStartPlan(
+  paragraphSeparator: string,
+  timing: TimingParams,
+  options?: StartPlayingOptions,
+): PlaybackStartPlan {
+  if (options?.autoAdvanceTransition) {
+    return {
+      includeIdleLeadIn: false,
+      resetAutoAdvanceCount: false,
+      transition: {
+        prefix: buildUnitTransitionPrefix(paragraphSeparator, timing),
+        alreadyElapsedSilenceSec:
+          options.autoAdvanceTransition.alreadyElapsedSilenceSec,
+      },
+    };
+  }
+  return {
+    includeIdleLeadIn: options?.includeIdleLeadIn ?? true,
+    resetAutoAdvanceCount: true,
+    transition: undefined,
+  };
+}
 
 function byId<T extends HTMLElement>(doc: Document, id: string): T {
   const el = doc.getElementById(id);
@@ -189,7 +233,7 @@ export class LongMorseApp {
           this.playback = endScrub(this.playback);
           void this.persistActivePosition(this.playback.targetTokenIndex);
           if (wasPlaying) {
-            void this.startPlaying();
+            void this.startPlaying({ includeIdleLeadIn: false });
           } else {
             this.renderPlayer();
           }
@@ -337,7 +381,7 @@ export class LongMorseApp {
       if (this.playback.status === "playing") {
         this.pausePlayback();
       } else {
-        void this.startPlaying();
+        void this.startPlaying({ includeIdleLeadIn: true });
       }
     });
     byId(this.doc, "prev-sentence-btn").addEventListener("click", () => {
@@ -902,31 +946,26 @@ export class LongMorseApp {
     return this.audioEngine;
   }
 
-  private async startPlaying(): Promise<void> {
+  private async startPlaying(options?: StartPlayingOptions): Promise<void> {
     if (!this.timeline || this.timeline.tokens.length === 0) return;
     const engine = this.ensureAudioEngine();
     await engine.unlock();
-    this.autoAdvancedCount = 0;
+    const plan = buildPlaybackStartPlan(
+      this.syncedSettingsRec.settings.paragraphSeparator,
+      this.getCurrentTiming(),
+      options,
+    );
+    if (plan.resetAutoAdvanceCount) {
+      this.autoAdvancedCount = 0;
+    }
 
-    const includeIdleLeadIn = this.playback.status === "idle";
     this.playback = play(this.playback);
-    const transition =
-      includeIdleLeadIn || !this.timeline
-        ? undefined
-        : {
-            prefix: buildUnitTransitionPrefix(
-              this.syncedSettingsRec.settings.paragraphSeparator,
-              this.getCurrentTiming(),
-            ),
-            alreadyElapsedSilenceSec: 0,
-          };
-
     engine.startSegment(
       this.timeline,
       this.playback.segmentStartTokenIndex,
       this.playback.sessionEpoch,
-      includeIdleLeadIn,
-      transition,
+      plan.includeIdleLeadIn,
+      plan.transition,
     );
     void this.wakeLock?.sync(this.deviceSettings.wakeLockEnabled);
     this.scheduleRevealLoop();
@@ -980,7 +1019,7 @@ export class LongMorseApp {
       );
       if (res.unitEnded) {
         this.playback = endUnit(this.playback);
-        void this.handleUnitCompleted();
+        void this.handleUnitCompleted(res.elapsedSinceLastAudioSec);
         return;
       }
       this.rafId = requestAnimationFrame(tick);
@@ -988,7 +1027,10 @@ export class LongMorseApp {
     this.rafId = requestAnimationFrame(tick);
   }
 
-  private async handleUnitCompleted(): Promise<void> {
+  private async handleUnitCompleted(
+    elapsedSinceLastAudioSec = 0,
+  ): Promise<void> {
+    const startedAtWallMs = performance.now();
     this.stopPlaybackAudio();
     const active = this.getActiveThread()?.currentThread;
     if (active) {
@@ -1014,6 +1056,10 @@ export class LongMorseApp {
           next.pluginRef,
           next.origin,
           true,
+          {
+            baseElapsedSilenceSec: elapsedSinceLastAudioSec,
+            startedAtWallMs,
+          },
         );
         return;
       }
@@ -1030,7 +1076,7 @@ export class LongMorseApp {
     });
     void this.persistActivePosition(this.playback.targetTokenIndex);
     if (wasPlaying) {
-      void this.startPlaying();
+      void this.startPlaying({ includeIdleLeadIn: false });
     } else {
       this.renderPlayer();
     }
@@ -1038,15 +1084,19 @@ export class LongMorseApp {
 
   private stepSentence(dir: -1 | 1): void {
     const wasPlaying = this.playback.status === "playing";
-    const audioSec = this.audioEngine?.getCurrentTimeSec() ?? 0;
     this.stopPlaybackAudio();
-    this.playback =
+    const stepped =
       dir < 0
-        ? stepSentenceBackward(this.playback, audioSec, Date.now())
+        ? stepSentenceBackward(
+            this.playback,
+            Date.now(),
+            this.getCurrentTiming(),
+          )
         : stepSentenceForward(this.playback);
+    this.playback = commitPendingSeek(stepped);
     void this.persistActivePosition(this.playback.targetTokenIndex);
     if (wasPlaying) {
-      void this.startPlaying();
+      void this.startPlaying({ includeIdleLeadIn: false });
     } else {
       this.renderPlayer();
     }
@@ -1059,7 +1109,7 @@ export class LongMorseApp {
     this.playerView.showUndoBanner("Jumped to start of section.");
     void this.persistActivePosition(0);
     if (wasPlaying) {
-      void this.startPlaying();
+      void this.startPlaying({ includeIdleLeadIn: false });
     } else {
       this.renderPlayer();
     }
@@ -1105,6 +1155,10 @@ export class LongMorseApp {
     pluginRef: string,
     _origin: ContentOrigin,
     autoplay = false,
+    autoAdvanceTransition?: {
+      baseElapsedSilenceSec: number;
+      startedAtWallMs: number;
+    },
   ): Promise<void> {
     this.stopPlaybackAudio();
     const active = this.getActiveThread();
@@ -1123,7 +1177,20 @@ export class LongMorseApp {
     }
     await this.loadActiveThreadDocument();
     if (autoplay) {
-      await this.startPlaying();
+      if (autoAdvanceTransition) {
+        const alreadyElapsedSilenceSec =
+          autoAdvanceTransition.baseElapsedSilenceSec +
+          Math.max(
+            0,
+            (performance.now() - autoAdvanceTransition.startedAtWallMs) / 1000,
+          );
+        await this.startPlaying({
+          includeIdleLeadIn: false,
+          autoAdvanceTransition: { alreadyElapsedSilenceSec },
+        });
+      } else {
+        await this.startPlaying({ includeIdleLeadIn: true });
+      }
     }
   }
 
@@ -1466,7 +1533,7 @@ export class LongMorseApp {
   ): Promise<BrowseNode[]> {
     const activeLang = this.getActiveThread()?.currentThread.language ?? "en";
     const params = new URLSearchParams();
-    if (parentId) params.set("parentId", parentId);
+    if (parentId) params.set("node", parentId);
     if (query) {
       params.set("q", query);
       const res = await this.http.searchPlugin(pluginId, activeLang, params);
@@ -1482,10 +1549,21 @@ export class LongMorseApp {
   ): Promise<void> {
     await this.downloadWorkById(pluginId, node.workId, node.id, node);
     this.catalogNodes = await this.idb.listCatalogNodes();
+    this.refreshOpenDrawers();
     const units = this.catalogNodes
-      .filter((n) => n.workId === node.workId && n.kind === "unit" && n.unitId)
+      .filter(
+        (n) =>
+          n.pluginId === pluginId &&
+          n.workId === node.workId &&
+          n.kind === "unit" &&
+          n.unitId,
+      )
       .sort((a, b) => a.orderIndex - b.orderIndex);
-    const first = selectDefaultUnitNode(units);
+    const exact =
+      node.kind === "unit"
+        ? units.find((n) => n.unitId === node.id || n.pluginRef === node.id)
+        : undefined;
+    const first = exact ?? selectDefaultUnitNode(units);
     if (first && first.unitId) {
       this.navDrawer.close();
       await this.openWorkUnit(

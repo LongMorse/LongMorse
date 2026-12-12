@@ -65,6 +65,33 @@ test("morse: lookupMorse, normalizeMorseText, resolveTiming, separators, and enc
   assert.ok(norm.text.includes("Aesop"));
   assert.ok(norm.warnings.length > 0);
 
+  assert.equal(normalizeMorseText('Who said--"Two').text, 'Who said - "Two');
+  assert.equal(normalizeMorseText("and I--").text, "and I -");
+  assert.equal(normalizeMorseText("dedicate -- we --- all").text, "dedicate - we - all");
+  assert.equal(normalizeMorseText("battle-field").text, "battle-field");
+
+  const dashTimeline = compileUnitTimeline({
+    schemaVersion: 1,
+    pluginId: "demo-src",
+    unitId: "dash-test",
+    parserVersion: 1,
+    language: "en",
+    title: "Dash Test",
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b-0001",
+        kind: "prose",
+        runs: [{ kind: "text", text: 'Who said--"Two' }],
+      },
+    ],
+    warnings: [],
+  });
+  assert.deepEqual(
+    dashTimeline.tokens.map((t) => t.text),
+    ["Who", "said", "-", '"Two'],
+  );
+
   const t1 = resolveTiming({ charWpm: 20 });
   assert.ok(Math.abs(t1.ditSec - 0.06) < 1e-9);
   assert.equal(t1.spaceDitSec, t1.ditSec);

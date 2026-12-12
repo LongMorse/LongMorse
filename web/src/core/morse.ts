@@ -626,6 +626,7 @@ export function normalizeMorseText(raw: string): NormalizedTextResult {
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\u2014/g, " \u2014 ")
     .replace(/[\u2013\u2212\u2015]/g, " - ")
+    .replace(/-{2,}/g, " - ")
     .replace(/\u2026/g, "...")
     .replace(/æ/g, "ae")
     .replace(/œ/g, "oe")

@@ -49,6 +49,26 @@ function getHeadingTag(level: 1 | 2 | 3 | 4 | 5 | 6): "h2" | "h3" | "h4" | "h5" 
   return "h6";
 }
 
+export function resolveHighlightedTokenIndex(
+  state: PlaybackState,
+  wordTokenIndices: Iterable<number>,
+): number | null {
+  if (
+    state.status === "idle" ||
+    state.status === "ended" ||
+    state.revealedThroughIndex < 0
+  ) {
+    return null;
+  }
+  let best: number | null = null;
+  for (const idx of wordTokenIndices) {
+    if (idx <= state.revealedThroughIndex && (best === null || idx > best)) {
+      best = idx;
+    }
+  }
+  return best;
+}
+
 export class PlayerView {
   private readonly wordSpans = new Map<number, HTMLSpanElement>();
   private renderedTimeline: UnitTimeline | null = null;
@@ -235,13 +255,16 @@ export class PlayerView {
   }
 
   updateTokenHighlights(state: PlaybackState): void {
-    const activeIdx = state.pendingTargetTokenIndex ?? state.targetTokenIndex;
+    const highlightIdx = resolveHighlightedTokenIndex(
+      state,
+      this.wordSpans.keys(),
+    );
     for (const [idx, span] of this.wordSpans) {
-      const isCurrent = idx === activeIdx;
       const isRevealed = idx <= state.revealedThroughIndex;
+      const isCurrent = isRevealed && highlightIdx !== null && idx === highlightIdx;
       span.classList.toggle("is-current", isCurrent);
       span.classList.toggle("is-revealed", !isCurrent && isRevealed);
-      span.classList.toggle("is-hidden-word", !isCurrent && !isRevealed);
+      span.classList.toggle("is-hidden-word", !isRevealed);
     }
   }
 

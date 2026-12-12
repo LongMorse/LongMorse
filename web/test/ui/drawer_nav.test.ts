@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseHTML } from "linkedom";
+import { getLocale } from "../../src/core/i18n.js";
+import type {
+  BootstrapPlugin,
+  BrowseNode,
+  CatalogNodeRecord,
+} from "../../src/core/types.js";
+import {
+  NavDrawerController,
+  findDownloadedUnitForBrowseNode,
+  type NavDrawerCallbacks,
+  type NavDrawerState,
+} from "../../src/ui/drawer_nav.js";
+
+function setupNavDrawer(
+  overrides: Partial<NavDrawerCallbacks> = {},
+): {
+  document: Document;
+  drawer: HTMLElement;
+  sourcesPanel: HTMLElement;
+  controller: NavDrawerController;
+} {
+  const { document } = parseHTML(`
+    <div>
+      <div id="backdrop" hidden></div>
+      <aside id="drawer" hidden>
+        <button id="close-btn" type="button">Close</button>
+        <button data-nav-section="library" type="button">Library</button>
+        <button data-nav-section="sources" type="button">Sources</button>
+        <button data-nav-section="account" type="button">Account</button>
+        <button data-nav-section="about" type="button">About</button>
+        <div id="panel-library" hidden></div>
+        <div id="panel-sources" hidden></div>
+        <div id="panel-account" hidden></div>
+        <div id="panel-about" hidden></div>
+      </aside>
+    </div>
+  `);
+
+  const closeBtn = document.getElementById("close-btn") as HTMLButtonElement;
+  if (typeof closeBtn.focus !== "function") {
+    closeBtn.focus = () => {};
+  }
+  const drawer = document.getElementById("drawer") as HTMLElement;
+  const backdrop = document.getElementById("backdrop") as HTMLElement;
+  const sourcesPanel = document.getElementById("panel-sources") as HTMLElement;
+
+  const callbacks: NavDrawerCallbacks = {
+    onOpenWork: () => {},
+    onDeleteWork: () => {},
+    onBrowsePlugin: async () => [],
+    onDownloadBrowseNode: async () => {},
+    onImportLocalFile: async () => {},
+    onLogin: async () => {},
+    onLogout: async () => {},
+    onChangePassword: async () => {},
+    onSyncNow: async () => {},
+    ...overrides,
+  };
+
+  const controller = new NavDrawerController(
+    {
+      drawer,
+      backdrop,
+      closeBtn,
+      tabButtons: [
+        ...document.querySelectorAll<HTMLButtonElement>("[data-nav-section]"),
+      ],
+      panels: {
+        library: document.getElementById("panel-library") as HTMLElement,
+        sources: sourcesPanel,
+        account: document.getElementById("panel-account") as HTMLElement,
+        about: document.getElementById("panel-about") as HTMLElement,
+      },
+    },
+    callbacks,
+  );
+
+  return { document, drawer, sourcesPanel, controller };
+}
+
+function makeReadyPlugin(): BootstrapPlugin {
+  return {
+    id: "longmorse-text",
+    displayName: "Sample & Plain Text",
+    status: "ready",
+    capabilities: {
+      browse: true,
+      search: true,
+      localExtensions: [".txt"],
+      userCleanup: false,
+    },
+  };
+}
+
+test("drawer_nav: Browse group shows Browse/Explorar and unit shows Download then Open after download", async () => {
+  const gettysburgNode: BrowseNode = {
+    id: "en/gettysburg-address",
+    kind: "unit",
+    title: "Gettysburg Address",
+    subtitle: "Abraham Lincoln (1863)",
+    workId: "gettysburg-address",
+    workTitle: "Gettysburg Address",
+    downloadable: true,
+  };
+  const classicPoetryGroup: BrowseNode = {
+    id: "classic-poetry",
+    kind: "group",
+    title: "Classic Poetry",
+    subtitle: "2 classic poems",
+    workId: "classic-poetry",
+    workTitle: "Classic Poetry",
+    downloadable: false,
+  };
+  const ozymandiasNode: BrowseNode = {
+    id: "en/poetry/ozymandias",
+    kind: "unit",
+    title: "Ozymandias",
+    workId: "classic-poetry",
+    workTitle: "Classic Poetry",
+    downloadable: true,
+  };
+  const roadNode: BrowseNode = {
+    id: "en/poetry/the-road-not-taken",
+    kind: "unit",
+    title: "The Road Not Taken",
+    workId: "classic-poetry",
+    workTitle: "Classic Poetry",
+    downloadable: true,
+  };
+
+  const browseCalls: Array<{ pluginId: string; parentId?: string; query?: string }> = [];
+  const downloadCalls: BrowseNode[] = [];
+  const openCalls: Array<{
+    pluginId: string;
+    workId: string;
+    workTitle: string;
+    unitId: string;
+    pluginRef: string;
+    origin: string;
+  }> = [];
+
+  const { drawer, sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async (pluginId, parentId, query) => {
+      browseCalls.push({ pluginId, parentId, query });
+      if (parentId === "classic-poetry") {
+        return [ozymandiasNode, roadNode];
+      }
+      return [gettysburgNode, classicPoetryGroup];
+    },
+    onDownloadBrowseNode: async (_pluginId, node) => {
+      downloadCalls.push(node);
+    },
+    onOpenWork: (pluginId, workId, workTitle, unitId, pluginRef, origin) => {
+      openCalls.push({ pluginId, workId, workTitle, unitId, pluginRef, origin });
+    },
+  });
+
+  const baseState: NavDrawerState = {
+    plugins: [makeReadyPlugin()],
+    catalogNodes: [],
+    principal: null,
+    online: true,
+    pendingOutboxCount: 0,
+  };
+
+  controller.open(baseState, "sources");
+
+  const browseSourceBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Browse Source",
+  );
+  assert.ok(browseSourceBtn, "Browse Source button should render");
+  browseSourceBtn.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const rowButtonMap = (): Map<string, HTMLButtonElement> => {
+    const out = new Map<string, HTMLButtonElement>();
+    for (const row of sourcesPanel.querySelectorAll(".card-item-row")) {
+      const label = row.querySelector("span")?.textContent ?? "";
+      const btn = row.querySelector("button");
+      if (label && btn) out.set(label, btn);
+    }
+    return out;
+  };
+
+  let rows = rowButtonMap();
+  const gettysburgBtnBefore = rows.get(
+    "Gettysburg Address — Abraham Lincoln (1863)",
+  );
+  assert.equal(gettysburgBtnBefore?.textContent, "Download");
+  assert.equal(gettysburgBtnBefore?.className, "");
+
+  const poetryBtn = rows.get("Classic Poetry — 2 classic poems");
+  assert.equal(poetryBtn?.textContent, "Browse");
+  assert.equal(poetryBtn?.className, "");
+
+  // Clicking Download invokes onDownloadBrowseNode.
+  gettysburgBtnBefore?.click();
+  assert.equal(downloadCalls.length, 1);
+  assert.equal(downloadCalls[0]?.id, "en/gettysburg-address");
+
+  // Once Gettysburg Address is cached locally, it shows Open (primary-btn) while Classic Poetry still shows Browse.
+  const downloadedGettysburg: CatalogNodeRecord = {
+    pluginId: "longmorse-text",
+    nodeId: "gettysburg-address:en/gettysburg-address",
+    parentId: null,
+    orderIndex: 0,
+    kind: "unit",
+    title: "Gettysburg Address",
+    workId: "gettysburg-address",
+    workTitle: "Gettysburg Address",
+    unitId: "en/gettysburg-address",
+    role: "bodymatter",
+    origin: "remote",
+    pluginRef: "en/gettysburg-address",
+  };
+  controller.update({
+    ...baseState,
+    catalogNodes: [downloadedGettysburg],
+  });
+
+  rows = rowButtonMap();
+  const gettysburgBtnAfter = rows.get(
+    "Gettysburg Address — Abraham Lincoln (1863)",
+  );
+  assert.equal(gettysburgBtnAfter?.textContent, "Open");
+  assert.equal(gettysburgBtnAfter?.className, "primary-btn");
+  assert.equal(
+    rows.get("Classic Poetry — 2 classic poems")?.textContent,
+    "Browse",
+  );
+
+  // Spanish locale changes folder action label to Explorar.
+  controller.setLocale(getLocale("es"));
+  assert.equal(
+    rowButtonMap().get("Classic Poetry — 2 classic poems")?.textContent,
+    "Explorar",
+  );
+  assert.equal(
+    rowButtonMap().get("Gettysburg Address — Abraham Lincoln (1863)")
+      ?.textContent,
+    "Abrir",
+  );
+  controller.setLocale(getLocale("en"));
+
+  // Clicking Open closes drawer and opens the downloaded work unit.
+  rowButtonMap()
+    .get("Gettysburg Address — Abraham Lincoln (1863)")
+    ?.click();
+  assert.equal(drawer.hidden, true);
+  assert.deepEqual(openCalls, [
+    {
+      pluginId: "longmorse-text",
+      workId: "gettysburg-address",
+      workTitle: "Gettysburg Address",
+      unitId: "en/gettysburg-address",
+      pluginRef: "en/gettysburg-address",
+      origin: "remote",
+    },
+  ]);
+
+  // Reopen and browse Classic Poetry folder: downloading Ozymandias marks only Ozymandias as Open.
+  controller.open(baseState, "sources");
+  rowButtonMap().get("Classic Poetry — 2 classic poems")?.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(browseCalls.at(-1), {
+    pluginId: "longmorse-text",
+    parentId: "classic-poetry",
+    query: "",
+  });
+
+  const ozymandiasCached: CatalogNodeRecord = {
+    pluginId: "longmorse-text",
+    nodeId: "classic-poetry:en/poetry/ozymandias",
+    parentId: null,
+    orderIndex: 0,
+    kind: "unit",
+    title: "Ozymandias",
+    workId: "classic-poetry",
+    workTitle: "Classic Poetry",
+    unitId: "en/poetry/ozymandias",
+    role: "bodymatter",
+    origin: "remote",
+    pluginRef: "en/poetry/ozymandias",
+  };
+  controller.update({
+    ...baseState,
+    catalogNodes: [ozymandiasCached],
+  });
+
+  rows = rowButtonMap();
+  assert.equal(rows.get("Ozymandias")?.textContent, "Open");
+  assert.equal(rows.get("The Road Not Taken")?.textContent, "Download");
+});
+
+test("findDownloadedUnitForBrowseNode: handles downloadable groups preferring bodymatter", () => {
+  const downloadableGroup: BrowseNode = {
+    id: "book-1",
+    kind: "group",
+    title: "Book 1",
+    workId: "book-1",
+    workTitle: "Book 1",
+    downloadable: true,
+  };
+  const catalogNodes: CatalogNodeRecord[] = [
+    {
+      pluginId: "demo-src",
+      nodeId: "book-1:front",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Introduction",
+      workId: "book-1",
+      workTitle: "Book 1",
+      unitId: "book-1/front",
+      role: "frontmatter",
+      origin: "remote",
+      pluginRef: "book-1",
+    },
+    {
+      pluginId: "demo-src",
+      nodeId: "book-1:ch1",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Chapter 1",
+      workId: "book-1",
+      workTitle: "Book 1",
+      unitId: "book-1/ch1",
+      role: "bodymatter",
+      origin: "remote",
+      pluginRef: "book-1",
+    },
+  ];
+
+  const match = findDownloadedUnitForBrowseNode(
+    "demo-src",
+    downloadableGroup,
+    catalogNodes,
+  );
+  assert.equal(match?.unitId, "book-1/ch1");
+
+  const nonDownloadableGroup: BrowseNode = {
+    ...downloadableGroup,
+    downloadable: false,
+  };
+  assert.equal(
+    findDownloadedUnitForBrowseNode("demo-src", nonDownloadableGroup, catalogNodes),
+    null,
+  );
+});

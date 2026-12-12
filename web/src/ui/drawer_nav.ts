@@ -13,6 +13,41 @@ import type {
 
 export type NavSectionId = "library" | "sources" | "account" | "about";
 
+/**
+ * Resolves the offline cached unit matching a plugin browse node, if already downloaded.
+ */
+export function findDownloadedUnitForBrowseNode(
+  pluginId: string,
+  node: BrowseNode,
+  catalogNodes: readonly CatalogNodeRecord[],
+): CatalogNodeRecord | null {
+  if (node.kind === "group" && !node.downloadable) {
+    return null;
+  }
+  if (node.kind === "unit") {
+    return (
+      catalogNodes.find(
+        (c) =>
+          c.pluginId === pluginId &&
+          c.kind === "unit" &&
+          Boolean(c.unitId) &&
+          (c.unitId === node.id || c.pluginRef === node.id),
+      ) ?? null
+    );
+  }
+  const matches = catalogNodes
+    .filter(
+      (c) =>
+        c.pluginId === pluginId &&
+        c.kind === "unit" &&
+        Boolean(c.unitId) &&
+        (c.pluginRef === node.id || c.workId === node.workId),
+    )
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  if (matches.length === 0) return null;
+  return matches.find((c) => c.role === "bodymatter") ?? matches[0] ?? null;
+}
+
 export interface NavDrawerElements {
   drawer: HTMLElement;
   backdrop: HTMLElement;
@@ -453,6 +488,7 @@ export class NavDrawerController {
       p.textContent = "No items found.";
       box.appendChild(p);
     } else {
+      const isEs = this.locale.langCode === "es";
       for (const node of this.browseNodes) {
         const item = doc.createElement("div");
         item.className = "card-item-row";
@@ -463,23 +499,47 @@ export class NavDrawerController {
         item.appendChild(lbl);
 
         if (node.kind === "group" && !node.downloadable) {
-          const openBtn = doc.createElement("button");
-          openBtn.type = "button";
-          openBtn.textContent = "Open";
-          openBtn.addEventListener("click", () => {
+          const browseBtn = doc.createElement("button");
+          browseBtn.type = "button";
+          browseBtn.textContent = isEs ? "Explorar" : "Browse";
+          browseBtn.addEventListener("click", () => {
             this.browseParentStack.push({ id: node.id, label: node.title });
             void this.loadBrowse(plugin.id, node.id, "");
           });
-          item.appendChild(openBtn);
+          item.appendChild(browseBtn);
         } else {
-          const dlBtn = doc.createElement("button");
-          dlBtn.type = "button";
-          dlBtn.className = "primary-btn";
-          dlBtn.textContent = "Download";
-          dlBtn.addEventListener("click", () => {
-            void this.cb.onDownloadBrowseNode(plugin.id, node);
-          });
-          item.appendChild(dlBtn);
+          const downloaded = findDownloadedUnitForBrowseNode(
+            plugin.id,
+            node,
+            st.catalogNodes,
+          );
+          if (downloaded && downloaded.unitId) {
+            const openBtn = doc.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "primary-btn";
+            openBtn.textContent = isEs ? "Abrir" : "Open";
+            const targetUnitId = downloaded.unitId;
+            openBtn.addEventListener("click", () => {
+              this.close();
+              this.cb.onOpenWork(
+                downloaded.pluginId,
+                downloaded.workId,
+                downloaded.workTitle,
+                targetUnitId,
+                downloaded.pluginRef,
+                downloaded.origin,
+              );
+            });
+            item.appendChild(openBtn);
+          } else {
+            const dlBtn = doc.createElement("button");
+            dlBtn.type = "button";
+            dlBtn.textContent = isEs ? "Descargar" : "Download";
+            dlBtn.addEventListener("click", () => {
+              void this.cb.onDownloadBrowseNode(plugin.id, node);
+            });
+            item.appendChild(dlBtn);
+          }
         }
         box.appendChild(item);
       }
