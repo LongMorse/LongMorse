@@ -37,6 +37,10 @@ html[data-theme="light"] {
   --font-size-px: 18px;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 *,
 *::before,
 *::after {
@@ -259,22 +263,8 @@ input[type="checkbox"] {
   vertical-align: super;
 }
 
-.word-token.is-current {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border-radius: 3px;
-  padding: 0 0.12em;
-}
-
-.word-token.is-revealed {
+.word-token {
   color: var(--fg);
-}
-
-.word-token.is-hidden-word {
-  color: transparent;
-  background: var(--bg-subtle);
-  border-radius: 3px;
-  user-select: none;
 }
 
 .empty-state {
@@ -337,6 +327,14 @@ input[type="checkbox"] {
 #threads-btn {
   min-width: 52px;
   padding: 0 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#play-pause-btn {
+  min-width: 76px;
+  padding: 0 0.75rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;

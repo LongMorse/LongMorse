@@ -18,6 +18,8 @@ export interface PlayerViewElements {
   sentenceProgress: HTMLElement;
   muteIndicator: HTMLElement;
   playPauseBtn: HTMLButtonElement;
+  playIcon: Element;
+  pauseIcon: Element;
   prevSentenceBtn: HTMLButtonElement;
   nextSentenceBtn: HTMLButtonElement;
   unitStartBtn: HTMLButtonElement;
@@ -49,29 +51,10 @@ function getHeadingTag(level: 1 | 2 | 3 | 4 | 5 | 6): "h2" | "h3" | "h4" | "h5" 
   return "h6";
 }
 
-export function resolveHighlightedTokenIndex(
-  state: PlaybackState,
-  wordTokenIndices: Iterable<number>,
-): number | null {
-  if (
-    state.status === "idle" ||
-    state.status === "ended" ||
-    state.revealedThroughIndex < 0
-  ) {
-    return null;
-  }
-  let best: number | null = null;
-  for (const idx of wordTokenIndices) {
-    if (idx <= state.revealedThroughIndex && (best === null || idx > best)) {
-      best = idx;
-    }
-  }
-  return best;
-}
-
 export class PlayerView {
-  private readonly wordSpans = new Map<number, HTMLSpanElement>();
   private renderedTimeline: UnitTimeline | null = null;
+  private lastRenderedTimeline: UnitTimeline | null = null;
+  private lastRenderedReveal = -2;
   private scrubStartY: number | null = null;
   private scrubMoved = false;
   private locale: AppLocale = getLocale("en");
@@ -155,8 +138,9 @@ export class PlayerView {
     if (empty) {
       this.el.transcriptContent.textContent = "";
       this.el.prevContextWrap.hidden = true;
-      this.wordSpans.clear();
       this.renderedTimeline = null;
+      this.lastRenderedTimeline = null;
+      this.lastRenderedReveal = -2;
     }
   }
 
@@ -172,100 +156,125 @@ export class PlayerView {
   }
 
   renderTimeline(timeline: UnitTimeline, state: PlaybackState): void {
-    const doc = this.el.transcriptContent.ownerDocument;
-    if (this.renderedTimeline !== timeline) {
-      this.renderedTimeline = timeline;
-      this.el.transcriptContent.textContent = "";
-      this.wordSpans.clear();
-
-      let currentContainer: HTMLElement | null = null;
-      let currentKey = "";
-
-      const flushParagraph = (): void => {
-        currentContainer = null;
-        currentKey = "";
-      };
-
-      const ensureContainerForToken = (tok: TimelineToken): HTMLElement => {
-        if (tok.dividerBefore) {
-          flushParagraph();
-          const hr = doc.createElement("hr");
-          hr.className = "unit-divider";
-          this.el.transcriptContent.appendChild(hr);
-        }
-        if (tok.kind === "header") {
-          const key = `header:${tok.blockId ?? "hdr"}`;
-          if (currentKey !== key || !currentContainer) {
-            const p = doc.createElement("p");
-            p.className = "unit-block unit-header";
-            this.el.transcriptContent.appendChild(p);
-            currentContainer = p;
-            currentKey = key;
-          }
-          return currentContainer;
-        }
-        if (tok.headingLevel) {
-          const key = `heading:${tok.blockId ?? tok.headingLevel}`;
-          if (currentKey !== key || !currentContainer) {
-            const h = doc.createElement(getHeadingTag(tok.headingLevel));
-            h.className = "unit-block unit-heading";
-            this.el.transcriptContent.appendChild(h);
-            currentContainer = h;
-            currentKey = key;
-          }
-          return currentContainer;
-        }
-        const key = `block:${tok.blockId ?? "body"}`;
-        if (currentKey !== key || !currentContainer) {
-          const p = doc.createElement("p");
-          p.className = "unit-block";
-          this.el.transcriptContent.appendChild(p);
-          currentContainer = p;
-          currentKey = key;
-        }
-        return currentContainer;
-      };
-
-      for (const tok of timeline.tokens) {
-        const container = ensureContainerForToken(tok);
-        if (tok.kind === "separator") {
-          flushParagraph();
-          continue;
-        }
-        if (tok.annotationLabel) {
-          const ann = doc.createElement("span");
-          ann.className = "transcript-annotation";
-          ann.textContent = tok.annotationLabel;
-          container.appendChild(ann);
-        }
-        const span = doc.createElement("span");
-        span.className = "word-token";
-        span.dataset["tokenIndex"] = String(tok.tokenIndex);
-        span.textContent = tok.text;
-        container.appendChild(span);
-        container.appendChild(doc.createTextNode(tok.trailingNewline ? "\n" : " "));
-        this.wordSpans.set(tok.tokenIndex, span);
-        if (tok.trailingNewline) {
-          container.appendChild(doc.createElement("br"));
-        }
-      }
-    }
-
-    this.updateTokenHighlights(state);
+    this.renderedTimeline = timeline;
+    this.renderRevealedTranscript(state);
   }
 
-  updateTokenHighlights(state: PlaybackState): void {
-    const highlightIdx = resolveHighlightedTokenIndex(
-      state,
-      this.wordSpans.keys(),
+  syncTranscript(state: PlaybackState): void {
+    this.renderRevealedTranscript(state);
+  }
+
+  private renderRevealedTranscript(state: PlaybackState): void {
+    const timeline = this.renderedTimeline ?? state.timeline;
+    const maxReveal = Math.min(
+      state.revealedThroughIndex,
+      timeline.tokens.length - 1,
     );
-    for (const [idx, span] of this.wordSpans) {
-      const isRevealed = idx <= state.revealedThroughIndex;
-      const isCurrent = isRevealed && highlightIdx !== null && idx === highlightIdx;
-      span.classList.toggle("is-current", isCurrent);
-      span.classList.toggle("is-revealed", !isCurrent && isRevealed);
-      span.classList.toggle("is-hidden-word", !isRevealed);
+    if (
+      this.lastRenderedTimeline === timeline &&
+      this.lastRenderedReveal === maxReveal
+    ) {
+      return;
     }
+    this.lastRenderedTimeline = timeline;
+    this.lastRenderedReveal = maxReveal;
+
+    if (maxReveal < 0 || timeline.tokens.length === 0) {
+      this.el.transcriptContent.textContent = "";
+      return;
+    }
+
+    const doc = this.el.transcriptContent.ownerDocument;
+    const fragment = doc.createDocumentFragment();
+    let currentContainer: HTMLElement | null = null;
+    let currentKey = "";
+    let pendingLineBreak = false;
+
+    const flushParagraph = (): void => {
+      currentContainer = null;
+      currentKey = "";
+      pendingLineBreak = false;
+    };
+
+    const appendToContainer = (
+      tok: TimelineToken,
+    ): { container: HTMLElement; continuedSameContainer: boolean } => {
+      if (tok.dividerBefore) {
+        flushParagraph();
+        const hr = doc.createElement("hr");
+        hr.className = "unit-divider";
+        fragment.appendChild(hr);
+      }
+      if (tok.kind === "header") {
+        const key = `header:${tok.blockId ?? "hdr"}`;
+        if (currentKey !== key || !currentContainer) {
+          const p = doc.createElement("p");
+          p.className = "unit-block unit-header";
+          fragment.appendChild(p);
+          currentContainer = p;
+          currentKey = key;
+          return { container: p, continuedSameContainer: false };
+        }
+        return { container: currentContainer, continuedSameContainer: true };
+      }
+      if (tok.headingLevel) {
+        const key = `heading:${tok.blockId ?? tok.headingLevel}`;
+        if (currentKey !== key || !currentContainer) {
+          const h = doc.createElement(getHeadingTag(tok.headingLevel));
+          h.className = "unit-block unit-heading";
+          fragment.appendChild(h);
+          currentContainer = h;
+          currentKey = key;
+          return { container: h, continuedSameContainer: false };
+        }
+        return { container: currentContainer, continuedSameContainer: true };
+      }
+      const key = `block:${tok.blockId ?? "body"}`;
+      if (currentKey !== key || !currentContainer) {
+        const p = doc.createElement("p");
+        p.className = "unit-block";
+        fragment.appendChild(p);
+        currentContainer = p;
+        currentKey = key;
+        return { container: p, continuedSameContainer: false };
+      }
+      return { container: currentContainer, continuedSameContainer: true };
+    };
+
+    for (let i = 0; i <= maxReveal; i++) {
+      const tok = timeline.tokens[i];
+      if (!tok) continue;
+      if (tok.kind === "separator") {
+        if (tok.trailingNewline) {
+          pendingLineBreak = true;
+        }
+        continue;
+      }
+      const { container, continuedSameContainer } = appendToContainer(tok);
+      if (continuedSameContainer) {
+        if (pendingLineBreak) {
+          container.appendChild(doc.createElement("br"));
+        } else {
+          container.appendChild(doc.createTextNode(" "));
+        }
+      }
+      pendingLineBreak = tok.trailingNewline;
+
+      if (tok.annotationLabel) {
+        const ann = doc.createElement("span");
+        ann.className = "transcript-annotation";
+        ann.textContent = tok.annotationLabel;
+        container.appendChild(ann);
+      }
+      const span = doc.createElement("span");
+      span.className = "word-token";
+      span.dataset["tokenIndex"] = String(tok.tokenIndex);
+      span.textContent = tok.text;
+      container.appendChild(span);
+    }
+
+    this.el.transcriptContent.replaceChildren(fragment);
+    this.el.viewport.scrollTop = this.el.viewport.scrollHeight;
   }
 
   updateProgress(
@@ -283,9 +292,8 @@ export class PlayerView {
       );
     this.el.muteIndicator.hidden = !(muted || volume <= 0);
     const isPlaying = state.status === "playing";
-    this.el.playPauseBtn.textContent = isPlaying
-      ? this.locale.player.pauseAriaLabel
-      : this.locale.player.playAriaLabel;
+    this.el.playIcon.toggleAttribute("hidden", isPlaying);
+    this.el.pauseIcon.toggleAttribute("hidden", !isPlaying);
     this.el.playPauseBtn.setAttribute(
       "aria-label",
       isPlaying

@@ -143,12 +143,16 @@ export function buildPlaybackStartPlan(
   };
 }
 
-function byId<T extends HTMLElement>(doc: Document, id: string): T {
+function byElement(doc: Document, id: string): Element {
   const el = doc.getElementById(id);
   if (!el) {
     throw new Error(`Missing required element #${id}`);
   }
-  return el as T;
+  return el;
+}
+
+function byId<T extends HTMLElement>(doc: Document, id: string): T {
+  return byElement(doc, id) as T;
 }
 
 function generateId(prefix: string): string {
@@ -198,6 +202,8 @@ export class LongMorseApp {
         sentenceProgress: byId(doc, "sentence-progress"),
         muteIndicator: byId(doc, "mute-indicator"),
         playPauseBtn: byId(doc, "play-pause-btn"),
+        playIcon: byElement(doc, "play-icon"),
+        pauseIcon: byElement(doc, "pause-icon"),
         prevSentenceBtn: byId(doc, "prev-sentence-btn"),
         nextSentenceBtn: byId(doc, "next-sentence-btn"),
         unitStartBtn: byId(doc, "unit-start-btn"),
@@ -226,7 +232,7 @@ export class LongMorseApp {
             this.scrubStartWordPos,
             dy,
           );
-          this.playerView.updateTokenHighlights(this.playback);
+          this.playerView.syncTranscript(this.playback);
         },
         onScrubEnd: () => {
           const wasPlaying = this.playback.wasPlayingBeforeScrub;
@@ -1009,7 +1015,7 @@ export class LongMorseApp {
       );
       this.playback = res.state;
       if (res.revealedChanged || res.heardChanged) {
-        this.playerView.updateTokenHighlights(this.playback);
+        this.playerView.syncTranscript(this.playback);
       }
       this.playerView.updateProgress(
         this.playback,

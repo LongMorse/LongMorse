@@ -11,13 +11,13 @@ import {
 import { compileUnitTimeline } from "../../src/core/timeline.js";
 import type { LongMorseDocument, TimingParams } from "../../src/core/types.js";
 import { buildPlaybackStartPlan } from "../../src/ui/app.js";
-import {
-  PlayerView,
-  resolveHighlightedTokenIndex,
-} from "../../src/ui/player_view.js";
+import { PlayerView } from "../../src/ui/player_view.js";
 
 function setupPlayerView(): {
   transcriptContent: HTMLElement;
+  playPauseBtn: HTMLButtonElement;
+  playIcon: Element;
+  pauseIcon: Element;
   view: PlayerView;
 } {
   const { document } = parseHTML(`
@@ -31,7 +31,15 @@ function setupPlayerView(): {
       <span id="thread-progress"></span>
       <span id="sentence-progress"></span>
       <span id="mute-indicator" hidden></span>
-      <button id="play-pause-btn" type="button">Play</button>
+      <button id="play-pause-btn" type="button" aria-label="Play Morse audio">
+        <svg id="play-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+          <polygon points="6,4 20,12 6,20"></polygon>
+        </svg>
+        <svg id="pause-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" hidden>
+          <rect x="6" y="4" width="4" height="16"></rect>
+          <rect x="14" y="4" width="4" height="16"></rect>
+        </svg>
+      </button>
       <button id="prev-sentence-btn" type="button"></button>
       <button id="next-sentence-btn" type="button"></button>
       <button id="unit-start-btn" type="button"></button>
@@ -45,10 +53,16 @@ function setupPlayerView(): {
     </div>
   `);
 
+  const byElement = (id: string): Element =>
+    document.getElementById(id) as Element;
   const byId = <T extends HTMLElement>(id: string): T =>
     document.getElementById(id) as T;
 
   const transcriptContent = byId<HTMLElement>("transcript");
+  const playPauseBtn = byId<HTMLButtonElement>("play-pause-btn");
+  const playIcon = byElement("play-icon");
+  const pauseIcon = byElement("pause-icon");
+
   const view = new PlayerView(
     {
       viewport: byId("viewport"),
@@ -60,7 +74,9 @@ function setupPlayerView(): {
       threadProgress: byId("thread-progress"),
       sentenceProgress: byId("sentence-progress"),
       muteIndicator: byId("mute-indicator"),
-      playPauseBtn: byId("play-pause-btn"),
+      playPauseBtn,
+      playIcon,
+      pauseIcon,
       prevSentenceBtn: byId("prev-sentence-btn"),
       nextSentenceBtn: byId("next-sentence-btn"),
       unitStartBtn: byId("unit-start-btn"),
@@ -83,7 +99,7 @@ function setupPlayerView(): {
     },
   );
 
-  return { transcriptContent, view };
+  return { transcriptContent, playPauseBtn, playIcon, pauseIcon, view };
 }
 
 function makePoetryTimeline() {
@@ -114,91 +130,101 @@ function makePoetryTimeline() {
   });
 }
 
-test("player_view: word 0 is never highlighted before playing and highlight tracks revealed words", () => {
+test("player_view: renders only revealed words progressively with no hidden placeholders or highlights", () => {
   const timeline = makePoetryTimeline();
   // Tokens: [0:"I", 1:"met", 2:"<AA>" separator, 3:"Who", 4:"said"]
   assert.equal(timeline.tokens[0]?.text, "I");
   assert.equal(timeline.tokens[2]?.kind, "separator");
 
-  const { transcriptContent, view } = setupPlayerView();
-
-  const tokenClasses = (tokenIdx: number): string[] => {
-    const el = transcriptContent.querySelector(
-      `[data-token-index="${tokenIdx}"]`,
-    );
-    assert.ok(el, `expected span for token ${tokenIdx}`);
-    return [...el.classList];
+  const { transcriptContent, playPauseBtn, playIcon, pauseIcon, view } =
+    setupPlayerView();
+  const timing: TimingParams = {
+    charWpm: 20,
+    effectiveWpm: 20,
+    extraWordSpaceDits: 0,
   };
 
-  // 1. Idle (after-word default): word 0 must be hidden and NOT highlighted.
+  const renderedWords = (): string[] =>
+    [...transcriptContent.querySelectorAll(".word-token")].map(
+      (el) => el.textContent ?? "",
+    );
+
+  // 1. Idle (after-word default): transcript is empty (no hidden-word boxes or highlights).
   let state = loadTimeline(timeline, { exposeWordBeforePlaying: false });
   view.renderTimeline(timeline, state);
+  view.updateProgress(state, timing, false, 1);
   assert.equal(state.status, "idle");
   assert.equal(state.revealedThroughIndex, -1);
-  assert.ok(tokenClasses(0).includes("is-hidden-word"));
-  assert.ok(!tokenClasses(0).includes("is-current"));
-  assert.ok(!tokenClasses(0).includes("is-revealed"));
+  assert.deepEqual(renderedWords(), []);
+  assert.equal(transcriptContent.querySelector(".is-current"), null);
+  assert.equal(transcriptContent.querySelector(".is-hidden-word"), null);
+  assert.equal(playIcon.hasAttribute("hidden"), false);
+  assert.equal(pauseIcon.hasAttribute("hidden"), true);
+  assert.equal(playPauseBtn.getAttribute("aria-label"), "Play");
 
-  // 2. Idle with exposeWordBeforePlaying: word 0 may be revealed, still NOT highlighted.
+  // 2. Idle with exposeWordBeforePlaying: renders only word 0 cleanly without highlight.
   const idleExposed = loadTimeline(timeline, { exposeWordBeforePlaying: true });
   view.renderTimeline(timeline, idleExposed);
-  assert.ok(tokenClasses(0).includes("is-revealed"));
-  assert.ok(!tokenClasses(0).includes("is-current"));
-  assert.ok(!tokenClasses(0).includes("is-hidden-word"));
+  assert.deepEqual(renderedWords(), ["I"]);
+  assert.equal(transcriptContent.querySelector(".is-current"), null);
+  assert.equal(transcriptContent.querySelector(".is-hidden-word"), null);
 
-  // 3. Playing before any word is revealed: nothing highlighted or revealed.
+  // Reset back to default idle timeline before playing.
+  view.renderTimeline(timeline, state);
+  assert.deepEqual(renderedWords(), []);
+
+  // 3. Playing before any word is revealed: pause icon shown, play icon hidden, SVGs intact.
   state = play(state);
-  view.updateTokenHighlights(state);
-  assert.ok(tokenClasses(0).includes("is-hidden-word"));
-  assert.ok(!tokenClasses(0).includes("is-current"));
+  view.syncTranscript(state);
+  view.updateProgress(state, timing, false, 1);
+  assert.deepEqual(renderedWords(), []);
+  assert.ok(playPauseBtn.querySelector("#play-icon"));
+  assert.ok(playPauseBtn.querySelector("#pause-icon"));
+  assert.equal(playIcon.hasAttribute("hidden"), true);
+  assert.equal(pauseIcon.hasAttribute("hidden"), false);
+  assert.equal(playPauseBtn.getAttribute("aria-label"), "Pause");
 
-  // 4. Advance reveal past word 0 ("I"): word 0 becomes current, word 1 stays hidden.
+  // 4. Advance reveal past word 0 ("I"): only "I" is rendered, no highlight.
   state = {
     ...state,
     scheduledTokenEnds: [{ tokenIndex: 0, endSec: 0.2 }],
   };
   state = advanceReveal(state, 0.4, 0.15).state;
-  view.updateTokenHighlights(state);
-  assert.ok(tokenClasses(0).includes("is-current"));
-  assert.ok(!tokenClasses(0).includes("is-hidden-word"));
-  assert.ok(tokenClasses(1).includes("is-hidden-word"));
+  view.syncTranscript(state);
+  assert.deepEqual(renderedWords(), ["I"]);
+  assert.equal(transcriptContent.querySelector(".is-current"), null);
 
-  // 5. Advance reveal across separator token 2: highlight remains on last revealed word (1:"met"), not stuck or dropped.
+  // 5. Advance reveal across separator 2 to word 3 ("Who"): poetry <br> kept, only 3 words rendered.
   state = {
     ...state,
     scheduledTokenEnds: [
       { tokenIndex: 0, endSec: 0.2 },
       { tokenIndex: 1, endSec: 0.5 },
       { tokenIndex: 2, endSec: 0.9 },
+      { tokenIndex: 3, endSec: 1.3 },
     ],
   };
-  state = advanceReveal(state, 1.1, 0.15).state;
-  view.updateTokenHighlights(state);
-  assert.equal(state.revealedThroughIndex, 2);
-  assert.ok(tokenClasses(0).includes("is-revealed"));
-  assert.ok(!tokenClasses(0).includes("is-current"));
-  assert.ok(tokenClasses(1).includes("is-current"));
-  assert.ok(tokenClasses(3).includes("is-hidden-word"));
+  state = advanceReveal(state, 1.5, 0.15).state;
+  view.syncTranscript(state);
+  assert.deepEqual(renderedWords(), ["I", "met", "Who"]);
+  assert.ok(transcriptContent.querySelector("br"));
+  assert.equal(transcriptContent.querySelector(".is-current"), null);
+  assert.equal(transcriptContent.querySelector(".is-hidden-word"), null);
 
-  // 6. Pause mid-reading after separator 2: target is word 3, revealedThroughIndex is 2 -> word 1 is highlighted, word 3 stays hidden.
+  // 6. Pause mid-reading: unrevealed words remain absent; play icon returns.
   state = pause(state);
-  view.updateTokenHighlights(state);
-  assert.equal(state.status, "paused");
-  assert.equal(state.targetTokenIndex, 3);
-  assert.equal(state.revealedThroughIndex, 2);
-  assert.ok(tokenClasses(0).includes("is-revealed"));
-  assert.ok(tokenClasses(1).includes("is-current"));
-  assert.ok(tokenClasses(3).includes("is-hidden-word"));
+  view.syncTranscript(state);
+  view.updateProgress(state, timing, false, 1);
+  assert.deepEqual(renderedWords(), ["I", "met", "Who"]);
+  assert.equal(playIcon.hasAttribute("hidden"), false);
+  assert.equal(pauseIcon.hasAttribute("hidden"), true);
 
-  // 7. Ended state: all words are revealed and none is highlighted as current.
+  // 7. Ended state: all words rendered cleanly with zero highlights.
   state = endUnit(state);
-  view.updateTokenHighlights(state);
-  assert.equal(resolveHighlightedTokenIndex(state, [0, 1, 3, 4]), null);
-  for (const idx of [0, 1, 3, 4]) {
-    assert.ok(tokenClasses(idx).includes("is-revealed"));
-    assert.ok(!tokenClasses(idx).includes("is-current"));
-    assert.ok(!tokenClasses(idx).includes("is-hidden-word"));
-  }
+  view.syncTranscript(state);
+  assert.deepEqual(renderedWords(), ["I", "met", "Who", "said"]);
+  assert.equal(transcriptContent.querySelector(".is-current"), null);
+  assert.equal(transcriptContent.querySelector(".is-hidden-word"), null);
 });
 
 test("app: buildPlaybackStartPlan plays transition separator only on auto-advance, never on play or resume", () => {

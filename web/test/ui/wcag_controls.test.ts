@@ -92,6 +92,17 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
   assert.ok(bottomButtons[0]?.querySelector("svg path"));
   assert.match(css, /\.settings-tabs\s*\{[^}]*display:\s*flex/s);
   assert.match(css, /\.drawer-right\s*\{[^}]*35rem/s);
+
+  // Play/Pause button uses SVG icons and hidden attribute is enforced globally in CSS
+  const playPauseBtn = document.getElementById("play-pause-btn")!;
+  assert.ok(playPauseBtn.querySelector("#play-icon polygon"));
+  const pauseIcon = playPauseBtn.querySelector("#pause-icon");
+  assert.ok(pauseIcon);
+  assert.ok(pauseIcon.querySelector("rect"));
+  assert.equal(pauseIcon.hasAttribute("hidden"), true);
+  assert.match(css, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s);
+  assert.equal(css.includes(".word-token.is-current"), false);
+  assert.equal(css.includes(".word-token.is-hidden-word"), false);
 });
 
 function createControllerHarness() {
