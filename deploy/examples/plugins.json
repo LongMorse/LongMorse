@@ -1,4 +1,11 @@
 {
   "schemaVersion": 1,
-  "plugins": []
+  "plugins": [
+    {
+      "id": "longmorse-text",
+      "endpoint": "http://longmorse-text:8081",
+      "visibility": "public",
+      "enabled": true
+    }
+  ]
 }

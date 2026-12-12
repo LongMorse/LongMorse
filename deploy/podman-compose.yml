@@ -21,9 +21,8 @@ services:
       LONGMORSE_LISTEN_ADDR: ":8080"
       LONGMORSE_DB_PATH: "/data/longmorse.db"
       LONGMORSE_PLUGINS_FILE: "/config/plugins.json"
-      # Starter config/plugins.json declares zero plugins; expand this when adding
-      # plugins on longmorse_internal (e.g. "http://plugin-*:8081").
-      LONGMORSE_PLUGIN_URL_ALLOWLIST: ""
+      # Allowlist matching config/plugins.json endpoints on longmorse_internal:
+      LONGMORSE_PLUGIN_URL_ALLOWLIST: "http://longmorse-text:8081"
       # Set to proxy CIDR(s) when reverse proxy sits in front of longmorse-core:
       LONGMORSE_TRUSTED_PROXIES: "127.0.0.1/32,10.89.0.0/16,172.16.0.0/12"
       # Uncomment ONLY for local http://127.0.0.1:8080 testing without TLS:
@@ -32,7 +31,15 @@ services:
       - default
       - longmorse_internal
 
-  # Add external server plugin services on `longmorse_internal` ONLY (no host
+  longmorse-text:
+    # Build locally from ../LongMorse-Text with `make container` (or set LONGMORSE_TEXT_IMAGE).
+    image: ${LONGMORSE_TEXT_IMAGE:-localhost/longmorse-text:local}
+    container_name: longmorse-text
+    restart: unless-stopped
+    networks:
+      - longmorse_internal
+
+  # Add additional external server plugin services on `longmorse_internal` ONLY (no host
   # ports). See docs/self-hosting/deployment.md ("Attaching External Plugins")
   # for matching plugins.json + compose service examples.
 

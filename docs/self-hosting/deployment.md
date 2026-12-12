@@ -24,17 +24,18 @@ Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using e
     cp deploy/examples/plugins.json "$DEPLOY_DIR/config/plugins.json"
     cd "$DEPLOY_DIR"
     ```
-    The starter [plugins.json](../../deploy/examples/plugins.json) declares `"plugins": []` so a fresh deployment starts cleanly before attaching external plugin containers.
+    The starter [plugins.json](../../deploy/examples/plugins.json) and [podman-compose.yml](../../deploy/podman-compose.yml) wire the `longmorse-text` sample and plain-text plugin (`http://longmorse-text:8081`); remove that plugin entry and service if you prefer running core with `"plugins": []`.
 
-2.  **Pin a versioned image tag (or build with an explicit version tag):**
-    Set `LONGMORSE_IMAGE` (for example in `$DEPLOY_DIR/.env` or directly in `$DEPLOY_DIR/podman-compose.yml`):
+2.  **Pin versioned image tags (or build with explicit version tags):**
+    Set `LONGMORSE_IMAGE` and `LONGMORSE_TEXT_IMAGE` (for example in `$DEPLOY_DIR/.env` or directly in `$DEPLOY_DIR/podman-compose.yml`):
     ```sh
-    # Example using a published versioned release tag:
+    # Example using published versioned release tags:
     export LONGMORSE_IMAGE="ghcr.io/<org>/longmorse-core:v1.0.0"
+    export LONGMORSE_TEXT_IMAGE="ghcr.io/<org>/longmorse-text:v1.0.0"
 
-    # Or, when building your own release image from a checkout:
+    # Or, when building your own release images from checkouts:
     # podman build -t localhost/longmorse-core:v1.0.0 -f deploy/Containerfile.core .
-    # export LONGMORSE_IMAGE="localhost/longmorse-core:v1.0.0"
+    # podman build -t localhost/longmorse-text:v1.0.0 -f ../LongMorse-Text/Containerfile ../LongMorse-Text
     ```
 
 3.  **Verify volume permissions & proxy settings (`65532:65532`):**

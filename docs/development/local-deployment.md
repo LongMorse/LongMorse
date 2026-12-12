@@ -10,12 +10,15 @@ For HTTPS reverse-proxy setup, versioned image upgrades, bare-metal `systemd`, a
 
 Run the container from a **separate runtime directory** outside the repository so SQLite files, `:U` subuid ownership mappings, and local config edits stay out of `git status`.
 
-1.  **Build the local container image from the repository root:**
+1.  **Build the local `longmorse-core` and `longmorse-text` container images:**
+    From the `LongMorse` repository root (assuming `LongMorse-Text` is checked out alongside `LongMorse`):
     ```sh
     podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
+    make -C ../LongMorse-Text container
     ```
 
 2.  **Create an external runtime directory and copy the starter files:**
+    [podman-compose.yml](../../deploy/podman-compose.yml) and [plugins.json](../../deploy/examples/plugins.json) already wire `longmorse-text` on `longmorse_internal` with `LONGMORSE_PLUGIN_URL_ALLOWLIST` configured:
     ```sh
     DEPLOY_DIR="../longmorse-deploy"
     mkdir -p "$DEPLOY_DIR/data" "$DEPLOY_DIR/config"
@@ -23,36 +26,37 @@ Run the container from a **separate runtime directory** outside the repository s
     cp deploy/examples/plugins.json "$DEPLOY_DIR/config/plugins.json"
     cd "$DEPLOY_DIR"
     ```
-    The starter [plugins.json](../../deploy/examples/plugins.json) declares `"plugins": []` so the stack starts immediately and lets you test authentication, offline sync, and local imports before running external plugin containers.
 
 3.  **Enable local HTTP dev cookies:**
     Session cookies carry the `Secure` attribute by default, so browsers ignore login cookies over plain `http://127.0.0.1:8080`. Inside `$DEPLOY_DIR/podman-compose.yml`, uncomment:
     ```yaml
     LONGMORSE_INSECURE_DEV_COOKIES: "true"
     ```
-    *(Never set this behind TLS or in production.)*
+    *(Never set `LONGMORSE_INSECURE_DEV_COOKIES` behind TLS or in production.)*
 
-4.  **Start, verify health, and create a test admin user:**
+4.  **Start the stack, verify health & plugin status, and create a test admin user:**
     ```sh
     podman compose up -d
     curl -fsS http://127.0.0.1:8080/healthz
+    podman exec longmorse-core longmorse admin plugin status --refresh
     podman exec -it longmorse-core longmorse admin user create --username alice --role admin
     ```
-    Open `http://127.0.0.1:8080/` in your browser.
+    Open `http://127.0.0.1:8080/` in your browser — **Sources** now offers the public-domain sample readings and local `.txt` file import.
 
 ---
 
 ## Rebuilding & Restarting (`--force-recreate`)
 
-Because local development builds reuse the mutable `:local` tag (`localhost/longmorse-core:local`) rather than bumping immutable version tags, `podman compose up -d` alone sees that container `longmorse-core` already exists with the same image name and leaves the old container running.
+Because local development builds reuse mutable `:local` tags (`localhost/longmorse-core:local`, `localhost/longmorse-text:local`) rather than bumping immutable version tags, `podman compose up -d` alone sees that existing containers already match the image tag names and leaves the old containers running.
 
 After making code or frontend changes:
 
-1.  **Rebuild the `:local` image from the repository root:**
+1.  **Rebuild the modified `:local` image(s) from the repository root:**
     ```sh
     podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
+    podman build -t localhost/longmorse-text:local -f ../LongMorse-Text/Containerfile ../LongMorse-Text
     ```
-2.  **Force Compose to recreate `longmorse-core` from the newly built image:**
+2.  **Force Compose to recreate the updated service(s) from the newly built images:**
     ```sh
     cd "$DEPLOY_DIR"
     podman compose up -d --force-recreate
@@ -71,14 +75,28 @@ When iterating rapidly without building container images:
     ```sh
     npm run build
     ```
-2.  **Run the Go server directly against a local scratch directory outside the repo:**
+2.  **Optionally run `LongMorse-Text` on `127.0.0.1:8081` (and verify it with `longmorse-tck`):**
+    ```sh
+    go -C ../LongMorse-Text run ./cmd/longmorse-text --listen 127.0.0.1:8081
+    # In another terminal:
+    go run ./cmd/longmorse-tck --url http://127.0.0.1:8081 --language en
+    ```
+3.  **Run the Go server directly against a local scratch directory outside the repo:**
     ```sh
     mkdir -p ../longmorse-dev-data
-    cp deploy/examples/plugins.json ../longmorse-dev-data/plugins.json
+    cat > ../longmorse-dev-data/plugins.json <<'EOF'
+    {
+      "schemaVersion": 1,
+      "plugins": [
+        { "id": "longmorse-text", "endpoint": "http://127.0.0.1:8081", "visibility": "public", "enabled": true }
+      ]
+    }
+    EOF
     go run ./cmd/longmorse \
       --listen 127.0.0.1:8080 \
       --db ../longmorse-dev-data/longmorse.db \
       --plugins ../longmorse-dev-data/plugins.json \
+      --plugin-url-allowlist http://127.0.0.1:8081 \
       --insecure-dev-cookies
     ```
 3.  Create an admin user in another terminal (against the same `--db` and `--plugins` paths):

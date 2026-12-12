@@ -30,20 +30,20 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
 
 ### Required & Capability-Gated Routes
 
-1.  **`GET /v1/manifest`** *(required, validated against `plugin_manifest.schema.json`)*:
+1.  **`GET /v1/manifest`** *(required, validated against `PluginManifest.schema.json`)*:
     *   `id` must match the `id` in `longmorse`'s static `plugins.json` (otherwise `longmorse` marks the plugin `"incompatible"`).
     *   `minCoreDocumentSchemaVersion`: set to `1`.
     *   `capabilities`: `{ browse, search, localExtensions, userCleanup, upstreamOAuth? }`.
-    *   `settingsSchema` *(optional, validated against `settings_schema.schema.json`)*.
+    *   `settingsSchema` *(optional, validated against `SettingsSchema.schema.json`)*.
     *   `clientPlugin` *(required if any `localExtensions` or streamed binary content is returned)*: `{ entry: "/v1/client/...", sha256: "<64-hex>", assets: ["/v1/client/..."] }`. No `..`, backslashes, or query strings are permitted.
     *   Support `ETag` and `304 Not Modified`.
-2.  **`GET /v1/browse`** *(when `capabilities.browse == true`, validated against `browse_response.schema.json`)*:
+2.  **`GET /v1/browse`** *(when `capabilities.browse == true`, validated against `BrowseResponse.schema.json`)*:
     *   Accept optional `?node=...` and `?cursor=...` plus content-variant params (`?<pluginId>.<key>=<value>`).
     *   Return `{ "nodes": [...], "nextCursor"?: "..." }` where each node has `id`, `kind` (`"group" | "unit"`), `title`, `workId`, `workTitle`, optional `role` (`"frontmatter" | "bodymatter" | "backmatter"`), and `downloadable`.
 3.  **`GET /v1/search`** *(when `capabilities.search == true`, same `BrowseResponse` JSON)*:
     *   Read `?q=...` and optional `?cursor=...`.
 4.  **`GET /v1/content/{unitId...}`** *(supports multi-segment `/` IDs)*:
-    *   Return either JSON `LongMorseDocument` (`Content-Type: application/vnd.longmorse.doc+json`, validated against `document.schema.json`, `<= 1 MB`) OR an archive/binary stream (`<= 50 MB`, streamed incrementally inside the browser Worker).
+    *   Return either JSON `LongMorseDocument` (`Content-Type: application/vnd.longmorse.doc+json`, validated against `LongMorseDocument.schema.json`, `<= 1 MB`) OR an archive/binary stream (`<= 50 MB`, streamed incrementally inside the browser Worker). *(Note: a plugin that declares `clientPlugin` for local file imports or streamed archives can still return ready `application/vnd.longmorse.doc+json` documents directly from `/v1/content/{unitId...}` for browseable units.)*
     *   **CW prosigns in document text:** `client core` strips `<` and `>` from ordinary `{ "kind": "text" }` runs. If your Source parses CW-focused texts that intentionally encode `<...>` prosigns (e.g., `<AR>`, `<SK>`, `<AA>`), parse them inside the plugin and emit `{ "kind": "prosign", "prosign": "AR", "display": "<AR>" }` runs (`2`–`8` characters, no whitespace/`<`/`>`/`~`) so `client core` keys them without inter-character spaces.
 5.  **`GET /v1/client/{path...}`** *(when `clientPlugin` is present)*:
     *   Serve ES module `.js`/`.mjs` (`application/javascript`) and `.wasm` (`application/wasm`) files (`<= 5 MB` each). `server core` rewrites URLs to `/plugins/{id}/client/{sha256_prefix16}/...` and adds CSP `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'`.
@@ -82,7 +82,7 @@ Before integrating into a Compose stack, validate your live plugin server with t
 
 ```sh
 CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck
-./longmorse-tck --url http://127.0.0.1:8081 --lang en --verbose
+./longmorse-tck --url http://127.0.0.1:8081 --language en
 ```
 
 `longmorse-tck` verifies:
