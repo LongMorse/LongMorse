@@ -728,16 +728,6 @@ export class SettingsDrawerController {
     });
 
     this.cwDeviceHeading = createScopeHeading(cwDoc, cwPanel);
-    this.audioBackendControl = createSelectRow(
-      cwDoc,
-      cwPanel,
-      "set-audio-backend",
-      [
-        { value: "web-audio", label: "Web Audio API (AudioContext)" },
-        { value: "wav-audio", label: "Buffered Audio (<audio> WAV)" },
-      ],
-      (val) => this.cb.onDeviceChange({ audioBackend: val as AudioBackend }),
-    );
     this.volumeControl = createGuardedSliderRow(cwDoc, cwPanel, {
       sliderId: "set-volume-pct",
       numberId: "volume-value",
@@ -986,19 +976,29 @@ export class SettingsDrawerController {
       unit: "px",
       onChange: (fontSizePx) => this.cb.onDeviceChange({ fontSizePx }),
     });
-    this.wakeLockControl = createCheckboxRow(
-      styleDoc,
-      stylePanel,
-      "set-wake-lock",
-      null,
-      (wakeLockEnabled) => this.cb.onDeviceChange({ wakeLockEnabled }),
-    );
 
     // Sys panel
     const sysPanel = this.el.panels.sys;
     const sysDoc = sysPanel.ownerDocument;
     sysPanel.textContent = "";
     this.sysDeviceHeading = createScopeHeading(sysDoc, sysPanel);
+    this.audioBackendControl = createSelectRow(
+      sysDoc,
+      sysPanel,
+      "set-audio-backend",
+      [
+        { value: "web-audio", label: "Web Audio API (AudioContext)" },
+        { value: "wav-audio", label: "Buffered Audio (<audio> WAV)" },
+      ],
+      (val) => this.cb.onDeviceChange({ audioBackend: val as AudioBackend }),
+    );
+    this.wakeLockControl = createCheckboxRow(
+      sysDoc,
+      sysPanel,
+      "set-wake-lock",
+      null,
+      (wakeLockEnabled) => this.cb.onDeviceChange({ wakeLockEnabled }),
+    );
     this.swStatusLine = sysDoc.createElement("p");
     this.swStatusLine.className = "field-help";
     sysPanel.appendChild(this.swStatusLine);

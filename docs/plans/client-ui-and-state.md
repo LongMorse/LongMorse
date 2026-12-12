@@ -139,11 +139,11 @@ Uses pure CSS `<span class="drawer-tab-short">` / `<span class="drawer-tab-long"
 
 | Tab ID | Mobile (EN / ES) | Desktop `>= 640px` (EN / ES) | Tab Contents & Scope Headings |
 | :--- | :--- | :--- | :--- |
-| `cw` | `CW` / `CW` | `CW Audio` / `Audio CW` | **This thread:** WPM, training space, effective WPM, extra word space. **Synced:** pitch, tone shape, ramp. **This device:** audio engine, volume. |
+| `cw` | `CW` / `CW` | `CW Audio` / `Audio CW` | **This thread:** WPM, training space, effective WPM, extra word space. **Synced:** pitch, tone shape, ramp. **This device:** volume. |
 | `text` | `Text` / `Texto` | `Text & Reading` / `Texto y lectura` | **This thread:** Language, word-expose timing, auto-advance & max units. **Synced:** paragraph/poetry separators, CW abbreviations. |
 | `src` | `Src` / `Fuente` | `Source` / `Fuente` | Echoes active Source's `displayName`; renders declarative `settingsSchema` fields under **This thread** and **Synced** (or short empty state if none). |
 | `style` | `Style` / `Estilo` | `Appearance` / `Apariencia` | **This device:** theme (`System`/`Dark`/`Light`), font family, font size. |
-| `sys` | `Sys` / `Sist` | `System` / `Sistema` | **This device:** Wake Lock, storage estimate (`navigator.storage.persist()` / `estimate()`), per-Source delete, explicit-confirmation **Clear remote content**, **Clear local imports**, **Reset all local data**, voluntary sanitized diagnostics export (core/SW versions, audio engine, error codes, and recent failed `X-Request-ID` values—zero text or identity), reload app. |
+| `sys` | `Sys` / `Sist` | `System` / `Sistema` | **This device:** audio engine override, Wake Lock, storage estimate (`navigator.storage.persist()` / `estimate()`), per-Source delete, explicit-confirmation **Clear remote content**, **Clear local imports**, **Reset all local data**, voluntary sanitized diagnostics export (core/SW versions, audio engine, error codes, and recent failed `X-Request-ID` values—zero text or identity), reload app. |
 
 ### WCAG 2 Compliance Targets
 *   **Level A (required) / Level AA (desired):** Native semantic `<button>`, `<select>`, `<input>` controls; non-gesture alternatives (button steps + numeric inputs) for every touch/drag interaction; >= 4.5:1 normal text and >= 3:1 control contrast in dark/light themes; 200% zoom reflow; zero `aria-live` chatter over live Morse playback.

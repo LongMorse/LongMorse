@@ -170,6 +170,11 @@ test("wcag_controls: SettingsDrawerController renders scope headings and Clear-D
   assert.deepEqual(cwHeadings, ["This thread", "Synced", "This device"]);
 
   controller.selectTab("sys");
+  const sysPanel = document.getElementById("settings-panel-sys")!;
+  assert.ok(sysPanel.querySelector("#set-audio-backend"));
+  assert.ok(sysPanel.querySelector("#set-wake-lock"));
+  assert.equal(document.getElementById("settings-panel-cw")!.querySelector("#set-audio-backend"), null);
+  assert.equal(document.getElementById("settings-panel-style")!.querySelector("#set-wake-lock"), null);
   (document.getElementById("sys-clear-remote-btn") as HTMLButtonElement).click();
   (document.getElementById("sys-clear-local-btn") as HTMLButtonElement).click();
   (document.getElementById("sys-reset-all-btn") as HTMLButtonElement).click();
