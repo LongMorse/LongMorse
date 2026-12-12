@@ -63,7 +63,7 @@ export const ES_LOCALE: AppLocale = {
     "text-paragraph-sep-label": "Separador de párrafo",
     "text-paragraph-sep-apply": "Aplicar",
     "text-paragraph-sep-hint":
-      "Usa ~ para pausas de 7 dits (combinable con Morse, ej. ~=~).",
+      "Usa ~ para pausas de 7 dits y <AA> para prosignos (combinable, ej. ~=~).",
     "text-poetry-sep-label": "Separador de verso",
     "text-poetry-sep-apply": "Aplicar",
     "text-cw-abbreviations-label": "Abreviaturas CW",
@@ -163,13 +163,21 @@ export const ES_LOCALE: AppLocale = {
       `Igual a la velocidad de carácter (${wpm} WPM)`,
     paragraphSepName: "Separador de párrafo",
     poetrySepName: "Separador de verso",
-    separatorEmpty: (fieldName) => `${fieldName} debe tener entre 1 y 8 caracteres.`,
+    separatorEmpty: (fieldName) => `${fieldName} debe tener entre 1 y 8 elementos.`,
     separatorTooLong: (fieldName, allowEmpty) =>
-      `${fieldName} debe tener entre ${allowEmpty ? "0" : "1"} y 8 caracteres.`,
+      `${fieldName} debe tener entre ${allowEmpty ? "0" : "1"} y 8 elementos (máx. 32 caracteres).`,
     separatorContainsSpace: (fieldName) =>
       `${fieldName} no puede contener espacios.`,
     separatorUnsupportedChar: (fieldName, ch) =>
       `Carácter Morse no compatible '${ch}' en ${fieldName.toLowerCase()}.`,
+    separatorUnclosedProsign: (fieldName) =>
+      `Prosigno '<' sin cerrar en ${fieldName.toLowerCase()}.`,
+    separatorUnexpectedCloseProsign: (fieldName) =>
+      `'>' inesperado sin '<' en ${fieldName.toLowerCase()}.`,
+    separatorProsignLength: (fieldName) =>
+      `El prosigno en ${fieldName.toLowerCase()} debe tener entre 2 y 8 caracteres.`,
+    separatorProsignInvalidChar: (fieldName, ch) =>
+      `Carácter Morse no compatible '${ch}' dentro del prosigno en ${fieldName.toLowerCase()}.`,
     separatorInvalidFallback: (allowEmpty) =>
       allowEmpty
         ? "Separador de verso no válido."

@@ -17,9 +17,9 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
 *   **Top bar:**
     *   **Location picker (`Choose reading`):** Switch Works or jump directly to any section (`frontmatter`, `bodymatter`, or `backmatter`).
     *   **`‹` / `›`:** Step to the previous or next section in the active Work.
-    *   **Threads (`Threads`):** Manage multiple independent reading positions/speeds across Works.
     *   **Settings (`Settings`):** Open the 5-tab configuration drawer.
 *   **Bottom transport bar:** Semantic button controls provide full non-gesture navigation alongside pointer/touch interactions:
+    *   **Threads (bookmark icon, lower-left):** Manage multiple independent reading positions/speeds across Works.
     *   **Start:** Jump cleanly to the beginning of the active section, with a temporary **Undo** banner.
     *   **« Prev / Next »:** Step backward or forward by sentence. Double-tapping **« Prev** near the beginning of a sentence steps to the previous sentence.
     *   **Play / Pause:** Start or pause synchronized Morse playback and progressive text reveal.
@@ -41,8 +41,8 @@ Each Work can have one or more **Reading Threads**, storing its own section, wor
 LongMorse organizes every option in the 5-tab Settings drawer (**CW Audio**, **Text & Reveal**, **Source**, **Appearance**, **System**) by where it applies:
 
 *   **This thread:** WPM (`5–50`), Farnsworth effective WPM, extra word spacing (`ms`), reading language, show-word-before-playing / reveal delay & lead timing, section auto-advance, and per-thread Source options.
-*   **Synced:** Morse pitch (`Hz`), tone shape (`Pure sine`, `Warm`, `Rich`), keying edge ramp (`ms`), paragraph & poetry Morse separators (`==`, `~` pauses), CW prosign/abbreviation expansions, and global Source options.
-*   **This device:** Audio backend (**Web Audio oscillator** or **WAV HTMLAudio**, defaulted automatically on Mobile Firefox), volume, theme (`System default`, `Dark`, `Light`), transcript font & size, screen Wake Lock, and offline storage maintenance.
+*   **Synced:** Morse pitch (`Hz`), tone shape (`Pure sine`, `Warm`, `Rich`), keying edge ramp (`ms`), paragraph & poetry Morse separators (`==` paragraph default, `<AA>` poetry default; supports `<...>` `2`–`8`-character prosigns keyed without inter-character spaces and `~` 7-dit pauses), CW prosign/abbreviation expansions (disabled by default per language), and global Source options.
+*   **This device:** Volume, theme (`System default`, `Dark`, `Light`), transcript font & size; plus in **System**: audio backend override (**Web Audio oscillator** or **WAV HTMLAudio**, defaulted automatically on Mobile Firefox), screen Wake Lock, **Reload App**, and offline storage maintenance.
 
 ## Working Offline & Managing Local Data
 

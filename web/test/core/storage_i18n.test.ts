@@ -72,6 +72,7 @@ test("storage: detectDefaultAudioBackend (Firefox + Mobile only) and settings de
   assert.equal(parseClampedSteppedNumber("9".repeat(400), 5, 60, 1, 20), 20);
 
   const synced = createDefaultSyncedSettings();
+  assert.equal(synced.poetryLineSeparator, "<AA>");
   const thread = createDefaultListeningThread({
     id: "t1",
     name: "T1",
@@ -200,7 +201,7 @@ test("i18n: BCP-47 fallback, LocalizedLabel, locales en & es formatting, and App
     assert.ok(loc.errors.unsupportedFileExt(".pdf").includes(".pdf"));
   }
 
-  for (const bad of ["", "=====", "a b", "☃"]) {
+  for (const bad of ["", "=".repeat(33), "a b", "☃", "<AA", "AA>", "<A>", "<A~>"]) {
     const res = validateParagraphSeparator(bad);
     assert.ok(
       formatSeparatorValidationError(res, EN_LOCALE, "paragraph").length > 0,

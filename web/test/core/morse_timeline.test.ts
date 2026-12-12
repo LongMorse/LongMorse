@@ -4,6 +4,7 @@ import { resolveSessionAbbreviations } from "../../src/core/abbreviations.js";
 import { CORE_DOC_SCHEMA_VERSION } from "../../src/core/constants.js";
 import {
   computeEffectiveRampSec,
+  encodeProsignElements,
   encodeTextToCharacters,
   lookupMorse,
   normalizeMorseText,
@@ -82,17 +83,49 @@ test("morse: lookupMorse, normalizeMorseText, resolveTiming, separators, and enc
 
   assert.equal(validateParagraphSeparator("").errorCode, "empty");
   assert.equal(validatePoetryLineSeparator("").valid, true);
-  assert.equal(validateParagraphSeparator("=".repeat(32)).errorCode, "too-long");
+  assert.equal(validateParagraphSeparator("=".repeat(33)).errorCode, "too-long");
+  assert.equal(validateParagraphSeparator("<AA>".repeat(9)).errorCode, "too-long");
+  assert.equal(validateParagraphSeparator("<AA>".repeat(8)).valid, true);
   assert.equal(validateParagraphSeparator("a b").errorCode, "contains-space");
+  assert.equal(validateParagraphSeparator("<A B>").errorCode, "contains-space");
   assert.equal(validateParagraphSeparator("☃").errorCode, "unsupported-char");
   assert.equal(validateParagraphSeparator("==").valid, true);
+  assert.equal(validatePoetryLineSeparator("<AA>").valid, true);
+  assert.equal(validatePoetryLineSeparator("~<aa>~").valid, true);
+  assert.equal(validateParagraphSeparator("<AA").errorCode, "unclosed-prosign");
+  assert.equal(validateParagraphSeparator("<A<B>>").errorCode, "unclosed-prosign");
+  assert.equal(validateParagraphSeparator("AA>").errorCode, "unexpected-close-prosign");
+  assert.equal(validateParagraphSeparator("<>").errorCode, "prosign-length");
+  assert.equal(validateParagraphSeparator("<A>").errorCode, "prosign-length");
+  assert.equal(validateParagraphSeparator("<ABCDEFGHI>").errorCode, "prosign-length");
+  assert.equal(validateParagraphSeparator("<A~>").errorCode, "prosign-invalid-char");
+  assert.equal(validateParagraphSeparator("<A☃>").errorCode, "prosign-invalid-char");
 
   assert.equal(parseSeparatorSpec("").kind, "empty");
   assert.equal(parseSeparatorSpec("~~").kind, "silent");
-  const keyedSep = parseSeparatorSpec("~BT~");
+  const keyedSep = parseSeparatorSpec("~<AA>~");
   assert.equal(keyedSep.kind, "keyed");
+  assert.equal(keyedSep.encodedSource, "<AA>");
+  assert.equal(keyedSep.displayText, "<AA>");
   assert.ok(keyedSep.leadingPauseDits > 0);
   assert.ok(keyedSep.trailingPauseDits > 0);
+
+  // <AA> encodes as one CharacterElements (.-.-, 1-dit intra-gaps = 11 dits total)
+  const aaEl = encodeProsignElements("AA", 0, 0);
+  assert.ok(aaEl);
+  assert.equal(aaEl.elements.length, 4);
+  assert.equal(aaEl.endDit, 11);
+  assert.equal(encodeProsignElements("A", 0, 0), null);
+  assert.equal(encodeProsignElements("A~", 0, 0), null);
+  assert.equal(encodeProsignElements("A☃", 0, 0), null);
+
+  // allowProsigns=false ignores <>, allowProsigns=true encodes <AA> as single character element
+  const proseBrackets = encodeTextToCharacters("a<AA>b", 0, 0, false);
+  assert.equal(proseBrackets.characters.length, 4);
+  const prosignText = encodeTextToCharacters("<AA> <BT>", 0, 2, true);
+  assert.equal(prosignText.characters.length, 2);
+  assert.equal(prosignText.characters[0]?.elements.length, 4);
+  assert.equal(prosignText.characters[1]?.precededByWordSpace, true);
 
   const encoded = encodeTextToCharacters("CQ~DE W1AW", 0, 2);
   assert.ok(encoded.characters.length > 0);
@@ -275,6 +308,46 @@ test("timeline: compiles header.announceInMorse, heading, divider, poetry, and a
   });
   assert.equal(edgeTl.tokens.length, 1);
   assert.equal(edgeTl.tokens[0]?.annotationLabel, "A B");
+
+  // Default poetryLineSeparator is <AA> (one single CharacterElements per line break)
+  // and plugin-explicit prosign runs encode cleanly while raw <...> in text runs are stripped.
+  const prosignDoc: LongMorseDocument = {
+    schemaVersion: CORE_DOC_SCHEMA_VERSION,
+    pluginId: "demo-src",
+    unitId: "u-prosign",
+    parserVersion: 1,
+    language: "en",
+    title: "Prosign Poetry",
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "p-1",
+        kind: "poetry",
+        lines: [
+          [{ kind: "text", text: "Line <one>" }, { kind: "prosign", prosign: "ar" }],
+          [{ kind: "prosign", prosign: "sk", display: "END" }],
+        ],
+      },
+      {
+        blockId: "p-2",
+        kind: "prose",
+        runs: [{ kind: "prosign", prosign: "invalid~prosign" }],
+      },
+    ],
+    warnings: [],
+  };
+  const prosignTl = compileUnitTimeline(prosignDoc);
+  const sep = prosignTl.tokens.find((t) => t.kind === "separator");
+  assert.equal(sep?.text, "<AA>");
+  assert.equal(sep?.characters.length, 1);
+  assert.equal(sep?.characters[0]?.elements.length, 4);
+  const arTok = prosignTl.tokens.find((t) => t.text === "<AR>");
+  assert.ok(arTok);
+  assert.equal(arTok.characters.length, 1);
+  const skTok = prosignTl.tokens.find((t) => t.text === "END");
+  assert.ok(skTok);
+  assert.equal(skTok.characters.length, 1);
+  assert.equal(prosignTl.tokens.some((t) => t.text.includes("invalid")), false);
 });
 
 test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcript helpers", () => {

@@ -8,6 +8,11 @@ export type DocumentRun =
       annotationType: string;
       label: string;
       playability: AnnotationPlayability;
+    }
+  | {
+      kind: "prosign";
+      prosign: string;
+      display?: string;
     };
 
 export type DocumentBlock =

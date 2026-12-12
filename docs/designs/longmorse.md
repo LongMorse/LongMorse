@@ -50,7 +50,7 @@ This separation supports both open-source public sources (starting with a minima
 *   **Three-bucket state:** Splitting client persistence into `device_settings` (device-local only, never synced), `synced_settings` (account-global preferences synced latest-wins), and `listening_thread` records (stored in IndexedDB `threads` and SQLite `listening_threads`; synced per-thread for remote works and kept local-only for local works).
 *   **Lag-synced transcript reveal (`after-word` / `early-expose`):** Revealing each word in the visual transcript slightly *after* it finishes keying (testing head-copy) or briefly *before* it keys (learning/preview mode).
 *   **Dimmed carryover context:** Showing trailing lines from the previous unit dimmed above the current unit's transcript across unit transitions.
-*   **Structural CW separators:** User-configured Morse prosigns or character sequences sounded at paragraph or poetry line breaks.
+*   **Structural CW separators:** User-configured Morse prosigns (compositional `<...>` notation of `2`–`8` Morse characters keyed without inter-character spaces, such as `<AA>`, plus `=`, `==`, and `~` 7-dit pauses; default paragraph `"=="`, default poetry `"<AA>"`) sounded at paragraph or poetry line breaks.
 *   **CW abbreviations:** Optional per-language shorthand word substitutions keyed during playback.
 *   **Typed inline annotations:** Structured non-prose runs inside a `LongMorseDocument` (section markers, footnote callouts, speaker labels) tagged visual-only or keyed.
 *   **Content-variant vs. presentation settings:** Source settings selecting distinct cached editions/variants (encoded by plugins into distinct `unitId` values) versus visual/keying toggles applied to typed inline annotations offline at compile/render time.
@@ -368,7 +368,7 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
     *   **Third-Party Plugin Upstream OAuth & Keyring Encryption:** Adopt [Plugin Upstream OAuth & Keyring Encryption](./plugin-upstream-oauth.md) when needed for plugin upstream credentials or `mfa_factors`.
     *   **Kubernetes & Multi-Replica Scaling (`internal/store/postgres/`):** When scaling onto Kubernetes or multi-replica deployments outgrowing single-node WAL SQLite, implement `internal/store/postgres/` behind `internal/store`, pairing PostgreSQL `FOR UPDATE SKIP LOCKED` on `plugin_cleanup_outbox` and shared/proxy rate limiting.
     *   **Additional Auth & Grants:** Additional OAuth/OIDC providers beyond Google, TOTP 2FA, and named user groups inside `CanAccessPlugin`.
-    *   **Expanded Content Ecosystem, Input & Transports:** Arbitrary user OPDS URLs, RSS/Atom news plugin, general EPUB cleanup, ISO-8859-1/Windows-1252 `.txt` fallback, `<BT>`-style angle-bracket prosign notation in the CW separator input (deferred; initial implementation preserves the predecessor `=`/`==`/`~~~`/`""` separator syntax), `unix://` sockets if bare-metal ACLs need them, and parsing bug-report UX.
+    *   **Expanded Content Ecosystem, Input & Transports:** Arbitrary user OPDS URLs, RSS/Atom news plugin, general EPUB cleanup, ISO-8859-1/Windows-1252 `.txt` fallback, `unix://` sockets if bare-metal ACLs need them, and parsing bug-report UX. *(Note: Compositional `<...>` prosign notation of `2`–`8` characters is supported in CW separators and plugin-emitted `{ "kind": "prosign" }` `LongMorseDocument` runs.)*
 
 ---
 

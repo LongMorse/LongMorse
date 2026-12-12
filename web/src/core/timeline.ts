@@ -3,6 +3,7 @@ import { CORE_DOC_SCHEMA_VERSION } from "./constants.js";
 import {
   INTER_WORD_GAP_DITS,
   type ParsedSeparatorSpec,
+  encodeProsignElements,
   encodeTextToCharacters,
   normalizeMorseText,
   parseSeparatorSpec,
@@ -25,6 +26,7 @@ interface PendingRawToken {
   kind: "header" | "word" | "separator";
   text: string;
   encodeText?: string;
+  allowProsigns?: boolean;
   annotationLabel?: string;
   headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   blockId?: string;
@@ -84,7 +86,7 @@ function resolvePoetryLineSeparator(
   const validation = validatePoetryLineSeparator(poetryLineSeparator);
   return validation.valid
     ? parseSeparatorSpec(poetryLineSeparator)
-    : parseSeparatorSpec("");
+    : parseSeparatorSpec("<AA>");
 }
 
 function applyParagraphSeparator(
@@ -110,6 +112,7 @@ function applyParagraphSeparator(
       kind: "separator",
       text: spec.displayText,
       encodeText: spec.encodedSource,
+      allowProsigns: true,
       trailingNewline: true,
       trailingPauseDits: spec.trailingPauseDits,
       blockBoundaryAfter: true,
@@ -138,6 +141,7 @@ function applyPoetryLineSeparator(
     kind: "separator",
     text: spec.displayText,
     encodeText: spec.encodedSource,
+    allowProsigns: true,
     trailingNewline: true,
     trailingPauseDits: spec.trailingPauseDits,
     blockBoundaryAfter: false,
@@ -167,6 +171,7 @@ export function buildUnitTransitionPrefix(
     spec.encodedSource,
     0,
     extraWordSpaceDits,
+    true,
   );
   return {
     leadingGapDits: wordGapDits + spec.leadingPauseDits,
@@ -203,7 +208,7 @@ export function compileUnitTimeline(
     options.paragraphSeparator ?? "==",
   );
   const poetryLineSpec = resolvePoetryLineSeparator(
-    options.poetryLineSeparator ?? "",
+    options.poetryLineSeparator ?? "<AA>",
   );
   const abbreviationOptions = options.abbreviationOptions;
   const presentationStates = options.presentationStates ?? {};
@@ -301,6 +306,28 @@ export function compileUnitTimeline(
         continue;
       }
 
+      if (run.kind === "prosign") {
+        const prosign = run.prosign.trim();
+        if (encodeProsignElements(prosign, 0, 0) === null) {
+          continue;
+        }
+        const upperProsign = prosign.toUpperCase();
+        pushToken({
+          kind: "word",
+          text: run.display?.trim() || `<${upperProsign}>`,
+          encodeText: `<${upperProsign}>`,
+          allowProsigns: true,
+          ...(pendingAnnotationLabel ? { annotationLabel: pendingAnnotationLabel } : {}),
+          ...(headingLevel ? { headingLevel } : {}),
+          blockId,
+          trailingNewline: false,
+          trailingPauseDits: 0,
+          blockBoundaryAfter: false,
+        });
+        pendingAnnotationLabel = undefined;
+        continue;
+      }
+
       const pres = presentationStates[run.annotationType];
       if (pres && !pres.enabled && pres.rule.whenFalse === "hide") {
         continue;
@@ -382,7 +409,15 @@ export function compileUnitTimeline(
     // Poetry block: each non-empty line separated by poetryLineSpec.
     const nonEmptyLines: DocumentRun[][] = [];
     for (const line of block.lines) {
-      if (line.some((r) => (r.kind === "text" ? r.text.trim() !== "" : r.label.trim() !== ""))) {
+      if (
+        line.some((r) =>
+          r.kind === "text"
+            ? r.text.trim() !== ""
+            : r.kind === "prosign"
+              ? r.prosign.trim() !== ""
+              : r.label.trim() !== "",
+        )
+      ) {
         nonEmptyLines.push(line);
       }
     }
@@ -437,6 +472,7 @@ export function compileUnitTimeline(
       raw.encodeText ?? raw.text,
       startDit,
       extraWordSpaceDits,
+      raw.allowProsigns === true,
     );
 
     let tokenKeyedDits = 0;

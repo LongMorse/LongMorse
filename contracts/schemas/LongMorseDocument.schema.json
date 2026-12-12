@@ -95,6 +95,24 @@
               "enum": ["visual-only", "keyed"]
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "prosign"],
+          "properties": {
+            "kind": { "const": "prosign" },
+            "prosign": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8,
+              "pattern": "^[^\\s<>~]{2,8}$"
+            },
+            "display": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       ]
     },

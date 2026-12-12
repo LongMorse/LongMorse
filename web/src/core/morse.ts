@@ -7,6 +7,10 @@ export const INTER_CHAR_GAP_DITS = 3;
 export const INTER_WORD_GAP_DITS = 7;
 export const SILENT_PAUSE_UNIT_DITS = 7;
 export const RAMP_CAP_DIT_RATIO = 0.25;
+export const MAX_SEPARATOR_UNITS = 8;
+export const MAX_SEPARATOR_RAW_LENGTH = 32;
+export const MIN_PROSIGN_LENGTH = 2;
+export const MAX_PROSIGN_LENGTH = 8;
 
 export const MORSE_TABLE: Readonly<Record<string, string>> = Object.freeze({
   A: ".-",
@@ -70,7 +74,11 @@ export type SeparatorValidationErrorCode =
   | "empty"
   | "too-long"
   | "contains-space"
-  | "unsupported-char";
+  | "unsupported-char"
+  | "unclosed-prosign"
+  | "unexpected-close-prosign"
+  | "prosign-length"
+  | "prosign-invalid-char";
 
 export interface SeparatorValidation {
   valid: boolean;
@@ -285,21 +293,72 @@ export function encodeCharacterElements(
 }
 
 /**
- * Encodes a word, keyed separator (supporting internal `~` 7-dit pauses), or
- * multi-word header into character elements.
+ * Encodes a compositional prosign (`2..8` Morse characters keyed with zero
+ * inter-character spaces) into a single `CharacterElements` unit so Farnsworth
+ * spacing applies only outside the prosign.
+ */
+export function encodeProsignElements(
+  prosignChars: string,
+  charStartDit: number,
+  tokenStartDit: number,
+): CharacterElements | null {
+  const chars = Array.from(prosignChars);
+  if (chars.length < MIN_PROSIGN_LENGTH || chars.length > MAX_PROSIGN_LENGTH) {
+    return null;
+  }
+
+  let combinedPattern = "";
+  for (const ch of chars) {
+    if (ch === "~" || ch === " ") {
+      return null;
+    }
+    const pattern = lookupMorse(ch);
+    if (!pattern) {
+      return null;
+    }
+    combinedPattern += pattern;
+  }
+
+  const elements: KeyedElement[] = [];
+  let cursor = charStartDit;
+  for (let i = 0; i < combinedPattern.length; i++) {
+    if (i > 0) {
+      cursor += INTRA_CHAR_GAP_DITS;
+    }
+    const durationDit = combinedPattern[i] === "-" ? DAH_UNITS : DIT_UNITS;
+    elements.push({
+      offsetDit: cursor - tokenStartDit,
+      durationDit,
+    });
+    cursor += durationDit;
+  }
+
+  return {
+    startDit: charStartDit,
+    endDit: cursor,
+    elements,
+  };
+}
+
+/**
+ * Encodes a word, keyed separator (supporting internal `~` 7-dit pauses and
+ * optional `<...>` prosigns), or multi-word header into character elements.
  */
 export function encodeTextToCharacters(
   text: string,
   tokenStartDit: number,
   extraWordSpaceDits = 0,
+  allowProsigns = false,
 ): { characters: CharacterElements[]; endDit: number } {
   const characters: CharacterElements[] = [];
+  const chars = Array.from(text);
   let cursor = tokenStartDit;
   let pendingGapDits = 0;
   let pendingTildeCount = 0;
   let pendingWordSpace = false;
 
-  for (const ch of text) {
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i] ?? "";
     if (ch === "~") {
       if (characters.length > 0) {
         pendingWordSpace = false;
@@ -314,6 +373,29 @@ export function encodeTextToCharacters(
         pendingTildeCount = 0;
         pendingWordSpace = true;
         pendingGapDits = INTER_WORD_GAP_DITS + extraWordSpaceDits;
+      }
+      continue;
+    }
+
+    if (allowProsigns && ch === "<") {
+      const closeIdx = chars.indexOf(">", i + 1);
+      const nestedOpen =
+        closeIdx !== -1 ? chars.indexOf("<", i + 1) : -1;
+      if (closeIdx !== -1 && (nestedOpen === -1 || nestedOpen > closeIdx)) {
+        const inner = chars.slice(i + 1, closeIdx).join("");
+        const charStartDit = cursor + pendingGapDits;
+        const encoded = encodeProsignElements(inner, charStartDit, tokenStartDit);
+        if (encoded) {
+          if (pendingWordSpace) {
+            encoded.precededByWordSpace = true;
+          }
+          characters.push(encoded);
+          cursor = encoded.endDit;
+          pendingTildeCount = 0;
+          pendingWordSpace = false;
+          pendingGapDits = INTER_CHAR_GAP_DITS;
+        }
+        i = closeIdx;
       }
       continue;
     }
@@ -354,21 +436,25 @@ function validateSeparator(
       ? { valid: true, kind: "empty" }
       : {
           valid: false,
-          error: `${label} must be 1 to 8 characters.`,
+          error: `${label} must be 1 to ${MAX_SEPARATOR_UNITS} items.`,
           errorCode: "empty",
         };
   }
 
-  if (value.length > 8) {
+  if (value.length > MAX_SEPARATOR_RAW_LENGTH) {
     return {
       valid: false,
-      error: `${label} must be ${allowEmpty ? "0" : "1"} to 8 characters.`,
+      error: `${label} must be ${allowEmpty ? "0" : "1"} to ${MAX_SEPARATOR_UNITS} items (max ${MAX_SEPARATOR_RAW_LENGTH} chars).`,
       errorCode: "too-long",
     };
   }
 
+  const chars = Array.from(value);
+  let unitCount = 0;
   let keyedCount = 0;
-  for (const ch of value) {
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i] ?? "";
     if (ch === " ") {
       return {
         valid: false,
@@ -377,6 +463,69 @@ function validateSeparator(
       };
     }
     if (ch === "~") {
+      unitCount += 1;
+      continue;
+    }
+    if (ch === ">") {
+      return {
+        valid: false,
+        error: `Unexpected '>' without matching '<' in ${label.toLowerCase()}.`,
+        errorCode: "unexpected-close-prosign",
+      };
+    }
+    if (ch === "<") {
+      let closeIdx = -1;
+      for (let j = i + 1; j < chars.length; j++) {
+        if (chars[j] === "<") {
+          return {
+            valid: false,
+            error: `Unclosed '<' prosign in ${label.toLowerCase()}.`,
+            errorCode: "unclosed-prosign",
+          };
+        }
+        if (chars[j] === ">") {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx === -1) {
+        return {
+          valid: false,
+          error: `Unclosed '<' prosign in ${label.toLowerCase()}.`,
+          errorCode: "unclosed-prosign",
+        };
+      }
+      const inner = chars.slice(i + 1, closeIdx);
+      if (inner.some((c) => c === " ")) {
+        return {
+          valid: false,
+          error: `${label} cannot contain spaces.`,
+          errorCode: "contains-space",
+        };
+      }
+      if (
+        inner.length < MIN_PROSIGN_LENGTH ||
+        inner.length > MAX_PROSIGN_LENGTH
+      ) {
+        return {
+          valid: false,
+          error: `Prosign in ${label.toLowerCase()} must contain ${MIN_PROSIGN_LENGTH} to ${MAX_PROSIGN_LENGTH} characters.`,
+          errorCode: "prosign-length",
+        };
+      }
+      for (const pc of inner) {
+        if (pc === "~" || lookupMorse(pc) === undefined) {
+          return {
+            valid: false,
+            error: `Unsupported Morse character '${pc}' in prosign in ${label.toLowerCase()}.`,
+            errorCode: "prosign-invalid-char",
+            invalidChar: pc,
+          };
+        }
+      }
+      unitCount += 1;
+      keyedCount += 1;
+      i = closeIdx;
       continue;
     }
     if (lookupMorse(ch) === undefined) {
@@ -387,7 +536,16 @@ function validateSeparator(
         invalidChar: ch,
       };
     }
+    unitCount += 1;
     keyedCount += 1;
+  }
+
+  if (unitCount > MAX_SEPARATOR_UNITS) {
+    return {
+      valid: false,
+      error: `${label} must be ${allowEmpty ? "0" : "1"} to ${MAX_SEPARATOR_UNITS} items (max ${MAX_SEPARATOR_RAW_LENGTH} chars).`,
+      errorCode: "too-long",
+    };
   }
 
   return {

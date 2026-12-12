@@ -107,6 +107,38 @@ func TestDocumentRejections(t *testing.T) {
 				m["fallbackText"] = "legacy"
 			},
 		},
+		{
+			name: "prosign too short",
+			mutate: func(m map[string]any) {
+				m["blocks"] = []any{
+					map[string]any{"blockId": "b-p", "kind": "prose", "runs": []any{map[string]any{"kind": "prosign", "prosign": "A"}}},
+				}
+			},
+		},
+		{
+			name: "prosign too long",
+			mutate: func(m map[string]any) {
+				m["blocks"] = []any{
+					map[string]any{"blockId": "b-p", "kind": "prose", "runs": []any{map[string]any{"kind": "prosign", "prosign": "ABCDEFGHI"}}},
+				}
+			},
+		},
+		{
+			name: "prosign with angle brackets",
+			mutate: func(m map[string]any) {
+				m["blocks"] = []any{
+					map[string]any{"blockId": "b-p", "kind": "prose", "runs": []any{map[string]any{"kind": "prosign", "prosign": "<AR>"}}},
+				}
+			},
+		},
+		{
+			name: "prosign with whitespace",
+			mutate: func(m map[string]any) {
+				m["blocks"] = []any{
+					map[string]any{"blockId": "b-p", "kind": "prose", "runs": []any{map[string]any{"kind": "prosign", "prosign": "A B"}}},
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {

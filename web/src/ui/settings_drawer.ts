@@ -1063,7 +1063,7 @@ export class SettingsDrawerController {
     const inputEl = doc.createElement("input");
     inputEl.id = inputId;
     inputEl.type = "text";
-    inputEl.maxLength = 16;
+    inputEl.maxLength = 32;
     const applyBtn = doc.createElement("button");
     applyBtn.id = applyId;
     applyBtn.type = "button";
@@ -1342,6 +1342,8 @@ export class SettingsDrawerController {
       t["text-poetry-sep-label"] ?? "Poetry Line Separator";
     this.poetrySepControl.applyBtn.textContent =
       t["text-poetry-sep-apply"] ?? "Apply";
+    this.poetrySepControl.inputEl.placeholder =
+      locale.staticPlaceholders["poetry-sep-input"] ?? "Word space (empty)";
     this.poetrySepControl.setValue(st.synced.poetryLineSeparator);
     this.poetrySepControl.refreshError();
 

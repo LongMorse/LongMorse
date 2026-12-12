@@ -145,7 +145,8 @@ Every `server plugin` listens on HTTP/1.1 inside its container on an `internal: 
       "kind": "prose",
       "runs": [
         { "kind": "annotation", "annotationType": "marker", "label": "1", "playability": "visual-only" },
-        { "kind": "text", "text": "It is a truth universally acknowledged..." }
+        { "kind": "text", "text": "It is a truth universally acknowledged..." },
+        { "kind": "prosign", "prosign": "AR" }
       ]
     }
   ],
@@ -162,8 +163,9 @@ Every `server plugin` listens on HTTP/1.1 inside its container on an `internal: 
     *   `{ blockId, kind: "heading", level: 1 | 2 | 3 | 4 | 5 | 6, runs: Run[] }`
     *   `{ blockId, kind: "divider" }`
 *   **Segmented inline `runs` (`Run` discriminated union):**
-    *   `{ kind: "text", text: string }`
+    *   `{ kind: "text", text: string }` — ordinary prose/poetry text; `client core` strips `<`/`>` during text normalization so raw markup or mathematical `<`/`>` cannot accidentally key as run-together characters.
     *   `{ kind: "annotation", annotationType: string, label: string, playability: "visual-only" | "keyed" }` — inline annotations live directly inside `runs` so Unicode tokenization updates never drift word-index offsets.
+    *   `{ kind: "prosign", prosign: string, display?: string }` — explicit CW prosign run (`prosign` holds `2`–`8` non-whitespace Morse characters without `<`/`>`/`~`, keyed together with zero inter-character spacing and bypassing CW abbreviation substitution; `display` defaults to `<PROSIGN>`). Plugins parsing CW-oriented source formats containing `<...>` prosign markers are responsible for recognizing those markers and emitting `"prosign"` runs explicitly.
 *   **Semantic roles:** `"frontmatter"`, `"bodymatter"`, and `"backmatter"` let `client core` begin normal book playback at the first `"bodymatter"` unit and stop `autoAdvance` before `"backmatter"`, while keeping every unit selectable in the book picker.
 *   **Forward compatibility:** If `client core` encounters a document whose `schemaVersion` exceeds what it supports (e.g., due to a stale Service Worker or rollback), it refuses to guess unknown block shapes and displays an accessible reload/update prompt.
 

@@ -111,7 +111,7 @@ export function createDefaultSyncedSettings(): SyncedSettings {
     toneShape: "sine",
     toneRampMs: 5,
     paragraphSeparator: "==",
-    poetryLineSeparator: "",
+    poetryLineSeparator: "<AA>",
     cwAbbreviationsShowInTranscript: true,
     cwAbbreviationsByLanguage: {},
     pluginSettings: {},

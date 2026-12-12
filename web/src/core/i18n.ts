@@ -47,6 +47,10 @@ export interface AppLocale {
     readonly separatorTooLong: (fieldName: string, allowEmpty: boolean) => string;
     readonly separatorContainsSpace: (fieldName: string) => string;
     readonly separatorUnsupportedChar: (fieldName: string, ch: string) => string;
+    readonly separatorUnclosedProsign: (fieldName: string) => string;
+    readonly separatorUnexpectedCloseProsign: (fieldName: string) => string;
+    readonly separatorProsignLength: (fieldName: string) => string;
+    readonly separatorProsignInvalidChar: (fieldName: string, ch: string) => string;
     readonly separatorInvalidFallback: (allowEmpty: boolean) => string;
     readonly confirmClearRemote: string;
     readonly confirmClearLocal: string;
@@ -155,6 +159,17 @@ export function formatSeparatorValidationError(
       return locale.settings.separatorContainsSpace(fieldName);
     case "unsupported-char":
       return locale.settings.separatorUnsupportedChar(
+        fieldName,
+        validation.invalidChar ?? "",
+      );
+    case "unclosed-prosign":
+      return locale.settings.separatorUnclosedProsign(fieldName);
+    case "unexpected-close-prosign":
+      return locale.settings.separatorUnexpectedCloseProsign(fieldName);
+    case "prosign-length":
+      return locale.settings.separatorProsignLength(fieldName);
+    case "prosign-invalid-char":
+      return locale.settings.separatorProsignInvalidChar(
         fieldName,
         validation.invalidChar ?? "",
       );

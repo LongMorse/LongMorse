@@ -89,6 +89,16 @@ void test("targeted contract rejections match Go validation", () => {
     false,
     "reject missing blockId",
   );
+  for (const badProsign of ["A", "ABCDEFGHI", "<AR>", "A B"]) {
+    assert.equal(
+      validateDoc({
+        ...validDoc,
+        blocks: [{ blockId: "b-p", kind: "prose", runs: [{ kind: "prosign", prosign: badProsign }] }],
+      }),
+      false,
+      `reject invalid prosign ${badProsign}`,
+    );
+  }
 
   assert.equal(
     validateBrowse({

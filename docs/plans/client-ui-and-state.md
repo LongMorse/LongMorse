@@ -30,7 +30,7 @@ Every user preference and reading state item lives in strictly one scope:
 *   `activeThreadId`: UUID of the listening thread currently open on this device (default `null`), allowing a phone and desktop to listen to different threads simultaneously.
 
 ### B. `synced_settings` (`GET/PUT /api/sync/settings`, Single Latest-Wins Blob)
-*   **Sidetone & structural CW markers:** `pitchHz` (`600`), `toneShape` (`"sine" | "warm" | "rich"`, default `"sine"`), `toneRampMs` (`5`), `paragraphSeparator` (`"=="`, matching predecessor `morse.ts`; `"="` single `BT` prosign, `"~~~"` silent 21-dit pause), `poetryLineSeparator` (`""` word-space pause; `<BT>`-style angle-bracket prosign notation is deferred).
+*   **Sidetone & structural CW markers:** `pitchHz` (`600`), `toneShape` (`"sine" | "warm" | "rich"`, default `"sine"`), `toneRampMs` (`5`), `paragraphSeparator` (`"=="`, supporting `1`–`8` units up to `32` chars including compositional `<...>` prosigns of `2`–`8` chars and `~` 7-dit pauses), `poetryLineSeparator` (`"<AA>"` default, `0`–`8` units up to `32` chars).
 *   **CW abbreviations:** `cwAbbreviationsShowInTranscript` (`true`), `cwAbbreviationsByLanguage` (per-language enabled toggle and disabled abbreviation IDs, default `{}`).
 *   **Global Source presentation settings:** `pluginSettings[pluginId]` (`{}`) fields declaring `"scope": "global"` in `settingsSchema` (applied at render/timeline-compile time without altering stored IndexedDB documents).
 

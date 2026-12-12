@@ -44,6 +44,7 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
     *   Read `?q=...` and optional `?cursor=...`.
 4.  **`GET /v1/content/{unitId...}`** *(supports multi-segment `/` IDs)*:
     *   Return either JSON `LongMorseDocument` (`Content-Type: application/vnd.longmorse.doc+json`, validated against `document.schema.json`, `<= 1 MB`) OR an archive/binary stream (`<= 50 MB`, streamed incrementally inside the browser Worker).
+    *   **CW prosigns in document text:** `client core` strips `<` and `>` from ordinary `{ "kind": "text" }` runs. If your Source parses CW-focused texts that intentionally encode `<...>` prosigns (e.g., `<AR>`, `<SK>`, `<AA>`), parse them inside the plugin and emit `{ "kind": "prosign", "prosign": "AR", "display": "<AR>" }` runs (`2`–`8` characters, no whitespace/`<`/`>`/`~`) so `client core` keys them without inter-character spaces.
 5.  **`GET /v1/client/{path...}`** *(when `clientPlugin` is present)*:
     *   Serve ES module `.js`/`.mjs` (`application/javascript`) and `.wasm` (`application/wasm`) files (`<= 5 MB` each). `server core` rewrites URLs to `/plugins/{id}/client/{sha256_prefix16}/...` and adds CSP `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'`.
 6.  **`DELETE /v1/users/{userId}`** *(when `capabilities.userCleanup == true`)*:
