@@ -91,6 +91,6 @@ Extend `web/src/core/timeline.ts` and `web/src/core/playback.ts` from the predec
 
 When adapting `sw.js` from the predecessor CW web player:
 1.  **Remove all predecessor source logic:** Delete hardcoded source shell paths and any endpoint-specific bypass rules.
-2.  **Core shell precache (`longmorse-shell-v1`):** Cache only static `client core` shell assets (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, `./icons/icon-192.png`, `./icons/icon-512.png`, `./icons/icon-maskable-512.png`, and `./js/**/*.js` compiled module paths).
+2.  **Core shell precache (`longmorse-shell-v1` / `longmorse-shell-<tag>`):** Cache only static `client core` shell assets (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, `./icons/icon-192.png`, `./icons/icon-512.png`, `./icons/icon-maskable-512.png`, and `./js/**/*.js` compiled module paths). Keep `longmorse-shell-v1` fixed during pre-registration development; once general registration opens, update `SHELL_CACHE` to the release tag (`longmorse-shell-<tag>`) whenever shell assets change so **Reload App** / `registration.update()` replaces old caches.
 3.  **Strict network-only bypasses:** Never intercept or cache `/auth/*`, `/api/*`, `/admin/*`, `/plugins/*/api/*`, `/plugins/*/auth/*`, or `/healthz`.
 4.  **Redirect poisoning & MIME guards:** Never cache any response where `response.redirected === true` or status is `3xx`/`4xx`/`5xx`, and enforce JavaScript/WASM MIME checks before storing worker bundles in the separate `longmorse-workers` Cache API bucket.

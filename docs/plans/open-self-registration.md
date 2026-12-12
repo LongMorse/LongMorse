@@ -57,3 +57,10 @@ No speculative email columns ship in the initial core schema. Enabling local ope
 *   **Strict rate limiting & alerting:** Enforce per-IP and per-account rate limits across `/auth/register`, `/auth/password-reset/*`, `/auth/login`, and `/api/sync/*`; emit edge-triggered `"alert": true` structured events (routed via optional `:ro` `alerts.json`) when sustained `429` spikes occur.
 *   **Server resource quotas with 80% alerts:** Retain configurable server-side caps (such as default `1,000` active threads/user, `2,000` total-row cap, and `<=64 KB` `user_settings`), alerting operators once when an account crosses `80%` quota so genuine power users can be distinguished from abusive or buggy clients.
 *   **Default restricted plugin tier:** Newly self-registered users only gain access to plugins configured `"public"` or `"authenticated"` in `plugins.json`. Plugins marked `"admin-gated"` remain strictly invisible (`404` on probe, omitted from `/api/me/bootstrap`) unless individually granted by an administrator.
+
+--------------------------------------------------------------------------------
+
+## 5. Release-Tag Service Worker Shell Versioning
+
+Once general registration is open, any release that modifies PWA shell assets (`index.html`, `styles.css`, `manifest.webmanifest`, icons, or compiled `js/**`) must update `SHELL_CACHE` in `web/sw.js` to `longmorse-shell-<tag>` matching the release tag:
+*   Because `sw.js` serves shell assets cache-first from `SHELL_CACHE`, changing `SHELL_CACHE` alters `sw.js` byte-for-byte so `registration.update()` (and **Reload App**) installs the updated Service Worker, pre-caches the new shell, and lets the `activate` handler delete superseded `longmorse-shell-*` caches while preserving `longmorse-workers`.

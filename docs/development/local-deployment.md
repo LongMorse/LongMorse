@@ -59,7 +59,7 @@ After making code or frontend changes:
     ```
     *(If your `podman compose` provider or local bridge network gets out of sync, run `podman compose down && podman compose up -d` instead; your SQLite database in `./data` is preserved.)*
 3.  **Refresh the PWA in your browser:**
-    Because LongMorse registers an offline Service Worker for shell assets, reload once (`Ctrl+Shift+R` or via DevTools **Application → Service Workers → Update**) if an open tab still serves the previous UI build.
+    Because `web/sw.js` serves shell assets cache-first from `longmorse-shell-v1` while pre-registration development keeps that cache version fixed without bumping tags, a single hard refresh (`Ctrl+Shift+R`) bypasses the Service Worker for that navigation only and does **not** overwrite `CacheStorage` (so a subsequent **Reload App** will return to the cached copy). While iterating on frontend UI/CSS locally, delete `longmorse-shell-v1` in DevTools (**Application → Cache Storage**), unregister the Service Worker, or enable **Application → Service Workers → Bypass for network**.
 
 ---
 
