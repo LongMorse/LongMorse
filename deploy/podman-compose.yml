@@ -1,36 +1,39 @@
 services:
   longmorse-core:
-    build:
-      context: ..
-      dockerfile: deploy/Containerfile.core
+    # Build locally from the repo root with:
+    #   podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
+    # Or override LONGMORSE_IMAGE with a published image tag.
+    image: ${LONGMORSE_IMAGE:-localhost/longmorse-core:local}
     container_name: longmorse-core
     restart: unless-stopped
     ports:
-      # Bind only to loopback behind a TLS-terminating reverse proxy.
+      # Bind only to loopback (place behind a TLS reverse proxy in production).
       - "127.0.0.1:8080:8080"
     volumes:
-      # Rootless Podman: ":U" automatically remaps host ownership to UID/GID 65532:65532.
-      # Rootful Docker: remove ",U" and pre-create with `chown 65532:65532 ./data`.
-      - ./data:/data:rw,U
-      - ./config:/config:ro
+      # Rootless Podman (+ SELinux): ":U" remaps container UID/GID 65532:65532,
+      # and ":Z" applies a private SELinux label cleanly.
+      # Rootful Docker: replace with "./data:/data:rw" & "./config:/config:ro"
+      # and pre-create with `chown 65532:65532 ./data`.
+      - ./data:/data:rw,U,Z
+      - ./config:/config:ro,Z
     environment:
       LONGMORSE_LISTEN_ADDR: ":8080"
       LONGMORSE_DB_PATH: "/data/longmorse.db"
       LONGMORSE_PLUGINS_FILE: "/config/plugins.json"
-      LONGMORSE_PLUGIN_URL_ALLOWLIST: "http://plugin-*:8081"
-      # Set to proxy CIDR(s) when reverse proxy runs in a container network:
+      # Starter config/plugins.json declares zero plugins; expand this when adding
+      # plugins on longmorse_internal (e.g. "http://plugin-*:8081").
+      LONGMORSE_PLUGIN_URL_ALLOWLIST: ""
+      # Set to proxy CIDR(s) when reverse proxy sits in front of longmorse-core:
       LONGMORSE_TRUSTED_PROXIES: "127.0.0.1/32,10.89.0.0/16,172.16.0.0/12"
+      # Uncomment ONLY for local http://127.0.0.1:8080 testing without TLS:
+      # LONGMORSE_INSECURE_DEV_COOKIES: "true"
     networks:
       - default
       - longmorse_internal
 
-  # Example external server plugin container attached ONLY to the isolated
-  # internal network (zero published host ports).
-  # plugin-sample:
-  #   image: ghcr.io/example/longmorse-plugin-sample:latest
-  #   restart: unless-stopped
-  #   networks:
-  #     - longmorse_internal
+  # Add external server plugin services on `longmorse_internal` ONLY (no host
+  # ports). See docs/self-hosting/deployment.md ("Attaching External Plugins")
+  # for matching plugins.json + compose service examples.
 
 networks:
   default: {}
