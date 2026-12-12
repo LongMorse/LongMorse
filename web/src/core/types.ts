@@ -307,6 +307,19 @@ export interface LanguageCwAbbreviationSettings {
   disabledIds: string[];
 }
 
+export interface ThreadPreferenceDefaults {
+  language: string;
+  wpm: number;
+  trainingSpaceEnabled: boolean;
+  effectiveWpm: number;
+  additionalWordSpaceMs: number;
+  exposeWordBeforePlaying: boolean;
+  wordExposeDelayMs: number;
+  wordExposeLeadMs: number;
+  autoAdvance: boolean;
+  autoAdvanceMaxUnits: number;
+}
+
 export interface DeviceSettings {
   audioBackend: AudioBackend;
   volume: number;
@@ -315,6 +328,7 @@ export interface DeviceSettings {
   fontSizePx: number;
   wakeLockEnabled: boolean;
   activeThreadId: string | null;
+  defaultThreadPrefs: ThreadPreferenceDefaults;
 }
 
 export interface SyncedSettings {

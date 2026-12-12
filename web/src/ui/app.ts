@@ -27,6 +27,7 @@ import {
   createDefaultDeviceSettings,
   createDefaultListeningThread,
   createDefaultSyncedSettings,
+  createDefaultThreadPrefs,
   encodeContentVariantQuery,
   resolvePresentationStates,
 } from "../core/storage.js";
@@ -245,6 +246,15 @@ export class LongMorseApp {
           style: byId(doc, "settings-panel-style"),
           sys: byId(doc, "settings-panel-sys"),
         },
+        abbrevBackdrop: byId(doc, "cw-abbreviations-backdrop"),
+        abbrevModal: byId(doc, "cw-abbreviations-modal"),
+        abbrevModalTitle: byId(doc, "cw-abbreviations-modal-title"),
+        abbrevModalCount: byId(doc, "cw-abbreviations-modal-count"),
+        abbrevModalHint: byId(doc, "cw-abbreviations-modal-hint"),
+        abbrevSelectAllBtn: byId(doc, "cw-abbreviations-select-all-btn"),
+        abbrevSelectNoneBtn: byId(doc, "cw-abbreviations-select-none-btn"),
+        abbrevList: byId(doc, "cw-abbreviations-list"),
+        abbrevDoneBtn: byId(doc, "cw-abbreviations-done-btn"),
       },
       {
         onDeviceChange: (patch) => void this.updateDeviceSettings(patch),
@@ -356,6 +366,10 @@ export class LongMorseApp {
 
     this.doc.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
+        if (this.settingsDrawer.isAbbrevModalOpen()) {
+          this.settingsDrawer.commitAndCloseAbbrevModal();
+          return;
+        }
         this.navDrawer.close();
         this.settingsDrawer.close();
         this.threadsModal.close();
@@ -392,8 +406,11 @@ export class LongMorseApp {
   private async reloadFromIDB(): Promise<void> {
     const ua =
       typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const navLang =
+      typeof navigator !== "undefined" ? navigator.language : "";
     this.deviceSettings =
-      (await this.idb.getDeviceSettings()) ?? createDefaultDeviceSettings(ua);
+      (await this.idb.getDeviceSettings(ua, navLang)) ??
+      createDefaultDeviceSettings(ua, navLang);
     this.syncedSettingsRec = (await this.idb.getSyncedSettingsRecord()) ?? {
       key: "current",
       settings: createDefaultSyncedSettings(),
@@ -432,10 +449,9 @@ export class LongMorseApp {
   }
 
   private getCurrentTiming(): TimingParams {
-    const t = this.getActiveThread()?.currentThread;
-    if (!t) {
-      return { charWpm: 20 };
-    }
+    const t =
+      this.getActiveThread()?.currentThread ??
+      this.deviceSettings.defaultThreadPrefs;
     return {
       charWpm: t.wpm,
       ...(t.trainingSpaceEnabled ? { effectiveWpm: t.effectiveWpm } : {}),
@@ -1087,7 +1103,9 @@ export class LongMorseApp {
       return;
     }
 
-    const active = this.getActiveThread()?.currentThread;
+    const seed =
+      this.getActiveThread()?.currentThread ??
+      this.deviceSettings.defaultThreadPrefs;
     const threadId = generateId("thread");
     const newThread = createDefaultListeningThread({
       id: threadId,
@@ -1097,19 +1115,16 @@ export class LongMorseApp {
       workTitle,
       pluginRef,
       unitId,
-      ...(active
-        ? {
-            wpm: active.wpm,
-            trainingSpaceEnabled: active.trainingSpaceEnabled,
-            effectiveWpm: active.effectiveWpm,
-            additionalWordSpaceMs: active.additionalWordSpaceMs,
-            exposeWordBeforePlaying: active.exposeWordBeforePlaying,
-            wordExposeDelayMs: active.wordExposeDelayMs,
-            wordExposeLeadMs: active.wordExposeLeadMs,
-            autoAdvance: active.autoAdvance,
-            autoAdvanceMaxUnits: active.autoAdvanceMaxUnits,
-          }
-        : {}),
+      language: seed.language,
+      wpm: seed.wpm,
+      trainingSpaceEnabled: seed.trainingSpaceEnabled,
+      effectiveWpm: seed.effectiveWpm,
+      additionalWordSpaceMs: seed.additionalWordSpaceMs,
+      exposeWordBeforePlaying: seed.exposeWordBeforePlaying,
+      wordExposeDelayMs: seed.wordExposeDelayMs,
+      wordExposeLeadMs: seed.wordExposeLeadMs,
+      autoAdvance: seed.autoAdvance,
+      autoAdvanceMaxUnits: seed.autoAdvanceMaxUnits,
       lastUsedAt: new Date().toISOString(),
     });
     const rec: ThreadRecord = {
@@ -1160,8 +1175,46 @@ export class LongMorseApp {
   private async updateActiveThread(
     patch: Partial<ListeningThread>,
   ): Promise<void> {
+    const nextDefaultPrefs = {
+      ...this.deviceSettings.defaultThreadPrefs,
+      ...(patch.language !== undefined ? { language: patch.language } : {}),
+      ...(patch.wpm !== undefined ? { wpm: patch.wpm } : {}),
+      ...(patch.trainingSpaceEnabled !== undefined
+        ? { trainingSpaceEnabled: patch.trainingSpaceEnabled }
+        : {}),
+      ...(patch.effectiveWpm !== undefined
+        ? { effectiveWpm: patch.effectiveWpm }
+        : {}),
+      ...(patch.additionalWordSpaceMs !== undefined
+        ? { additionalWordSpaceMs: patch.additionalWordSpaceMs }
+        : {}),
+      ...(patch.exposeWordBeforePlaying !== undefined
+        ? { exposeWordBeforePlaying: patch.exposeWordBeforePlaying }
+        : {}),
+      ...(patch.wordExposeDelayMs !== undefined
+        ? { wordExposeDelayMs: patch.wordExposeDelayMs }
+        : {}),
+      ...(patch.wordExposeLeadMs !== undefined
+        ? { wordExposeLeadMs: patch.wordExposeLeadMs }
+        : {}),
+      ...(patch.autoAdvance !== undefined
+        ? { autoAdvance: patch.autoAdvance }
+        : {}),
+      ...(patch.autoAdvanceMaxUnits !== undefined
+        ? { autoAdvanceMaxUnits: patch.autoAdvanceMaxUnits }
+        : {}),
+    };
+    this.deviceSettings = {
+      ...this.deviceSettings,
+      defaultThreadPrefs: nextDefaultPrefs,
+    };
+    await this.idb.saveDeviceSettings(this.deviceSettings);
+
     const active = this.getActiveThread();
-    if (!active) return;
+    if (!active) {
+      this.refreshOpenDrawers();
+      return;
+    }
     const nextThread: ListeningThread = {
       ...active.currentThread,
       ...patch,
@@ -1695,8 +1748,17 @@ export class LongMorseApp {
   private async handleResetDefaults(): Promise<void> {
     const ua =
       typeof navigator !== "undefined" ? navigator.userAgent : "";
-    await this.updateDeviceSettings(createDefaultDeviceSettings(ua));
+    const navLang =
+      typeof navigator !== "undefined" ? navigator.language : "";
+    const defaults = createDefaultDeviceSettings(ua, navLang);
+    await this.updateDeviceSettings({
+      ...defaults,
+      activeThreadId: this.deviceSettings.activeThreadId,
+    });
     await this.updateSyncedSettings(createDefaultSyncedSettings());
+    if (this.getActiveThread()) {
+      await this.updateActiveThread(createDefaultThreadPrefs(navLang));
+    }
   }
 
   private handleExportDiagnostics(): void {

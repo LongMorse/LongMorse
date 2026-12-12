@@ -379,5 +379,42 @@
         <div id="location-tree" class="location-tree"></div>
       </div>
     </section>
+
+    <!-- CW Abbreviations Modal -->
+    <div id="cw-abbreviations-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="cw-abbreviations-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cw-abbreviations-modal-title"
+      hidden
+    >
+      <div class="abbrev-modal-card">
+        <div class="abbrev-modal-header">
+          <h2 id="cw-abbreviations-modal-title">CW Abbreviations</h2>
+          <span id="cw-abbreviations-modal-count" class="setting-unit"></span>
+        </div>
+        <p class="setting-hint" id="cw-abbreviations-modal-hint">
+          If multiple options are enabled for the same word, one is chosen at
+          random per session.
+        </p>
+        <div class="abbrev-modal-toolbar">
+          <button id="cw-abbreviations-select-all-btn" type="button">
+            Select All
+          </button>
+          <button id="cw-abbreviations-select-none-btn" type="button">
+            Select None
+          </button>
+        </div>
+        <div id="cw-abbreviations-list" class="abbrev-modal-list"></div>
+        <button
+          id="cw-abbreviations-done-btn"
+          class="abbrev-modal-done-btn primary-btn"
+          type="button"
+        >
+          Done
+        </button>
+      </div>
+    </section>
   </body>
 </html>

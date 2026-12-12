@@ -439,17 +439,28 @@ export class LongMorseIDB {
     return merged;
   }
 
-  async getDeviceSettings(userAgent = ""): Promise<DeviceSettings> {
+  async getDeviceSettings(
+    userAgent = "",
+    navigatorLanguage = "",
+  ): Promise<DeviceSettings> {
     const tx = this.db.transaction([STORE_DEVICE_SETTINGS], "readonly");
     const row = (await reqPromise(
       tx.objectStore(STORE_DEVICE_SETTINGS).get("current"),
-    )) as ({ key: string } & DeviceSettings) | undefined;
+    )) as ({ key: string } & Partial<DeviceSettings>) | undefined;
     await txDone(tx);
+    const defaults = createDefaultDeviceSettings(userAgent, navigatorLanguage);
     if (!row) {
-      return createDefaultDeviceSettings(userAgent);
+      return defaults;
     }
     const { key: _k, ...settings } = row;
-    return settings;
+    return {
+      ...defaults,
+      ...settings,
+      defaultThreadPrefs: {
+        ...defaults.defaultThreadPrefs,
+        ...(settings.defaultThreadPrefs ?? {}),
+      },
+    };
   }
 
   async saveDeviceSettings(settings: DeviceSettings): Promise<void> {

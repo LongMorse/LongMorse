@@ -1,3 +1,4 @@
+import { detectDefaultLanguage, resolveUiLocale } from "./i18n.js";
 import { PresentationSettingState } from "./timeline.js";
 import type {
   AudioBackend,
@@ -7,6 +8,7 @@ import type {
   SettingScalar,
   SettingsSchema,
   SyncedSettings,
+  ThreadPreferenceDefaults,
 } from "./types.js";
 
 /**
@@ -20,7 +22,27 @@ export function detectDefaultAudioBackend(userAgent = ""): AudioBackend {
   return isFirefox && isMobile ? "wav-audio" : "web-audio";
 }
 
-export function createDefaultDeviceSettings(userAgent = ""): DeviceSettings {
+export function createDefaultThreadPrefs(
+  navigatorLanguage = "",
+): ThreadPreferenceDefaults {
+  return {
+    language: resolveUiLocale(detectDefaultLanguage(navigatorLanguage)),
+    wpm: 20,
+    trainingSpaceEnabled: false,
+    effectiveWpm: 15,
+    additionalWordSpaceMs: 0,
+    exposeWordBeforePlaying: false,
+    wordExposeDelayMs: 150,
+    wordExposeLeadMs: 0,
+    autoAdvance: true,
+    autoAdvanceMaxUnits: 1,
+  };
+}
+
+export function createDefaultDeviceSettings(
+  userAgent = "",
+  navigatorLanguage = "",
+): DeviceSettings {
   return {
     audioBackend: detectDefaultAudioBackend(userAgent),
     volume: 0.8,
@@ -29,7 +51,58 @@ export function createDefaultDeviceSettings(userAgent = ""): DeviceSettings {
     fontSizePx: 20,
     wakeLockEnabled: true,
     activeThreadId: null,
+    defaultThreadPrefs: createDefaultThreadPrefs(navigatorLanguage),
   };
+}
+
+const STRICT_DECIMAL_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
+function clampSteppedNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  step: number,
+  fallback: number,
+  decimals = 0,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const clamped = Math.min(max, Math.max(min, value));
+  const stepped = min + Math.round((clamped - min) / step) * step;
+  const bounded = Math.min(max, Math.max(min, stepped));
+  return decimals > 0 ? Number(bounded.toFixed(decimals)) : Math.round(bounded);
+}
+
+/**
+ * Parses a numeric settings entry string, clamping to `[min, max]` on `step`
+ * increments and falling back to clamped `fallback` on empty or invalid text.
+ */
+export function parseClampedSteppedNumber(
+  raw: string,
+  min: number,
+  max: number,
+  step: number,
+  fallback: number,
+  decimals = 0,
+): number {
+  const safeFallback = clampSteppedNumber(
+    fallback,
+    min,
+    max,
+    step,
+    min,
+    decimals,
+  );
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !STRICT_DECIMAL_PATTERN.test(trimmed)) {
+    return safeFallback;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return safeFallback;
+  }
+  return clampSteppedNumber(parsed, min, max, step, safeFallback, decimals);
 }
 
 export function createDefaultSyncedSettings(): SyncedSettings {

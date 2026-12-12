@@ -31,6 +31,7 @@ import {
   detectDefaultAudioBackend,
   encodeContentVariantQuery,
   isFieldVisible,
+  parseClampedSteppedNumber,
   resolveFieldDefault,
   resolvePresentationStates,
 } from "../../src/core/storage.js";
@@ -56,8 +57,19 @@ test("storage: detectDefaultAudioBackend (Firefox + Mobile only) and settings de
     "web-audio",
   );
 
-  const dev = createDefaultDeviceSettings("Firefox/128.0 Android");
+  const dev = createDefaultDeviceSettings("Firefox/128.0 Android", "es-MX");
   assert.equal(dev.audioBackend, "wav-audio");
+  assert.equal(dev.defaultThreadPrefs.language, "es");
+  assert.equal(dev.defaultThreadPrefs.wpm, 20);
+
+  assert.equal(parseClampedSteppedNumber("25", 5, 60, 1, 20), 25);
+  assert.equal(parseClampedSteppedNumber("200", 5, 60, 1, 20), 60);
+  assert.equal(parseClampedSteppedNumber("1", 5, 60, 1, 20), 5);
+  assert.equal(parseClampedSteppedNumber("12.74", 1, 25, 0.5, 5, 1), 12.5);
+  assert.equal(parseClampedSteppedNumber("", 5, 60, 1, 20), 20);
+  assert.equal(parseClampedSteppedNumber("12abc", 5, 60, 1, 20), 20);
+  assert.equal(parseClampedSteppedNumber("bad", 5, 60, 1, Number.NaN), 5);
+  assert.equal(parseClampedSteppedNumber("9".repeat(400), 5, 60, 1, 20), 20);
 
   const synced = createDefaultSyncedSettings();
   const thread = createDefaultListeningThread({

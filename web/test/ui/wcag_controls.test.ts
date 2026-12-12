@@ -10,6 +10,7 @@ import {
 } from "../../src/core/storage.js";
 import type { ThreadRecord } from "../../src/core/types.js";
 import {
+  bindGuardedNumericSlider,
   SettingsDrawerController,
   type SettingsTabId,
 } from "../../src/ui/settings_drawer.js";
@@ -43,6 +44,7 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
     "settings-drawer",
     "threads-modal",
     "location-modal",
+    "cw-abbreviations-modal",
   ]) {
     const dlg = document.getElementById(dialogId);
     assert.ok(dlg, `Expected dialog #${dialogId}`);
@@ -92,9 +94,11 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
   assert.match(css, /\.drawer-right\s*\{[^}]*35rem/s);
 });
 
-test("wcag_controls: SettingsDrawerController renders scope headings and Clear-Data Matrix buttons", () => {
-  const { document } = loadShellDom();
+function createControllerHarness() {
+  const { document, window } = loadShellDom();
   const cleared: string[] = [];
+  const threadPatches: Array<Record<string, unknown>> = [];
+  const syncedPatches: Array<Record<string, unknown>> = [];
 
   const controller = new SettingsDrawerController(
     {
@@ -112,11 +116,18 @@ test("wcag_controls: SettingsDrawerController renders scope headings and Clear-D
         style: document.getElementById("settings-panel-style") as HTMLElement,
         sys: document.getElementById("settings-panel-sys") as HTMLElement,
       } as Record<SettingsTabId, HTMLElement>,
+      abbrevBackdrop: document.getElementById("cw-abbreviations-backdrop") as HTMLElement,
+      abbrevModal: document.getElementById("cw-abbreviations-modal") as HTMLElement,
+      abbrevModalCount: document.getElementById("cw-abbreviations-modal-count") as HTMLElement,
+      abbrevSelectAllBtn: document.getElementById("cw-abbreviations-select-all-btn") as HTMLButtonElement,
+      abbrevSelectNoneBtn: document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement,
+      abbrevList: document.getElementById("cw-abbreviations-list") as HTMLElement,
+      abbrevDoneBtn: document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement,
     },
     {
       onDeviceChange: () => {},
-      onSyncedChange: () => {},
-      onThreadChange: () => {},
+      onSyncedChange: (p) => syncedPatches.push(p as Record<string, unknown>),
+      onThreadChange: (p) => threadPatches.push(p as Record<string, unknown>),
       onThreadPluginSettingChange: () => {},
       onGlobalPluginSettingChange: () => {},
       onClearRemoteContent: () => cleared.push("remote"),
@@ -126,6 +137,11 @@ test("wcag_controls: SettingsDrawerController renders scope headings and Clear-D
       onResetDefaults: () => {},
     },
   );
+  return { document, window, controller, cleared, threadPatches, syncedPatches };
+}
+
+test("wcag_controls: SettingsDrawerController renders scope headings and Clear-Data Matrix buttons", () => {
+  const { document, controller, cleared } = createControllerHarness();
 
   controller.open(
     {
@@ -248,4 +264,172 @@ test("wcag_controls: ThreadsModalController displays conflict banner, Current wo
     sourceNames: {},
   });
   assert.equal(document.getElementById("threads-search-wrap")!.hasAttribute("hidden"), false);
+});
+
+test("wcag_controls: thread settings remain visible when thread is null and CW Abbreviations open in a second modal", () => {
+  const { document, window, controller, threadPatches, syncedPatches } =
+    createControllerHarness();
+  const device = createDefaultDeviceSettings();
+  const synced = createDefaultSyncedSettings();
+
+  controller.open(
+    {
+      device,
+      synced,
+      thread: null,
+      activePlugin: null,
+      swStatusLabel: "Active",
+    },
+    "cw",
+  );
+
+  // Thread-scoped sliders & inputs exist even when thread is null
+  const wpmSlider = document.getElementById("set-wpm") as HTMLInputElement;
+  const wpmNumber = document.getElementById("wpm-value") as HTMLInputElement;
+  assert.equal(wpmSlider.type, "range");
+  assert.equal(wpmSlider.value, "20");
+  assert.equal(wpmNumber.value, "20");
+  wpmSlider.value = "28";
+  wpmSlider.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.deepEqual(threadPatches[0], { wpm: 28 });
+
+  // Switch to Text tab: expose settings, language, and Configure button exist; no inline abbr list
+  controller.selectTab("text");
+  assert.ok(document.getElementById("set-expose-delay"));
+  assert.ok(document.getElementById("set-expose-lead"));
+  const langSelect = document.getElementById("set-language") as HTMLSelectElement;
+  assert.ok(langSelect);
+  assert.equal(document.querySelectorAll("[id^='set-cw-abbr-item-']").length, 0);
+
+  const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
+  assert.match(cfgBtn.textContent ?? "", /^Configure \(\d+\/\d+\)$/);
+  cfgBtn.click();
+
+  const abbrModal = document.getElementById("cw-abbreviations-modal") as HTMLElement;
+  assert.equal(abbrModal.hidden, false);
+  const modalItems = document.querySelectorAll("#cw-abbreviations-list input[type='checkbox']");
+  assert.ok(modalItems.length > 0);
+
+  (document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement).click();
+  assert.equal(
+    document.getElementById("cw-abbreviations-modal-count")!.textContent,
+    `0/${modalItems.length}`,
+  );
+  (document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement).click();
+  assert.equal(abbrModal.hidden, true);
+  assert.equal(syncedPatches.length, 1);
+  const abbrUpdate = (syncedPatches[0]!["cwAbbreviationsByLanguage"] as Record<string, { disabledIds: string[] }>)["en"]!;
+  assert.equal(abbrUpdate.disabledIds.length, modalItems.length);
+});
+
+test("wcag_controls: bindGuardedNumericSlider suppresses accidental touch taps and vertical scrolls", () => {
+  const { document, window } = loadShellDom();
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.min = "5";
+  slider.max = "60";
+  slider.step = "1";
+  slider.value = "20";
+  const num = document.createElement("input");
+  num.type = "text";
+  num.value = "20";
+  document.body.append(slider, num);
+
+  const emitted: number[] = [];
+  bindGuardedNumericSlider({
+    slider,
+    numberInput: num,
+    min: 5,
+    max: 60,
+    step: 1,
+    onChange: (v) => emitted.push(v),
+  });
+
+  // 1. Accidental touch tap without horizontal drag
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointerdown"), {
+      pointerType: "touch",
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+    }),
+  );
+  slider.value = "42";
+  slider.dispatchEvent(new window.Event("input"));
+  assert.equal(slider.value, "20");
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointerup"), {
+      pointerType: "touch",
+      pointerId: 1,
+      clientX: 101,
+      clientY: 100,
+    }),
+  );
+  assert.deepEqual(emitted, []);
+  assert.equal(slider.value, "20");
+
+  // 2. Vertical scroll inside drawer cancels slider move
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointerdown"), {
+      pointerType: "touch",
+      pointerId: 2,
+      clientX: 100,
+      clientY: 100,
+    }),
+  );
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointermove"), {
+      pointerType: "touch",
+      pointerId: 2,
+      clientX: 102,
+      clientY: 120,
+    }),
+  );
+  slider.value = "48";
+  slider.dispatchEvent(new window.Event("input"));
+  assert.equal(slider.value, "20");
+  assert.deepEqual(emitted, []);
+
+  // 3. Explicit horizontal touch drag (>= 10px, dx > dy) commits
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointerdown"), {
+      pointerType: "touch",
+      pointerId: 3,
+      clientX: 100,
+      clientY: 100,
+    }),
+  );
+  slider.value = "35";
+  slider.dispatchEvent(new window.Event("input"));
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointermove"), {
+      pointerType: "touch",
+      pointerId: 3,
+      clientX: 122,
+      clientY: 103,
+    }),
+  );
+  assert.equal(slider.value, "35");
+  assert.equal(num.value, "35");
+  assert.deepEqual(emitted, [35]);
+  slider.dispatchEvent(
+    Object.assign(new window.Event("pointerup"), {
+      pointerType: "touch",
+      pointerId: 3,
+      clientX: 122,
+      clientY: 103,
+    }),
+  );
+
+  // 4. Number input validates/clamps on Enter and reverts on Escape
+  num.value = "99";
+  num.dispatchEvent(Object.assign(new window.Event("keydown"), { key: "Enter" }));
+  assert.equal(num.value, "60");
+  assert.equal(slider.value, "60");
+  assert.deepEqual(emitted, [35, 60]);
+
+  num.value = "10";
+  num.dispatchEvent(Object.assign(new window.Event("keydown"), { key: "Escape" }));
+  assert.equal(num.value, "60");
+  assert.deepEqual(emitted, [35, 60]);
 });

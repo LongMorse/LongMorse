@@ -4,13 +4,17 @@ import {
   normalizeDisabledAbbreviationIds,
 } from "../core/abbreviations.js";
 import {
-  getLocale,
   formatSeparatorValidationError,
+  getLocale,
+  type AppLocale,
 } from "../core/i18n.js";
 import {
+  computeEffectiveRampSec,
   validateParagraphSeparator,
   validatePoetryLineSeparator,
+  type SeparatorValidation,
 } from "../core/morse.js";
+import { parseClampedSteppedNumber } from "../core/storage.js";
 import type {
   AudioBackend,
   BootstrapPlugin,
@@ -19,6 +23,7 @@ import type {
   SettingScalar,
   SyncedSettings,
   ThemeMode,
+  ThreadPreferenceDefaults,
   ToneShape,
 } from "../core/types.js";
 import { renderSourceSettings } from "./source_settings_renderer.js";
@@ -32,6 +37,15 @@ export interface SettingsDrawerElements {
   resetBtn: HTMLButtonElement;
   tabButtons: HTMLButtonElement[];
   panels: Record<SettingsTabId, HTMLElement>;
+  abbrevBackdrop: HTMLElement;
+  abbrevModal: HTMLElement;
+  abbrevModalTitle?: HTMLElement;
+  abbrevModalCount: HTMLElement;
+  abbrevModalHint?: HTMLElement;
+  abbrevSelectAllBtn: HTMLButtonElement;
+  abbrevSelectNoneBtn: HTMLButtonElement;
+  abbrevList: HTMLElement;
+  abbrevDoneBtn: HTMLButtonElement;
 }
 
 export interface SettingsDrawerCallbacks {
@@ -59,101 +73,541 @@ export interface SettingsDrawerState {
   swStatusLabel: string;
 }
 
-function addScopeHeading(doc: Document, parent: HTMLElement, text: string): void {
-  const h = doc.createElement("h3");
-  h.className = "scope-heading";
-  h.textContent = text;
-  parent.appendChild(h);
+export interface GuardedNumericSliderOptions {
+  slider: HTMLInputElement;
+  numberInput: HTMLInputElement;
+  min: number;
+  max: number;
+  step: number;
+  decimals?: number;
+  onChange: (value: number) => void;
 }
 
-function addNumberField(
-  doc: Document,
-  parent: HTMLElement,
-  id: string,
-  label: string,
-  value: number,
-  min: number,
-  max: number,
-  step: number,
-  onCommit: (next: number) => void,
-): void {
-  const row = doc.createElement("div");
-  row.className = "field-row";
-  const lbl = doc.createElement("label");
-  lbl.htmlFor = id;
-  lbl.textContent = label;
-  const input = doc.createElement("input");
-  input.id = id;
-  input.type = "number";
-  input.min = String(min);
-  input.max = String(max);
-  input.step = String(step);
-  input.value = String(value);
-  input.addEventListener("change", () => {
-    const num = Number(input.value);
-    if (Number.isFinite(num)) {
-      const clamped = Math.max(min, Math.min(max, num));
-      input.value = String(clamped);
-      onCommit(clamped);
+export interface GuardedNumericSliderBinding {
+  setValue(value: number): void;
+  setDisabled(disabled: boolean): void;
+}
+
+const TOUCH_DRAG_THRESHOLD_PX = 10;
+const POST_TOUCH_SUPPRESS_MS = 450;
+
+type TouchSliderMode = "idle" | "pending" | "dragging" | "cancelled";
+
+/**
+ * Pairs a range slider with a validated numeric entry box and defends against
+ * accidental touch taps or vertical scrolls moving a range slider inside a
+ * scrollable settings drawer.
+ */
+export function bindGuardedNumericSlider(
+  options: GuardedNumericSliderOptions,
+): GuardedNumericSliderBinding {
+  const { slider, numberInput, min, max, step, decimals = 0, onChange } =
+    options;
+  const doc = slider.ownerDocument;
+  let lastSyncedValue = parseClampedSteppedNumber(
+    slider.value || String(min),
+    min,
+    max,
+    step,
+    min,
+    decimals,
+  );
+  let lastSyncedText =
+    decimals > 0 ? lastSyncedValue.toFixed(decimals) : String(lastSyncedValue);
+  let touchMode: TouchSliderMode = "idle";
+  let activePointerId: number | null = null;
+  let startX = 0;
+  let startY = 0;
+  let startSliderValue = lastSyncedText;
+  let latestNativeValue = lastSyncedText;
+  let suppressUntilMs = 0;
+
+  const formatValue = (value: number): string =>
+    decimals > 0 ? value.toFixed(decimals) : String(value);
+
+  const syncDom = (value: number): void => {
+    const normalized = parseClampedSteppedNumber(
+      String(value),
+      min,
+      max,
+      step,
+      lastSyncedValue,
+      decimals,
+    );
+    const formatted = formatValue(normalized);
+    lastSyncedValue = normalized;
+    lastSyncedText = formatted;
+    if (slider.value !== formatted) {
+      slider.value = formatted;
+    }
+    if (doc.activeElement !== numberInput && numberInput.value !== formatted) {
+      numberInput.value = formatted;
+    }
+  };
+
+  const applySliderValue = (rawNum: number): void => {
+    const next = parseClampedSteppedNumber(
+      String(rawNum),
+      min,
+      max,
+      step,
+      lastSyncedValue,
+      decimals,
+    );
+    const changed = next !== lastSyncedValue;
+    syncDom(next);
+    if (numberInput.value !== lastSyncedText) {
+      numberInput.value = lastSyncedText;
+    }
+    if (changed) {
+      onChange(next);
+    }
+  };
+
+  const restoreIfSuppressed = (event?: Event): boolean => {
+    if (touchMode !== "cancelled" && performance.now() >= suppressUntilMs) {
+      return false;
+    }
+    event?.preventDefault();
+    event?.stopPropagation();
+    slider.value = startSliderValue;
+    return true;
+  };
+
+  const resetTouchState = (shouldSuppressTap: boolean): void => {
+    if (touchMode === "pending" || touchMode === "cancelled") {
+      if (shouldSuppressTap) {
+        suppressUntilMs = performance.now() + POST_TOUCH_SUPPRESS_MS;
+      }
+      slider.value = startSliderValue;
+    }
+    touchMode = "idle";
+    activePointerId = null;
+  };
+
+  slider.addEventListener("pointerdown", (rawEvent) => {
+    const ev = rawEvent as Partial<PointerEvent>;
+    if (ev.pointerType !== "touch" || slider.disabled) {
+      return;
+    }
+    activePointerId = ev.pointerId ?? 0;
+    startX = ev.clientX ?? 0;
+    startY = ev.clientY ?? 0;
+    startSliderValue = lastSyncedText;
+    latestNativeValue = slider.value || lastSyncedText;
+    touchMode = "pending";
+    suppressUntilMs = 0;
+  });
+
+  slider.addEventListener("pointermove", (rawEvent) => {
+    const ev = rawEvent as Partial<PointerEvent>;
+    if (touchMode !== "pending") {
+      return;
+    }
+    const pointerId = ev.pointerId ?? 0;
+    if (activePointerId !== null && pointerId !== activePointerId) {
+      return;
+    }
+    const dx = Math.abs((ev.clientX ?? 0) - startX);
+    const dy = Math.abs((ev.clientY ?? 0) - startY);
+    if (dy >= TOUCH_DRAG_THRESHOLD_PX && dy > dx) {
+      touchMode = "cancelled";
+      slider.value = startSliderValue;
+      suppressUntilMs = performance.now() + POST_TOUCH_SUPPRESS_MS;
+    } else if (dx >= TOUCH_DRAG_THRESHOLD_PX && dx > dy) {
+      touchMode = "dragging";
+      if (latestNativeValue !== startSliderValue) {
+        slider.value = latestNativeValue;
+        applySliderValue(Number(latestNativeValue));
+      }
     }
   });
-  row.append(lbl, input);
-  parent.appendChild(row);
+
+  slider.addEventListener("pointerup", (rawEvent) => {
+    const ev = rawEvent as Partial<PointerEvent>;
+    const pointerId = ev.pointerId ?? 0;
+    if (activePointerId !== null && pointerId !== activePointerId) {
+      return;
+    }
+    resetTouchState(true);
+  });
+
+  slider.addEventListener("pointercancel", (rawEvent) => {
+    const ev = rawEvent as Partial<PointerEvent>;
+    const pointerId = ev.pointerId ?? 0;
+    if (activePointerId !== null && pointerId !== activePointerId) {
+      return;
+    }
+    resetTouchState(true);
+  });
+
+  slider.addEventListener("input", (event) => {
+    if (touchMode === "pending") {
+      latestNativeValue = slider.value;
+      slider.value = startSliderValue;
+      return;
+    }
+    if (restoreIfSuppressed(event)) {
+      return;
+    }
+    applySliderValue(Number(slider.value));
+  });
+
+  slider.addEventListener("change", (event) => {
+    restoreIfSuppressed(event);
+  });
+
+  slider.addEventListener("click", (event) => {
+    restoreIfSuppressed(event);
+  });
+
+  const commitNumberInput = (): void => {
+    const parsed = parseClampedSteppedNumber(
+      numberInput.value,
+      min,
+      max,
+      step,
+      lastSyncedValue,
+      decimals,
+    );
+    const changed = parsed !== lastSyncedValue;
+    const formatted = formatValue(parsed);
+    lastSyncedValue = parsed;
+    lastSyncedText = formatted;
+    slider.value = formatted;
+    numberInput.value = formatted;
+    if (changed) {
+      onChange(parsed);
+    }
+  };
+
+  numberInput.addEventListener("focus", () => {
+    numberInput.select?.();
+  });
+
+  numberInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitNumberInput();
+      numberInput.blur?.();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      numberInput.value = lastSyncedText;
+      numberInput.blur?.();
+    }
+  });
+
+  numberInput.addEventListener("blur", () => {
+    commitNumberInput();
+  });
+
+  return {
+    setValue(value: number): void {
+      syncDom(value);
+    },
+    setDisabled(disabled: boolean): void {
+      slider.disabled = disabled;
+      numberInput.disabled = disabled;
+    },
+  };
 }
 
-function addCheckboxField(
-  doc: Document,
-  parent: HTMLElement,
-  id: string,
-  label: string,
-  checked: boolean,
-  onCommit: (next: boolean) => void,
-): void {
-  const row = doc.createElement("div");
-  row.className = "field-row-inline";
-  const lbl = doc.createElement("label");
-  lbl.htmlFor = id;
-  lbl.textContent = label;
-  const input = doc.createElement("input");
-  input.id = id;
-  input.type = "checkbox";
-  input.checked = checked;
-  input.addEventListener("change", () => onCommit(input.checked));
-  row.append(lbl, input);
-  parent.appendChild(row);
+interface SelectBinding {
+  labelEl: HTMLLabelElement;
+  selectEl: HTMLSelectElement;
+  setOptions(options: Array<{ value: string; label: string }>): void;
+  setValue(value: string): void;
 }
 
-function addSelectField(
-  doc: Document,
-  parent: HTMLElement,
-  id: string,
-  label: string,
-  options: Array<{ value: string; label: string }>,
-  currentValue: string,
-  onCommit: (next: string) => void,
-): void {
-  const row = doc.createElement("div");
-  row.className = "field-row";
-  const lbl = doc.createElement("label");
-  lbl.htmlFor = id;
-  lbl.textContent = label;
-  const select = doc.createElement("select");
-  select.id = id;
-  for (const o of options) {
-    const opt = doc.createElement("option");
-    opt.value = o.value;
-    opt.textContent = o.label;
-    opt.selected = o.value === currentValue;
-    select.appendChild(opt);
+interface SliderControlRow {
+  row: HTMLElement;
+  labelEl: HTMLLabelElement;
+  unitEl: HTMLElement;
+  numberInput: HTMLInputElement;
+  sliderInput: HTMLInputElement;
+  hintEl?: HTMLElement;
+  binding: GuardedNumericSliderBinding;
+  setDisabled(disabled: boolean): void;
+}
+
+interface CheckboxControlRow {
+  row: HTMLElement;
+  labelEl: HTMLLabelElement;
+  inputEl: HTMLInputElement;
+  setDisabled(disabled: boolean): void;
+}
+
+interface SeparatorControlRow {
+  labelEl: HTMLLabelElement;
+  inputEl: HTMLInputElement;
+  applyBtn: HTMLButtonElement;
+  errorEl: HTMLElement;
+  hintEl?: HTMLElement;
+  setValue(value: string): void;
+  refreshError(): void;
+}
+
+function setSelectValueSafe(selectEl: HTMLSelectElement, value: string): void {
+  for (const opt of [...selectEl.options]) {
+    opt.selected = opt.value === value;
   }
-  select.addEventListener("change", () => onCommit(select.value));
-  row.append(lbl, select);
+}
+
+function setElementDisabled(
+  container: HTMLElement,
+  controls: Array<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>,
+  disabled: boolean,
+): void {
+  for (const el of controls) {
+    el.disabled = disabled;
+  }
+  container.classList.toggle("setting-row-disabled", disabled);
+}
+
+function createScopeHeading(doc: Document, parent: HTMLElement): HTMLElement {
+  const h = doc.createElement("h3");
+  h.className = "scope-heading";
+  parent.appendChild(h);
+  return h;
+}
+
+function createGuardedSliderRow(
+  doc: Document,
+  parent: HTMLElement,
+  opts: {
+    sliderId: string;
+    numberId: string;
+    numberAriaLabel: string;
+    min: number;
+    max: number;
+    step: number;
+    decimals?: number;
+    unit: string;
+    withHint?: boolean;
+    onChange: (value: number) => void;
+  },
+): SliderControlRow {
+  const row = doc.createElement("div");
+  row.className = "setting-row";
+
+  const labelLine = doc.createElement("div");
+  labelLine.className = "setting-label-line";
+
+  const labelEl = doc.createElement("label");
+  labelEl.htmlFor = opts.sliderId;
+
+  const numGroup = doc.createElement("span");
+  numGroup.className = "setting-number-group";
+
+  const numberInput = doc.createElement("input");
+  numberInput.id = opts.numberId;
+  numberInput.type = "text";
+  numberInput.inputMode = opts.decimals && opts.decimals > 0 ? "decimal" : "numeric";
+  numberInput.className = "setting-number-input";
+  numberInput.setAttribute("aria-label", opts.numberAriaLabel);
+
+  const unitEl = doc.createElement("span");
+  unitEl.className = "setting-unit";
+  unitEl.textContent = opts.unit;
+
+  numGroup.append(numberInput, unitEl);
+  labelLine.append(labelEl, numGroup);
+
+  const sliderInput = doc.createElement("input");
+  sliderInput.id = opts.sliderId;
+  sliderInput.type = "range";
+  sliderInput.min = String(opts.min);
+  sliderInput.max = String(opts.max);
+  sliderInput.step = String(opts.step);
+  sliderInput.value = String(opts.min);
+
+  row.append(labelLine, sliderInput);
+
+  let hintEl: HTMLElement | undefined;
+  if (opts.withHint) {
+    hintEl = doc.createElement("p");
+    hintEl.className = "setting-hint";
+    hintEl.hidden = true;
+    row.appendChild(hintEl);
+  }
+
   parent.appendChild(row);
+
+  const binding = bindGuardedNumericSlider({
+    slider: sliderInput,
+    numberInput,
+    min: opts.min,
+    max: opts.max,
+    step: opts.step,
+    ...(opts.decimals !== undefined ? { decimals: opts.decimals } : {}),
+    onChange: opts.onChange,
+  });
+
+  return {
+    row,
+    labelEl,
+    unitEl,
+    numberInput,
+    sliderInput,
+    ...(hintEl ? { hintEl } : {}),
+    binding,
+    setDisabled(disabled: boolean): void {
+      binding.setDisabled(disabled);
+      row.classList.toggle("setting-row-disabled", disabled);
+    },
+  };
+}
+
+function createSelectRow(
+  doc: Document,
+  parent: HTMLElement,
+  id: string,
+  options: Array<{ value: string; label: string }>,
+  onChange: (value: string) => void,
+): SelectBinding {
+  const row = doc.createElement("div");
+  row.className = "setting-row setting-inline-select";
+
+  const labelEl = doc.createElement("label");
+  labelEl.htmlFor = id;
+
+  const selectEl = doc.createElement("select");
+  selectEl.id = id;
+
+  const populate = (items: Array<{ value: string; label: string }>): void => {
+    const selectedVal = [...selectEl.options].find((o) => o.selected)?.value;
+    selectEl.textContent = "";
+    for (const item of items) {
+      const opt = doc.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.label;
+      if (item.value === selectedVal) {
+        opt.selected = true;
+      }
+      selectEl.appendChild(opt);
+    }
+  };
+  populate(options);
+
+  selectEl.addEventListener("change", () => {
+    const selectedOpt = [...selectEl.options].find((o) => o.selected);
+    const val = selectedOpt ? selectedOpt.value : selectEl.value;
+    onChange(val);
+  });
+
+  row.append(labelEl, selectEl);
+  parent.appendChild(row);
+
+  return {
+    labelEl,
+    selectEl,
+    setOptions: populate,
+    setValue(value: string): void {
+      setSelectValueSafe(selectEl, value);
+    },
+  };
+}
+
+function createCheckboxRow(
+  doc: Document,
+  parent: HTMLElement,
+  id: string,
+  extraRowClass: string | null,
+  onChange: (checked: boolean) => void,
+): CheckboxControlRow {
+  const row = doc.createElement("div");
+  row.className = extraRowClass
+    ? `setting-row ${extraRowClass}`
+    : "setting-row";
+
+  const labelWrap = doc.createElement("label");
+  labelWrap.className = "setting-inline-toggle";
+  labelWrap.htmlFor = id;
+
+  const inputEl = doc.createElement("input");
+  inputEl.id = id;
+  inputEl.type = "checkbox";
+
+  const labelEl = doc.createElement("span") as unknown as HTMLLabelElement;
+  inputEl.addEventListener("change", () => onChange(inputEl.checked));
+
+  labelWrap.append(inputEl, labelEl);
+  row.appendChild(labelWrap);
+  parent.appendChild(row);
+
+  return {
+    row,
+    labelEl,
+    inputEl,
+    setDisabled(disabled: boolean): void {
+      inputEl.disabled = disabled;
+      row.classList.toggle("setting-row-disabled", disabled);
+    },
+  };
 }
 
 export class SettingsDrawerController {
   private activeTab: SettingsTabId = "cw";
   private state: SettingsDrawerState | null = null;
+  private currentLocale: AppLocale = getLocale("en");
+  private modalBoxes: Array<{ id: string; checkbox: HTMLInputElement }> = [];
+  private modalLang = "en";
+
+  // CW panel controls
+  private readonly cwThreadHeading: HTMLElement;
+  private readonly cwSyncedHeading: HTMLElement;
+  private readonly cwDeviceHeading: HTMLElement;
+  private readonly wpmControl: SliderControlRow;
+  private readonly trainingSpaceControl: CheckboxControlRow;
+  private readonly effectiveWpmControl: SliderControlRow;
+  private readonly extraWordSpaceControl: SliderControlRow;
+  private readonly pitchControl: SliderControlRow;
+  private readonly toneShapeControl: SelectBinding;
+  private readonly toneRampControl: SliderControlRow;
+  private readonly audioBackendControl: SelectBinding;
+  private readonly volumeControl: SliderControlRow;
+
+  // Text panel controls
+  private readonly textThreadHeading: HTMLElement;
+  private readonly textSyncedHeading: HTMLElement;
+  private readonly wordExposeDelayControl: SliderControlRow;
+  private readonly exposeBeforeControl: CheckboxControlRow;
+  private readonly exposeLeadControl: SliderControlRow;
+  private readonly languageControl: SelectBinding;
+  private readonly autoAdvanceRow: HTMLElement;
+  private readonly autoAdvanceCheck: HTMLInputElement;
+  private readonly autoAdvanceLabel: HTMLElement;
+  private readonly autoAdvanceMaxGroup: HTMLElement;
+  private readonly autoAdvanceMaxLabel: HTMLElement;
+  private readonly autoAdvanceMaxInput: HTMLInputElement;
+  private readonly autoAdvanceUnitEl: HTMLElement;
+  private readonly autoAdvanceHintEl: HTMLElement;
+  private readonly paragraphSepControl: SeparatorControlRow;
+  private readonly poetrySepControl: SeparatorControlRow;
+  private readonly cwAbbrevRow: HTMLElement;
+  private readonly cwAbbrevToggleCheck: HTMLInputElement;
+  private readonly cwAbbrevToggleLabel: HTMLElement;
+  private readonly cwAbbrevConfigureBtn: HTMLButtonElement;
+  private readonly cwAbbrevShowControl: CheckboxControlRow;
+  private readonly cwAbbrevUnsupportedEl: HTMLElement;
+
+  // Style panel controls
+  private readonly styleDeviceHeading: HTMLElement;
+  private readonly themeControl: SelectBinding;
+  private readonly fontFamilyControl: SelectBinding;
+  private readonly fontSizeControl: SliderControlRow;
+  private readonly wakeLockControl: CheckboxControlRow;
+
+  // Sys panel controls
+  private readonly sysDeviceHeading: HTMLElement;
+  private readonly swStatusLine: HTMLElement;
+  private readonly sysButtons: {
+    clearRemote: { btn: HTMLButtonElement; help: HTMLElement };
+    clearLocal: { btn: HTMLButtonElement; help: HTMLElement };
+    resetAll: { btn: HTMLButtonElement; help: HTMLElement };
+    exportDiag: { btn: HTMLButtonElement; help: HTMLElement };
+  };
 
   constructor(
     private readonly el: SettingsDrawerElements,
@@ -162,12 +616,529 @@ export class SettingsDrawerController {
     this.el.closeBtn.addEventListener("click", () => this.close());
     this.el.backdrop.addEventListener("click", () => this.close());
     this.el.resetBtn.addEventListener("click", () => this.cb.onResetDefaults());
+
     for (const btn of this.el.tabButtons) {
       btn.addEventListener("click", () => {
         const tab = btn.dataset["settingsTab"] as SettingsTabId | undefined;
         if (tab) this.selectTab(tab);
       });
     }
+
+    this.el.abbrevBackdrop.addEventListener("click", () =>
+      this.commitAndCloseAbbrevModal(),
+    );
+    this.el.abbrevModal.addEventListener("click", (event) => {
+      if (event.target === this.el.abbrevModal) {
+        this.commitAndCloseAbbrevModal();
+      }
+    });
+    this.el.abbrevDoneBtn.addEventListener("click", () =>
+      this.commitAndCloseAbbrevModal(),
+    );
+    this.el.abbrevSelectAllBtn.addEventListener("click", () => {
+      for (const box of this.modalBoxes) box.checkbox.checked = true;
+      this.updateAbbrevModalCount();
+    });
+    this.el.abbrevSelectNoneBtn.addEventListener("click", () => {
+      for (const box of this.modalBoxes) box.checkbox.checked = false;
+      this.updateAbbrevModalCount();
+    });
+
+    const cwPanel = this.el.panels.cw;
+    const cwDoc = cwPanel.ownerDocument;
+    cwPanel.textContent = "";
+    this.cwThreadHeading = createScopeHeading(cwDoc, cwPanel);
+    this.wpmControl = createGuardedSliderRow(cwDoc, cwPanel, {
+      sliderId: "set-wpm",
+      numberId: "wpm-value",
+      numberAriaLabel: "Speed in WPM",
+      min: 5,
+      max: 60,
+      step: 1,
+      unit: "WPM",
+      onChange: (wpm) => this.cb.onThreadChange({ wpm }),
+    });
+    this.trainingSpaceControl = createCheckboxRow(
+      cwDoc,
+      cwPanel,
+      "set-training-space",
+      null,
+      (trainingSpaceEnabled) =>
+        this.cb.onThreadChange({ trainingSpaceEnabled }),
+    );
+    this.effectiveWpmControl = createGuardedSliderRow(cwDoc, cwPanel, {
+      sliderId: "set-eff-wpm",
+      numberId: "effective-wpm-value",
+      numberAriaLabel: "Effective WPM",
+      min: 5,
+      max: 60,
+      step: 1,
+      unit: "WPM",
+      withHint: true,
+      onChange: (effectiveWpm) => this.cb.onThreadChange({ effectiveWpm }),
+    });
+    this.extraWordSpaceControl = createGuardedSliderRow(cwDoc, cwPanel, {
+      sliderId: "set-extra-word-space",
+      numberId: "additional-word-space-value",
+      numberAriaLabel: "Additional word space in ms",
+      min: 0,
+      max: 3000,
+      step: 50,
+      unit: "ms",
+      onChange: (additionalWordSpaceMs) =>
+        this.cb.onThreadChange({ additionalWordSpaceMs }),
+    });
+
+    this.cwSyncedHeading = createScopeHeading(cwDoc, cwPanel);
+    this.pitchControl = createGuardedSliderRow(cwDoc, cwPanel, {
+      sliderId: "set-pitch",
+      numberId: "pitch-value",
+      numberAriaLabel: "Pitch in Hz",
+      min: 300,
+      max: 1200,
+      step: 10,
+      unit: "Hz",
+      onChange: (pitchHz) => this.cb.onSyncedChange({ pitchHz }),
+    });
+    this.toneShapeControl = createSelectRow(
+      cwDoc,
+      cwPanel,
+      "set-tone-shape",
+      [
+        { value: "sine", label: "Pure Sine" },
+        { value: "warm", label: "Warm" },
+        { value: "rich", label: "Rich" },
+      ],
+      (val) => this.cb.onSyncedChange({ toneShape: val as ToneShape }),
+    );
+    this.toneRampControl = createGuardedSliderRow(cwDoc, cwPanel, {
+      sliderId: "set-ramp-ms",
+      numberId: "tone-ramp-value",
+      numberAriaLabel: "Tone rise/fall duration in ms",
+      min: 1,
+      max: 25,
+      step: 0.5,
+      decimals: 1,
+      unit: "ms",
+      withHint: true,
+      onChange: (toneRampMs) => this.cb.onSyncedChange({ toneRampMs }),
+    });
+
+    this.cwDeviceHeading = createScopeHeading(cwDoc, cwPanel);
+    this.audioBackendControl = createSelectRow(
+      cwDoc,
+      cwPanel,
+      "set-audio-backend",
+      [
+        { value: "web-audio", label: "Web Audio API (AudioContext)" },
+        { value: "wav-audio", label: "Buffered Audio (<audio> WAV)" },
+      ],
+      (val) => this.cb.onDeviceChange({ audioBackend: val as AudioBackend }),
+    );
+    this.volumeControl = createGuardedSliderRow(cwDoc, cwPanel, {
+      sliderId: "set-volume-pct",
+      numberId: "volume-value",
+      numberAriaLabel: "Volume percentage",
+      min: 0,
+      max: 100,
+      step: 1,
+      unit: "%",
+      onChange: (pct) => this.cb.onDeviceChange({ volume: pct / 100 }),
+    });
+
+    // Build Text tab once
+    const textPanel = this.el.panels.text;
+    const textDoc = textPanel.ownerDocument;
+    textPanel.textContent = "";
+    this.textThreadHeading = createScopeHeading(textDoc, textPanel);
+    this.wordExposeDelayControl = createGuardedSliderRow(textDoc, textPanel, {
+      sliderId: "set-expose-delay",
+      numberId: "word-expose-delay-value",
+      numberAriaLabel: "Word expose delay in ms",
+      min: 0,
+      max: 2000,
+      step: 25,
+      unit: "ms",
+      onChange: (wordExposeDelayMs) =>
+        this.cb.onThreadChange({ wordExposeDelayMs }),
+    });
+    this.exposeBeforeControl = createCheckboxRow(
+      textDoc,
+      textPanel,
+      "set-expose-before",
+      null,
+      (exposeWordBeforePlaying) =>
+        this.cb.onThreadChange({ exposeWordBeforePlaying }),
+    );
+    this.exposeLeadControl = createGuardedSliderRow(textDoc, textPanel, {
+      sliderId: "set-expose-lead",
+      numberId: "expose-lead-value",
+      numberAriaLabel: "Expose lead in ms",
+      min: 0,
+      max: 2000,
+      step: 25,
+      unit: "ms",
+      onChange: (wordExposeLeadMs) =>
+        this.cb.onThreadChange({ wordExposeLeadMs }),
+    });
+    this.languageControl = createSelectRow(
+      textDoc,
+      textPanel,
+      "set-language",
+      [
+        { value: "en", label: "English" },
+        { value: "es", label: "Español" },
+      ],
+      (language) => this.cb.onThreadChange({ language }),
+    );
+
+    // Auto-Advance row
+    this.autoAdvanceRow = textDoc.createElement("div");
+    this.autoAdvanceRow.className = "setting-row";
+    const autoTopLine = textDoc.createElement("div");
+    autoTopLine.className = "setting-label-line";
+    const autoToggleWrap = textDoc.createElement("label");
+    autoToggleWrap.className = "setting-inline-toggle";
+    autoToggleWrap.htmlFor = "set-auto-advance";
+    this.autoAdvanceCheck = textDoc.createElement("input");
+    this.autoAdvanceCheck.id = "set-auto-advance";
+    this.autoAdvanceCheck.type = "checkbox";
+    this.autoAdvanceLabel = textDoc.createElement("span");
+    autoToggleWrap.append(this.autoAdvanceCheck, this.autoAdvanceLabel);
+
+    this.autoAdvanceMaxGroup = textDoc.createElement("span");
+    this.autoAdvanceMaxGroup.className = "setting-number-group";
+    this.autoAdvanceMaxLabel = textDoc.createElement("span");
+    this.autoAdvanceMaxLabel.className = "setting-unit";
+    this.autoAdvanceMaxInput = textDoc.createElement("input");
+    this.autoAdvanceMaxInput.id = "set-auto-advance-max";
+    this.autoAdvanceMaxInput.type = "text";
+    this.autoAdvanceMaxInput.inputMode = "numeric";
+    this.autoAdvanceMaxInput.className = "setting-number-input";
+    this.autoAdvanceUnitEl = textDoc.createElement("span");
+    this.autoAdvanceUnitEl.className = "setting-unit";
+    this.autoAdvanceMaxGroup.append(
+      this.autoAdvanceMaxLabel,
+      this.autoAdvanceMaxInput,
+      this.autoAdvanceUnitEl,
+    );
+    autoTopLine.append(autoToggleWrap, this.autoAdvanceMaxGroup);
+    this.autoAdvanceHintEl = textDoc.createElement("p");
+    this.autoAdvanceHintEl.className = "setting-hint";
+    this.autoAdvanceRow.append(autoTopLine, this.autoAdvanceHintEl);
+    textPanel.appendChild(this.autoAdvanceRow);
+
+    this.autoAdvanceCheck.addEventListener("change", () =>
+      this.cb.onThreadChange({ autoAdvance: this.autoAdvanceCheck.checked }),
+    );
+    const commitAutoMax = (): void => {
+      const current = this.getEffectiveThreadPrefs()?.autoAdvanceMaxUnits ?? 1;
+      const next = parseClampedSteppedNumber(
+        this.autoAdvanceMaxInput.value,
+        0,
+        50,
+        1,
+        current,
+      );
+      this.autoAdvanceMaxInput.value = String(next);
+      if (next !== current) {
+        this.cb.onThreadChange({ autoAdvanceMaxUnits: next });
+      }
+    };
+    this.autoAdvanceMaxInput.addEventListener("focus", () =>
+      this.autoAdvanceMaxInput.select?.(),
+    );
+    this.autoAdvanceMaxInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitAutoMax();
+        this.autoAdvanceMaxInput.blur?.();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        const current = this.getEffectiveThreadPrefs()?.autoAdvanceMaxUnits ?? 1;
+        this.autoAdvanceMaxInput.value = String(current);
+        this.autoAdvanceMaxInput.blur?.();
+      }
+    });
+    this.autoAdvanceMaxInput.addEventListener("blur", commitAutoMax);
+
+    // Synced Text controls
+    this.textSyncedHeading = createScopeHeading(textDoc, textPanel);
+    this.paragraphSepControl = this.createSeparatorControl(
+      textDoc,
+      textPanel,
+      "set-para-sep",
+      "set-para-sep-apply",
+      true,
+      validateParagraphSeparator,
+      "paragraph",
+      (paragraphSeparator) => this.cb.onSyncedChange({ paragraphSeparator }),
+    );
+    this.poetrySepControl = this.createSeparatorControl(
+      textDoc,
+      textPanel,
+      "set-poetry-sep",
+      "set-poetry-sep-apply",
+      false,
+      validatePoetryLineSeparator,
+      "poetry",
+      (poetryLineSeparator) =>
+        this.cb.onSyncedChange({ poetryLineSeparator }),
+    );
+
+    // CW Abbreviations toggle + Configure button (opens 2nd modal) + Show abbreviated sub-toggle
+    this.cwAbbrevRow = textDoc.createElement("div");
+    this.cwAbbrevRow.className = "setting-row";
+    const abbrevLine = textDoc.createElement("div");
+    abbrevLine.className = "setting-label-line";
+    const abbrevToggleLabel = textDoc.createElement("label");
+    abbrevToggleLabel.className = "setting-inline-toggle";
+    abbrevToggleLabel.htmlFor = "set-cw-abbr-lang-enabled";
+    this.cwAbbrevToggleCheck = textDoc.createElement("input");
+    this.cwAbbrevToggleCheck.id = "set-cw-abbr-lang-enabled";
+    this.cwAbbrevToggleCheck.type = "checkbox";
+    this.cwAbbrevToggleLabel = textDoc.createElement("span");
+    abbrevToggleLabel.append(
+      this.cwAbbrevToggleCheck,
+      this.cwAbbrevToggleLabel,
+    );
+    this.cwAbbrevConfigureBtn = textDoc.createElement("button");
+    this.cwAbbrevConfigureBtn.id = "cw-abbreviations-configure-btn";
+    this.cwAbbrevConfigureBtn.type = "button";
+    this.cwAbbrevConfigureBtn.className = "setting-action-btn";
+    abbrevLine.append(abbrevToggleLabel, this.cwAbbrevConfigureBtn);
+    this.cwAbbrevRow.appendChild(abbrevLine);
+
+    this.cwAbbrevShowControl = createCheckboxRow(
+      textDoc,
+      this.cwAbbrevRow,
+      "set-cw-abbr-show",
+      "setting-subtoggle",
+      (cwAbbreviationsShowInTranscript) =>
+        this.cb.onSyncedChange({ cwAbbreviationsShowInTranscript }),
+    );
+    this.cwAbbrevUnsupportedEl = textDoc.createElement("p");
+    this.cwAbbrevUnsupportedEl.id = "cw-abbreviations-unsupported";
+    this.cwAbbrevUnsupportedEl.className = "setting-hint";
+    this.cwAbbrevUnsupportedEl.hidden = true;
+    this.cwAbbrevRow.appendChild(this.cwAbbrevUnsupportedEl);
+    textPanel.appendChild(this.cwAbbrevRow);
+
+    this.cwAbbrevToggleCheck.addEventListener("change", () => {
+      const st = this.state;
+      if (!st) return;
+      const lang = this.getActiveLanguage(st);
+      const current = st.synced.cwAbbreviationsByLanguage[lang] ?? {
+        enabled: true,
+        disabledIds: [],
+      };
+      this.cb.onSyncedChange({
+        cwAbbreviationsByLanguage: {
+          ...st.synced.cwAbbreviationsByLanguage,
+          [lang]: { ...current, enabled: this.cwAbbrevToggleCheck.checked },
+        },
+      });
+    });
+    this.cwAbbrevConfigureBtn.addEventListener("click", () =>
+      this.openAbbrevModal(),
+    );
+
+    // Style panel
+    const stylePanel = this.el.panels.style;
+    const styleDoc = stylePanel.ownerDocument;
+    stylePanel.textContent = "";
+    this.styleDeviceHeading = createScopeHeading(styleDoc, stylePanel);
+    this.themeControl = createSelectRow(
+      styleDoc,
+      stylePanel,
+      "set-theme",
+      [
+        { value: "system", label: "System" },
+        { value: "dark", label: "Dark" },
+        { value: "light", label: "Light" },
+      ],
+      (val) => this.cb.onDeviceChange({ theme: val as ThemeMode }),
+    );
+    this.fontFamilyControl = createSelectRow(
+      styleDoc,
+      stylePanel,
+      "set-font-family",
+      [
+        { value: "ui-monospace, monospace", label: "Monospace" },
+        { value: "system-ui, sans-serif", label: "Sans-serif" },
+        { value: "Georgia, serif", label: "Serif" },
+      ],
+      (fontFamily) => this.cb.onDeviceChange({ fontFamily }),
+    );
+    this.fontSizeControl = createGuardedSliderRow(styleDoc, stylePanel, {
+      sliderId: "set-font-size",
+      numberId: "font-size-value",
+      numberAriaLabel: "Font size in pixels",
+      min: 14,
+      max: 36,
+      step: 1,
+      unit: "px",
+      onChange: (fontSizePx) => this.cb.onDeviceChange({ fontSizePx }),
+    });
+    this.wakeLockControl = createCheckboxRow(
+      styleDoc,
+      stylePanel,
+      "set-wake-lock",
+      null,
+      (wakeLockEnabled) => this.cb.onDeviceChange({ wakeLockEnabled }),
+    );
+
+    // Sys panel
+    const sysPanel = this.el.panels.sys;
+    const sysDoc = sysPanel.ownerDocument;
+    sysPanel.textContent = "";
+    this.sysDeviceHeading = createScopeHeading(sysDoc, sysPanel);
+    this.swStatusLine = sysDoc.createElement("p");
+    this.swStatusLine.className = "field-help";
+    sysPanel.appendChild(this.swStatusLine);
+    const actions = sysDoc.createElement("div");
+    actions.className = "card-list";
+    const makeSysCard = (
+      id: string,
+      fn: () => void,
+    ): { btn: HTMLButtonElement; help: HTMLElement } => {
+      const card = sysDoc.createElement("div");
+      card.className = "card-item";
+      const btn = sysDoc.createElement("button");
+      btn.id = id;
+      btn.type = "button";
+      btn.addEventListener("click", fn);
+      const help = sysDoc.createElement("p");
+      help.className = "field-help";
+      card.append(btn, help);
+      actions.appendChild(card);
+      return { btn, help };
+    };
+    this.sysButtons = {
+      clearRemote: makeSysCard("sys-clear-remote-btn", () =>
+        this.cb.onClearRemoteContent(),
+      ),
+      clearLocal: makeSysCard("sys-clear-local-btn", () =>
+        this.cb.onClearLocalImports(),
+      ),
+      resetAll: makeSysCard("sys-reset-all-btn", () =>
+        this.cb.onResetAllLocalData(),
+      ),
+      exportDiag: makeSysCard("sys-export-diag-btn", () =>
+        this.cb.onExportDiagnostics(),
+      ),
+    };
+    sysPanel.appendChild(actions);
+  }
+
+  private createSeparatorControl(
+    doc: Document,
+    parent: HTMLElement,
+    inputId: string,
+    applyId: string,
+    withHint: boolean,
+    validate: (raw: string) => SeparatorValidation,
+    kind: "paragraph" | "poetry",
+    onApply: (val: string) => void,
+  ): SeparatorControlRow {
+    const row = doc.createElement("div");
+    row.className = "setting-row";
+    const labelEl = doc.createElement("label");
+    labelEl.htmlFor = inputId;
+
+    const group = doc.createElement("div");
+    group.className = "inline-input-group";
+    const inputEl = doc.createElement("input");
+    inputEl.id = inputId;
+    inputEl.type = "text";
+    inputEl.maxLength = 16;
+    const applyBtn = doc.createElement("button");
+    applyBtn.id = applyId;
+    applyBtn.type = "button";
+    group.append(inputEl, applyBtn);
+
+    const errorEl = doc.createElement("p");
+    errorEl.className = "field-error";
+    errorEl.hidden = true;
+
+    row.append(labelEl, group);
+    let hintEl: HTMLElement | undefined;
+    if (withHint) {
+      hintEl = doc.createElement("p");
+      hintEl.className = "setting-hint";
+      row.appendChild(hintEl);
+    }
+    row.appendChild(errorEl);
+    parent.appendChild(row);
+
+    const setErr = (msg: string | null): void => {
+      if (msg) {
+        errorEl.textContent = msg;
+        errorEl.hidden = false;
+        inputEl.setAttribute("aria-invalid", "true");
+      } else {
+        errorEl.textContent = "";
+        errorEl.hidden = true;
+        inputEl.removeAttribute("aria-invalid");
+      }
+    };
+
+    const apply = (): void => {
+      const validation = validate(inputEl.value);
+      if (!validation.valid) {
+        setErr(formatSeparatorValidationError(validation, this.currentLocale, kind));
+        return;
+      }
+      setErr(null);
+      onApply(inputEl.value.trim());
+    };
+
+    inputEl.addEventListener("input", () => {
+      const validation = validate(inputEl.value);
+      setErr(
+        validation.valid
+          ? null
+          : formatSeparatorValidationError(validation, this.currentLocale, kind),
+      );
+    });
+    inputEl.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        apply();
+      }
+    });
+    applyBtn.addEventListener("click", apply);
+
+    return {
+      labelEl,
+      inputEl,
+      applyBtn,
+      errorEl,
+      ...(hintEl ? { hintEl } : {}),
+      setValue(val: string): void {
+        if (doc.activeElement !== inputEl) {
+          inputEl.value = val;
+          setErr(null);
+        }
+      },
+      refreshError: () => {
+        if (!errorEl.hidden) {
+          const v = validate(inputEl.value);
+          setErr(v.valid ? null : formatSeparatorValidationError(v, this.currentLocale, kind));
+        }
+      },
+    };
+  }
+
+  private getEffectiveThreadPrefs(): ThreadPreferenceDefaults | null {
+    const st = this.state;
+    if (!st) return null;
+    return st.thread ?? st.device.defaultThreadPrefs;
+  }
+
+  private getActiveLanguage(st: SettingsDrawerState): string {
+    return st.thread?.language ?? st.device.defaultThreadPrefs.language;
   }
 
   open(state: SettingsDrawerState, tab: SettingsTabId = this.activeTab): void {
@@ -175,19 +1146,30 @@ export class SettingsDrawerController {
     this.el.drawer.hidden = false;
     this.el.backdrop.hidden = false;
     this.selectTab(tab);
+    this.syncControls(state);
     this.el.closeBtn.focus();
   }
 
   update(state: SettingsDrawerState): void {
     this.state = state;
-    if (!this.el.drawer.hidden) {
-      this.renderActiveTab();
+    this.syncControls(state);
+    if (!this.el.drawer.hidden && this.activeTab === "src") {
+      this.renderSourceTab(this.el.panels.src, state);
     }
   }
 
   close(): void {
+    this.dismissAbbrevModal();
     this.el.drawer.hidden = true;
     this.el.backdrop.hidden = true;
+  }
+
+  isOpen(): boolean {
+    return !this.el.drawer.hidden;
+  }
+
+  isAbbrevModalOpen(): boolean {
+    return !this.el.abbrevModal.hidden;
   }
 
   selectTab(tab: SettingsTabId): void {
@@ -201,336 +1183,318 @@ export class SettingsDrawerController {
     >) {
       panel.hidden = key !== tab;
     }
-    this.renderActiveTab();
+    if (this.state && tab === "src") {
+      this.renderSourceTab(this.el.panels.src, this.state);
+    }
   }
 
-  private renderActiveTab(): void {
+  private syncControls(st: SettingsDrawerState): void {
+    const prefs = st.thread ?? st.device.defaultThreadPrefs;
+    const lang = prefs.language;
+    const locale = getLocale(lang);
+    this.currentLocale = locale;
+    const t = locale.staticText;
+
+    // Scope headings
+    this.cwThreadHeading.textContent = t["scope-thread"] ?? "This thread";
+    this.textThreadHeading.textContent = t["scope-thread"] ?? "This thread";
+    this.cwSyncedHeading.textContent = t["scope-synced"] ?? "Synced";
+    this.textSyncedHeading.textContent = t["scope-synced"] ?? "Synced";
+    this.cwDeviceHeading.textContent = t["scope-device"] ?? "This device";
+    this.styleDeviceHeading.textContent = t["scope-device"] ?? "This device";
+    this.sysDeviceHeading.textContent = t["scope-device"] ?? "This device";
+
+    // CW tab labels + values
+    this.wpmControl.labelEl.textContent = t["cw-speed-label"] ?? "Speed";
+    this.wpmControl.binding.setValue(prefs.wpm);
+    this.trainingSpaceControl.labelEl.textContent =
+      t["cw-training-space-label"] ?? "Add training space";
+    this.trainingSpaceControl.inputEl.checked = prefs.trainingSpaceEnabled;
+
+    this.effectiveWpmControl.labelEl.textContent =
+      t["cw-effective-wpm-label"] ?? "Effective WPM";
+    this.effectiveWpmControl.binding.setValue(prefs.effectiveWpm);
+    this.effectiveWpmControl.setDisabled(!prefs.trainingSpaceEnabled);
+    if (this.effectiveWpmControl.hintEl) {
+      if (!prefs.trainingSpaceEnabled || prefs.effectiveWpm < prefs.wpm) {
+        this.effectiveWpmControl.hintEl.textContent = "";
+        this.effectiveWpmControl.hintEl.hidden = true;
+      } else {
+        this.effectiveWpmControl.hintEl.textContent =
+          prefs.effectiveWpm > prefs.wpm
+            ? locale.settings.effectiveWpmCapped(prefs.wpm)
+            : locale.settings.effectiveWpmMatches(prefs.wpm);
+        this.effectiveWpmControl.hintEl.hidden = false;
+      }
+    }
+
+    this.extraWordSpaceControl.labelEl.textContent =
+      t["cw-additional-word-space-label"] ?? "Additional word space";
+    this.extraWordSpaceControl.binding.setValue(prefs.additionalWordSpaceMs);
+    this.extraWordSpaceControl.setDisabled(!prefs.trainingSpaceEnabled);
+
+    this.pitchControl.labelEl.textContent = t["cw-pitch-label"] ?? "Pitch";
+    this.pitchControl.binding.setValue(st.synced.pitchHz);
+
+    this.toneShapeControl.labelEl.textContent =
+      t["cw-tone-shape-label"] ?? "Tone Shape";
+    this.toneShapeControl.setOptions([
+      { value: "sine", label: t["cw-tone-sine"] ?? "Pure Sine" },
+      { value: "warm", label: t["cw-tone-warm"] ?? "Warm" },
+      { value: "rich", label: t["cw-tone-rich"] ?? "Rich" },
+    ]);
+    this.toneShapeControl.setValue(st.synced.toneShape);
+
+    this.toneRampControl.labelEl.textContent =
+      t["cw-tone-ramp-label"] ?? "Tone rise/fall duration";
+    this.toneRampControl.binding.setValue(st.synced.toneRampMs);
+    if (this.toneRampControl.hintEl) {
+      const effectiveMs =
+        computeEffectiveRampSec(st.synced.toneRampMs / 1000, prefs.wpm) * 1000;
+      if (effectiveMs < st.synced.toneRampMs - 1e-6) {
+        this.toneRampControl.hintEl.textContent = locale.settings.toneRampCap(
+          effectiveMs.toFixed(1),
+          prefs.wpm,
+        );
+        this.toneRampControl.hintEl.hidden = false;
+      } else {
+        this.toneRampControl.hintEl.textContent = "";
+        this.toneRampControl.hintEl.hidden = true;
+      }
+    }
+
+    this.audioBackendControl.labelEl.textContent =
+      t["cw-audio-engine-label"] ?? "Audio Engine";
+    this.audioBackendControl.setOptions([
+      {
+        value: "web-audio",
+        label: t["cw-audio-web"] ?? "Web Audio API (AudioContext)",
+      },
+      {
+        value: "wav-audio",
+        label: t["cw-audio-wav"] ?? "Buffered Audio (<audio> WAV)",
+      },
+    ]);
+    this.audioBackendControl.setValue(st.device.audioBackend);
+
+    this.volumeControl.labelEl.textContent = t["cw-volume-label"] ?? "Volume";
+    this.volumeControl.binding.setValue(Math.round(st.device.volume * 100));
+
+    // Text tab labels + values
+    this.wordExposeDelayControl.labelEl.textContent =
+      t["text-word-expose-delay-label"] ?? "Word Expose Delay";
+    this.wordExposeDelayControl.binding.setValue(prefs.wordExposeDelayMs);
+
+    this.exposeBeforeControl.labelEl.textContent =
+      t["text-show-word-first-label"] ?? "Show word first";
+    this.exposeBeforeControl.inputEl.checked = prefs.exposeWordBeforePlaying;
+
+    this.exposeLeadControl.labelEl.textContent =
+      t["text-lead-label"] ?? "Lead";
+    this.exposeLeadControl.binding.setValue(prefs.wordExposeLeadMs);
+    this.exposeLeadControl.setDisabled(!prefs.exposeWordBeforePlaying);
+
+    this.languageControl.labelEl.textContent =
+      t["text-language-label"] ?? "Language";
+    this.languageControl.setValue(prefs.language);
+
+    this.autoAdvanceLabel.textContent =
+      t["text-auto-advance-label"] ?? "Auto-Advance";
+    this.autoAdvanceCheck.checked = prefs.autoAdvance;
+    this.autoAdvanceMaxLabel.textContent =
+      t["text-auto-advance-max-label"] ?? "Max";
+    this.autoAdvanceUnitEl.textContent =
+      t["text-auto-advance-unit"] ?? "units";
+    this.autoAdvanceHintEl.textContent =
+      t["text-auto-advance-hint"] ?? "0 = no limit; total units per Play press.";
+    if (this.el.panels.text.ownerDocument.activeElement !== this.autoAdvanceMaxInput) {
+      this.autoAdvanceMaxInput.value = String(prefs.autoAdvanceMaxUnits);
+    }
+    setElementDisabled(
+      this.autoAdvanceMaxGroup,
+      [this.autoAdvanceMaxInput],
+      !prefs.autoAdvance,
+    );
+
+    this.paragraphSepControl.labelEl.textContent =
+      t["text-paragraph-sep-label"] ?? "Paragraph Separator";
+    this.paragraphSepControl.applyBtn.textContent =
+      t["text-paragraph-sep-apply"] ?? "Apply";
+    if (this.paragraphSepControl.hintEl) {
+      this.paragraphSepControl.hintEl.textContent =
+        t["text-paragraph-sep-hint"] ?? "";
+    }
+    this.paragraphSepControl.setValue(st.synced.paragraphSeparator);
+    this.paragraphSepControl.refreshError();
+
+    this.poetrySepControl.labelEl.textContent =
+      t["text-poetry-sep-label"] ?? "Poetry Line Separator";
+    this.poetrySepControl.applyBtn.textContent =
+      t["text-poetry-sep-apply"] ?? "Apply";
+    this.poetrySepControl.setValue(st.synced.poetryLineSeparator);
+    this.poetrySepControl.refreshError();
+
+    // CW Abbreviations controls
+    this.cwAbbrevToggleLabel.textContent =
+      t["text-cw-abbreviations-label"] ?? "CW Abbreviations";
+    this.cwAbbrevShowControl.labelEl.textContent =
+      t["text-cw-abbreviations-show-label"] ?? "Show abbreviated text";
+    this.cwAbbrevUnsupportedEl.textContent =
+      t["text-cw-abbreviations-unsupported"] ??
+      "No built-in CW abbreviations for this language.";
+
+    const supported = hasCwAbbreviationCatalog(lang);
+    const catalog = supported ? getCwAbbreviationCatalog(lang) : [];
+    const abbrCfg = st.synced.cwAbbreviationsByLanguage[lang] ?? {
+      enabled: true,
+      disabledIds: [],
+    };
+    const disabledIds = supported
+      ? normalizeDisabledAbbreviationIds(abbrCfg.disabledIds, lang)
+      : [];
+    const enabledCount = Math.max(0, catalog.length - disabledIds.length);
+    this.cwAbbrevToggleCheck.checked = supported ? abbrCfg.enabled : false;
+    this.cwAbbrevToggleCheck.disabled = !supported;
+    this.cwAbbrevConfigureBtn.disabled = !supported;
+    this.cwAbbrevConfigureBtn.textContent = locale.settings.configureAbbrevLabel(
+      enabledCount,
+      catalog.length,
+    );
+    this.cwAbbrevShowControl.inputEl.checked =
+      st.synced.cwAbbreviationsShowInTranscript;
+    this.cwAbbrevShowControl.setDisabled(!supported || !abbrCfg.enabled);
+    this.cwAbbrevUnsupportedEl.hidden = supported;
+
+    // Style controls
+    this.themeControl.labelEl.textContent = t["style-theme-label"] ?? "Theme";
+    this.themeControl.setOptions([
+      { value: "system", label: t["style-theme-system"] ?? "System" },
+      { value: "dark", label: t["style-theme-dark"] ?? "Dark" },
+      { value: "light", label: t["style-theme-light"] ?? "Light" },
+    ]);
+    this.themeControl.setValue(st.device.theme);
+
+    this.fontFamilyControl.labelEl.textContent =
+      t["style-font-family-label"] ?? "Font Family";
+    this.fontFamilyControl.setOptions([
+      { value: "ui-monospace, monospace", label: t["style-font-mono"] ?? "Monospace" },
+      { value: "system-ui, sans-serif", label: t["style-font-sans"] ?? "Sans-serif" },
+      { value: "Georgia, serif", label: t["style-font-serif"] ?? "Serif" },
+    ]);
+    this.fontFamilyControl.setValue(st.device.fontFamily);
+
+    this.fontSizeControl.labelEl.textContent =
+      t["style-font-size-label"] ?? "Font Size";
+    this.fontSizeControl.binding.setValue(st.device.fontSizePx);
+
+    this.wakeLockControl.labelEl.textContent =
+      t["sys-wake-lock-label"] ?? "Keep screen awake while playing";
+    this.wakeLockControl.inputEl.checked = st.device.wakeLockEnabled;
+
+    // Sys controls
+    this.swStatusLine.textContent = `Offline service worker: ${st.swStatusLabel}`;
+    this.sysButtons.clearRemote.btn.textContent =
+      t["sys-clear-remote-btn"] ?? "Clear Remote Content";
+    this.sysButtons.clearRemote.help.textContent =
+      "Removes server-downloaded texts and catalogs while keeping your local imports, threads, and settings.";
+    this.sysButtons.clearLocal.btn.textContent =
+      t["sys-clear-local-btn"] ?? "Clear Local Imports";
+    this.sysButtons.clearLocal.help.textContent =
+      "Removes files imported from this device and their local-only threads.";
+    this.sysButtons.resetAll.btn.textContent =
+      t["sys-reset-state-btn"] ?? "Reset All Local Data";
+    this.sysButtons.resetAll.help.textContent =
+      "Clears all offline data, threads, and device settings from this browser.";
+    this.sysButtons.exportDiag.btn.textContent =
+      t["sys-export-diag-btn"] ?? "Export Diagnostics";
+    this.sysButtons.exportDiag.help.textContent =
+      "Downloads sanitized diagnostic information (recent non-2xx request statuses and device config; no secrets).";
+  }
+
+  private openAbbrevModal(): void {
     const st = this.state;
     if (!st) return;
-    const panel = this.el.panels[this.activeTab];
-    const doc = panel.ownerDocument;
-    panel.textContent = "";
+    const lang = this.getActiveLanguage(st);
+    if (!hasCwAbbreviationCatalog(lang)) return;
 
-    if (this.activeTab === "cw") {
-      this.renderCwTab(doc, panel, st);
-    } else if (this.activeTab === "text") {
-      this.renderTextTab(doc, panel, st);
-    } else if (this.activeTab === "src") {
-      this.renderSourceTab(panel, st);
-    } else if (this.activeTab === "style") {
-      this.renderStyleTab(doc, panel, st);
-    } else {
-      this.renderSysTab(doc, panel, st);
-    }
-  }
-
-  private renderCwTab(
-    doc: Document,
-    panel: HTMLElement,
-    st: SettingsDrawerState,
-  ): void {
-    if (st.thread) {
-      addScopeHeading(doc, panel, "This thread");
-      addNumberField(
-        doc,
-        panel,
-        "set-wpm",
-        "Character speed (WPM)",
-        st.thread.wpm,
-        5,
-        50,
-        1,
-        (wpm) => this.cb.onThreadChange({ wpm }),
-      );
-      addCheckboxField(
-        doc,
-        panel,
-        "set-training-space",
-        "Farnsworth spacing (slower effective WPM)",
-        st.thread.trainingSpaceEnabled,
-        (trainingSpaceEnabled) =>
-          this.cb.onThreadChange({ trainingSpaceEnabled }),
-      );
-      addNumberField(
-        doc,
-        panel,
-        "set-eff-wpm",
-        "Effective WPM",
-        st.thread.effectiveWpm,
-        5,
-        50,
-        1,
-        (effectiveWpm) => this.cb.onThreadChange({ effectiveWpm }),
-      );
-      addNumberField(
-        doc,
-        panel,
-        "set-extra-word-space",
-        "Extra word spacing (ms)",
-        st.thread.additionalWordSpaceMs,
-        0,
-        3000,
-        50,
-        (additionalWordSpaceMs) =>
-          this.cb.onThreadChange({ additionalWordSpaceMs }),
-      );
-    }
-
-    addScopeHeading(doc, panel, "Synced");
-    addNumberField(
-      doc,
-      panel,
-      "set-pitch",
-      "Tone pitch (Hz)",
-      st.synced.pitchHz,
-      300,
-      1200,
-      10,
-      (pitchHz) => this.cb.onSyncedChange({ pitchHz }),
-    );
-    addSelectField(
-      doc,
-      panel,
-      "set-tone-shape",
-      "Tone shape",
-      [
-        { value: "sine", label: "Pure sine" },
-        { value: "warm", label: "Warm" },
-        { value: "rich", label: "Rich" },
-      ],
-      st.synced.toneShape,
-      (val) => this.cb.onSyncedChange({ toneShape: val as ToneShape }),
-    );
-    addNumberField(
-      doc,
-      panel,
-      "set-ramp-ms",
-      "Keying edge ramp (ms)",
-      st.synced.toneRampMs,
-      2,
-      25,
-      1,
-      (toneRampMs) => this.cb.onSyncedChange({ toneRampMs }),
-    );
-
-    addScopeHeading(doc, panel, "This device");
-    addSelectField(
-      doc,
-      panel,
-      "set-audio-backend",
-      "Audio engine",
-      [
-        { value: "web-audio", label: "Web Audio oscillator" },
-        { value: "wav-audio", label: "WAV HTMLAudio (Mobile Firefox fallback)" },
-      ],
-      st.device.audioBackend,
-      (val) =>
-        this.cb.onDeviceChange({ audioBackend: val as AudioBackend }),
-    );
-    addNumberField(
-      doc,
-      panel,
-      "set-volume-pct",
-      "Volume (%)",
-      Math.round(st.device.volume * 100),
-      0,
-      100,
-      5,
-      (pct) => this.cb.onDeviceChange({ volume: pct / 100 }),
-    );
-  }
-
-  private renderTextTab(
-    doc: Document,
-    panel: HTMLElement,
-    st: SettingsDrawerState,
-  ): void {
-    if (st.thread) {
-      addScopeHeading(doc, panel, "This thread");
-      addSelectField(
-        doc,
-        panel,
-        "set-language",
-        "Reading language",
-        [
-          { value: "en", label: "English (en)" },
-          { value: "es", label: "Español (es)" },
-        ],
-        st.thread.language,
-        (language) => this.cb.onThreadChange({ language }),
-      );
-      addCheckboxField(
-        doc,
-        panel,
-        "set-expose-before",
-        "Show word before playing",
-        st.thread.exposeWordBeforePlaying,
-        (exposeWordBeforePlaying) =>
-          this.cb.onThreadChange({ exposeWordBeforePlaying }),
-      );
-      addNumberField(
-        doc,
-        panel,
-        "set-expose-delay",
-        "Word reveal delay (ms)",
-        st.thread.wordExposeDelayMs,
-        0,
-        2000,
-        25,
-        (wordExposeDelayMs) => this.cb.onThreadChange({ wordExposeDelayMs }),
-      );
-      addNumberField(
-        doc,
-        panel,
-        "set-expose-lead",
-        "Word reveal lead (ms)",
-        st.thread.wordExposeLeadMs,
-        0,
-        2000,
-        25,
-        (wordExposeLeadMs) => this.cb.onThreadChange({ wordExposeLeadMs }),
-      );
-      addCheckboxField(
-        doc,
-        panel,
-        "set-auto-advance",
-        "Auto-advance to next section",
-        st.thread.autoAdvance,
-        (autoAdvance) => this.cb.onThreadChange({ autoAdvance }),
-      );
-      addNumberField(
-        doc,
-        panel,
-        "set-auto-advance-max",
-        "Max auto-advance sections",
-        st.thread.autoAdvanceMaxUnits,
-        1,
-        50,
-        1,
-        (autoAdvanceMaxUnits) =>
-          this.cb.onThreadChange({ autoAdvanceMaxUnits }),
-      );
-    }
-
-    addScopeHeading(doc, panel, "Synced");
-    const addSeparatorField = (
-      id: string,
-      label: string,
-      val: string,
-      kind: "paragraph" | "poetry",
-      onCommit: (next: string) => void,
-    ): void => {
-      const row = doc.createElement("div");
-      row.className = "field-row";
-      const lbl = doc.createElement("label");
-      lbl.htmlFor = id;
-      lbl.textContent = label;
-      const input = doc.createElement("input");
-      input.id = id;
-      input.type = "text";
-      input.maxLength = 16;
-      input.value = val;
-      const err = doc.createElement("p");
-      err.className = "field-error";
-      err.hidden = true;
-      input.addEventListener("change", () => {
-        const validation =
-          kind === "paragraph"
-            ? validateParagraphSeparator(input.value)
-            : validatePoetryLineSeparator(input.value);
-        if (!validation.valid) {
-          err.textContent = formatSeparatorValidationError(
-            validation,
-            getLocale(st.thread?.language ?? "en"),
-            kind,
-          );
-          err.hidden = false;
-          return;
-        }
-        err.hidden = true;
-        onCommit(input.value.trim());
-      });
-      row.append(lbl, input, err);
-      panel.appendChild(row);
+    const catalog = getCwAbbreviationCatalog(lang);
+    const abbrCfg = st.synced.cwAbbreviationsByLanguage[lang] ?? {
+      enabled: true,
+      disabledIds: [],
     };
-
-    addSeparatorField(
-      "set-para-sep",
-      "Paragraph Morse separator",
-      st.synced.paragraphSeparator,
-      "paragraph",
-      (paragraphSeparator) =>
-        this.cb.onSyncedChange({ paragraphSeparator }),
+    const disabledSet = new Set(
+      normalizeDisabledAbbreviationIds(abbrCfg.disabledIds, lang),
     );
-    addSeparatorField(
-      "set-poetry-sep",
-      "Poetry line Morse separator",
-      st.synced.poetryLineSeparator,
-      "poetry",
-      (poetryLineSeparator) =>
-        this.cb.onSyncedChange({ poetryLineSeparator }),
-    );
+    const doc = this.el.abbrevList.ownerDocument;
+    const items: HTMLElement[] = [];
+    const boxes: Array<{ id: string; checkbox: HTMLInputElement }> = [];
 
-    addCheckboxField(
-      doc,
-      panel,
-      "set-cw-abbr-show",
-      "Show expanded form for CW abbreviations in transcript",
-      st.synced.cwAbbreviationsShowInTranscript,
-      (cwAbbreviationsShowInTranscript) =>
-        this.cb.onSyncedChange({ cwAbbreviationsShowInTranscript }),
-    );
+    for (const entry of catalog) {
+      const label = doc.createElement("label");
+      label.className = "abbrev-modal-item";
+      const checkbox = doc.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = !disabledSet.has(entry.id);
+      checkbox.addEventListener("change", () => this.updateAbbrevModalCount());
+      const span = doc.createElement("span");
+      span.textContent = `${entry.word} \u2192 ${entry.abbrev}`;
+      label.append(checkbox, span);
+      items.push(label);
+      boxes.push({ id: entry.id, checkbox });
+    }
 
-    const lang = st.thread?.language ?? "en";
-    if (hasCwAbbreviationCatalog(lang)) {
+    this.modalLang = lang;
+    this.modalBoxes = boxes;
+    this.el.abbrevList.replaceChildren(...items);
+    this.el.abbrevList.scrollTop = 0;
+    this.updateAbbrevModalCount();
+
+    this.el.abbrevBackdrop.hidden = false;
+    this.el.abbrevModal.hidden = false;
+    this.el.abbrevDoneBtn.focus();
+  }
+
+  private updateAbbrevModalCount(): void {
+    const total = this.modalBoxes.length;
+    let enabled = 0;
+    for (const box of this.modalBoxes) {
+      if (box.checkbox.checked) enabled += 1;
+    }
+    this.el.abbrevModalCount.textContent = `${enabled}/${total}`;
+  }
+
+  private dismissAbbrevModal(): void {
+    this.el.abbrevBackdrop.hidden = true;
+    this.el.abbrevModal.hidden = true;
+    this.modalBoxes = [];
+    this.el.abbrevList.textContent = "";
+  }
+
+  commitAndCloseAbbrevModal(): void {
+    if (!this.isAbbrevModalOpen()) {
+      return;
+    }
+    const st = this.state;
+    const lang = this.modalLang;
+    const uncheckedIds = this.modalBoxes
+      .filter((b) => !b.checkbox.checked)
+      .map((b) => b.id);
+    const nextDisabled = normalizeDisabledAbbreviationIds(uncheckedIds, lang);
+    this.dismissAbbrevModal();
+
+    if (st) {
       const current = st.synced.cwAbbreviationsByLanguage[lang] ?? {
         enabled: true,
         disabledIds: [],
       };
-      addCheckboxField(
-        doc,
-        panel,
-        "set-cw-abbr-lang-enabled",
-        `Enable CW prosigns/abbreviations (${lang})`,
-        current.enabled,
-        (enabled) =>
-          this.cb.onSyncedChange({
-            cwAbbreviationsByLanguage: {
-              ...st.synced.cwAbbreviationsByLanguage,
-              [lang]: { ...current, enabled },
-            },
-          }),
-      );
-      if (current.enabled) {
-        const catalog = getCwAbbreviationCatalog(lang);
-        const disabledSet = new Set(
-          normalizeDisabledAbbreviationIds(current.disabledIds, lang),
-        );
-        for (const item of catalog) {
-          addCheckboxField(
-            doc,
-            panel,
-            `set-cw-abbr-item-${item.id}`,
-            `${item.word} (${item.abbrev})`,
-            !disabledSet.has(item.id),
-            (active) => {
-              const nextSet = new Set(disabledSet);
-              if (active) nextSet.delete(item.id);
-              else nextSet.add(item.id);
-              this.cb.onSyncedChange({
-                cwAbbreviationsByLanguage: {
-                  ...st.synced.cwAbbreviationsByLanguage,
-                  [lang]: {
-                    enabled: true,
-                    disabledIds: [...nextSet],
-                  },
-                },
-              });
-            },
-          );
-        }
-      }
+      this.cb.onSyncedChange({
+        cwAbbreviationsByLanguage: {
+          ...st.synced.cwAbbreviationsByLanguage,
+          [lang]: { enabled: current.enabled, disabledIds: nextDisabled },
+        },
+      });
     }
+    this.cwAbbrevConfigureBtn.focus();
   }
 
   private renderSourceTab(
@@ -538,10 +1502,15 @@ export class SettingsDrawerController {
     st: SettingsDrawerState,
   ): void {
     const doc = panel.ownerDocument;
+    panel.textContent = "";
+    const lang = this.getActiveLanguage(st);
+    const locale = getLocale(lang);
     if (!st.thread || !st.activePlugin) {
       const p = doc.createElement("p");
       p.className = "field-help";
-      p.textContent = "Open a reading to configure its Source settings.";
+      p.textContent =
+        locale.staticText["src-empty-state"] ??
+        "Open a reading to configure its Source settings.";
       panel.appendChild(p);
       return;
     }
@@ -561,121 +1530,5 @@ export class SettingsDrawerController {
       onGlobalSettingChange: (key, val) =>
         this.cb.onGlobalPluginSettingChange(st.activePlugin!.id, key, val),
     });
-  }
-
-  private renderStyleTab(
-    doc: Document,
-    panel: HTMLElement,
-    st: SettingsDrawerState,
-  ): void {
-    addScopeHeading(doc, panel, "This device");
-    addSelectField(
-      doc,
-      panel,
-      "set-theme",
-      "Theme",
-      [
-        { value: "system", label: "System default" },
-        { value: "dark", label: "Dark" },
-        { value: "light", label: "Light" },
-      ],
-      st.device.theme,
-      (val) => this.cb.onDeviceChange({ theme: val as ThemeMode }),
-    );
-    addSelectField(
-      doc,
-      panel,
-      "set-font-family",
-      "Transcript font",
-      [
-        { value: "system-ui, sans-serif", label: "System Sans" },
-        { value: "Georgia, serif", label: "Serif" },
-        { value: "ui-monospace, monospace", label: "Monospace" },
-      ],
-      st.device.fontFamily,
-      (fontFamily) => this.cb.onDeviceChange({ fontFamily }),
-    );
-    addNumberField(
-      doc,
-      panel,
-      "set-font-size",
-      "Font size (px)",
-      st.device.fontSizePx,
-      14,
-      36,
-      1,
-      (fontSizePx) => this.cb.onDeviceChange({ fontSizePx }),
-    );
-    addCheckboxField(
-      doc,
-      panel,
-      "set-wake-lock",
-      "Keep screen awake during playback",
-      st.device.wakeLockEnabled,
-      (wakeLockEnabled) => this.cb.onDeviceChange({ wakeLockEnabled }),
-    );
-  }
-
-  private renderSysTab(
-    doc: Document,
-    panel: HTMLElement,
-    st: SettingsDrawerState,
-  ): void {
-    addScopeHeading(doc, panel, "This device");
-
-    const swLine = doc.createElement("p");
-    swLine.className = "field-help";
-    swLine.textContent = `Offline service worker: ${st.swStatusLabel}`;
-    panel.appendChild(swLine);
-
-    const actions = doc.createElement("div");
-    actions.className = "card-list";
-
-    const addAction = (
-      id: string,
-      label: string,
-      help: string,
-      fn: () => void,
-    ): void => {
-      const card = doc.createElement("div");
-      card.className = "card-item";
-      const btn = doc.createElement("button");
-      btn.id = id;
-      btn.type = "button";
-      btn.textContent = label;
-      btn.addEventListener("click", fn);
-      const p = doc.createElement("p");
-      p.className = "field-help";
-      p.textContent = help;
-      card.append(btn, p);
-      actions.appendChild(card);
-    };
-
-    addAction(
-      "sys-clear-remote-btn",
-      "Clear downloaded content",
-      "Removes server-downloaded texts and catalogs while keeping your local imports, threads, and settings.",
-      () => this.cb.onClearRemoteContent(),
-    );
-    addAction(
-      "sys-clear-local-btn",
-      "Clear local imports",
-      "Removes files imported from this device and their local-only threads.",
-      () => this.cb.onClearLocalImports(),
-    );
-    addAction(
-      "sys-reset-all-btn",
-      "Reset all local data",
-      "Clears all offline data, threads, and device settings from this browser.",
-      () => this.cb.onResetAllLocalData(),
-    );
-    addAction(
-      "sys-export-diag-btn",
-      "Export diagnostics JSON",
-      "Downloads sanitized diagnostic information (recent non-2xx request statuses and device config; no secrets).",
-      () => this.cb.onExportDiagnostics(),
-    );
-
-    panel.appendChild(actions);
   }
 }
