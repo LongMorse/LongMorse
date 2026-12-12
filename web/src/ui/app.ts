@@ -155,7 +155,6 @@ export class LongMorseApp {
         prevUnitBtn: byId(doc, "prev-unit-btn"),
         nextUnitBtn: byId(doc, "next-unit-btn"),
         locationLabel: byId(doc, "location-label"),
-        threadsLabel: byId(doc, "threads-label"),
         wakeLockBadge: byId(doc, "wake-lock-badge"),
         authBanner: byId(doc, "auth-banner"),
         authBannerMessage: byId(doc, "auth-banner-message"),

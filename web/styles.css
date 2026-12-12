@@ -156,13 +156,6 @@ input[type="checkbox"] {
   gap: 0.25rem;
 }
 
-.threads-pill {
-  max-width: 12rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Banners */
 #banner-stack {
   display: flex;
@@ -312,6 +305,16 @@ input[type="checkbox"] {
   color: var(--fg-muted);
 }
 
+.thread-progress {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-weight: 600;
+}
+
 .mute-badge {
   color: var(--warn-fg);
   background: var(--warn-bg);
@@ -324,11 +327,23 @@ input[type="checkbox"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 0.45rem;
   padding: 0.55rem 0.65rem;
   background: var(--bg-elevated);
   border-top: 1px solid var(--border);
+}
+
+#threads-btn {
+  min-width: 52px;
+  padding: 0 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#unit-start-btn {
+  margin-right: auto;
 }
 
 /* Drawers & modals */
@@ -409,8 +424,7 @@ input[type="checkbox"] {
   gap: 0.9rem;
 }
 
-.nav-tabs,
-.settings-tabs {
+.nav-tabs {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
@@ -418,6 +432,22 @@ input[type="checkbox"] {
   padding: 0.4rem 0.6rem;
   border-bottom: 1px solid var(--border);
   background: var(--bg-subtle);
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.settings-tabs button[role="tab"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.9rem;
 }
 
 .nav-tab[aria-selected="true"],
@@ -435,6 +465,9 @@ input[type="checkbox"] {
 }
 
 @media (min-width: 640px) {
+  .drawer-right {
+    width: min(100vw, 35rem);
+  }
   .tab-label-short {
     display: none;
   }

@@ -68,6 +68,7 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
 
   // Non-gesture semantic button alternatives exist for every transport action
   for (const btnId of [
+    "threads-btn",
     "unit-start-btn",
     "prev-sentence-btn",
     "play-pause-btn",
@@ -79,6 +80,16 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
     assert.ok(btn);
     assert.equal(btn.tagName.toLowerCase(), "button");
   }
+
+  // Threads button uses a bookmark SVG in #bottom-controls (far lower-left) and is removed from #top-bar
+  const topBar = document.getElementById("top-bar")!;
+  assert.equal(topBar.querySelector("#threads-btn"), null);
+  const bottomControls = document.getElementById("bottom-controls")!;
+  const bottomButtons = [...bottomControls.querySelectorAll("button")];
+  assert.equal(bottomButtons[0]?.id, "threads-btn");
+  assert.ok(bottomButtons[0]?.querySelector("svg path"));
+  assert.match(css, /\.settings-tabs\s*\{[^}]*display:\s*flex/s);
+  assert.match(css, /\.drawer-right\s*\{[^}]*35rem/s);
 });
 
 test("wcag_controls: SettingsDrawerController renders scope headings and Clear-Data Matrix buttons", () => {

@@ -23,7 +23,6 @@ export interface PlayerViewElements {
   prevUnitBtn: HTMLButtonElement;
   nextUnitBtn: HTMLButtonElement;
   locationLabel: HTMLElement;
-  threadsLabel: HTMLElement;
   wakeLockBadge: HTMLElement;
   authBanner: HTMLElement;
   authBannerMessage: HTMLElement;
@@ -118,7 +117,8 @@ export class PlayerView {
         ? `${workTitle} — ${unitTitle}`
         : workTitle
       : "Choose reading";
-    this.el.threadsLabel.textContent = threadName || "Threads";
+    this.el.threadProgress.textContent = threadName;
+    this.el.threadProgress.hidden = !threadName;
     this.el.prevUnitBtn.disabled = !hasPrevUnit;
     this.el.nextUnitBtn.disabled = !hasNextUnit;
   }
