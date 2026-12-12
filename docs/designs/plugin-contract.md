@@ -97,7 +97,7 @@ Every `server plugin` listens on HTTP/1.1 inside its container on an `internal: 
 *   Public-fetching `server plugin` services (for instance, Standard Ebooks allowlisted strictly to `standardebooks.org`) must enforce a bounded LRU disk cache, `singleflight` request deduplication, respectful `User-Agent`, and per-user rate limits.
 *   Any future plugin accepting user-supplied remote URLs must enforce post-DNS SSRF blocking (rejecting loopback, RFC1918, link-local/metadata `169.254.0.0/16`, and IPv6 ULA on the initial lookup and every redirect hop).
 
-*(Future third-party per-user upstream OAuth routes `/v1/auth/*` are specified separately in [Plugin Upstream OAuth & Keyring Encryption](./plugin-upstream-oauth.md).)*
+*(Future third-party per-user upstream OAuth routes `/v1/auth/*` are specified separately in [Plugin Upstream OAuth & Keyring Encryption](./plugin-upstream-oauth.md), and planned optional `capabilities.help` / `GET /v1/help` user documentation is specified in [In-App Help & Plugin Documentation](./help-and-documentation.md).)*
 
 --------------------------------------------------------------------------------
 

@@ -363,6 +363,7 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
 *   **Planned Before Open Registration:**
     *   Google OAuth2/OIDC via `auth_identities`, opt-in open public self-registration, SMTP verification/recovery separation, and default plugin tiering per [Open Public Self-Registration Plan](../plans/open-self-registration.md).
     *   Optional `:ro` `alerts.json` webhook/SMTP alerting alongside Web Admin UI ([Admin Web UI](./admin-web-ui.md)) for operational alert response.
+    *   Complete user-level **Help & About** built from `docs/user/guide*.md` and plugin `GET /v1/help` via `longmorse-tck` with eager offline caching per [In-App Help & Plugin Documentation](./help-and-documentation.md).
     *   Stabilized `Plugin Contract v1` tag, automated WCAG CI checks, self-hosting/`systemd` guides, tag-triggered multi-architecture release binaries, and bumping `web/sw.js` `SHELL_CACHE` (`longmorse-shell-<tag>`) to match release tags whenever shell assets change.
 *   **Considered, Not Currently Scheduled:**
     *   **Third-Party Plugin Upstream OAuth & Keyring Encryption:** Adopt [Plugin Upstream OAuth & Keyring Encryption](./plugin-upstream-oauth.md) when needed for plugin upstream credentials or `mfa_factors`.

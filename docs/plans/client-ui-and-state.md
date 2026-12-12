@@ -132,7 +132,7 @@ Reuses the same `role="dialog" aria-modal="true"` backdrop, `Escape` handling, a
 2.  **Sources:** Top-level list of remote Sources (showing `"temporarily unavailable"` when status != `"ready"`, never wiping cached books) plus **Import Local File**.
 3.  **Account & Sync:** Sign in / sign out, password self-service, sync status (silent offline).
 4.  **Admin:** *(Omitted in initial Phase 5 implementation; added alongside `/admin/` routes when implementing [Admin Web UI](../designs/admin-web-ui.md), rendered when `principal.role === "admin"`.)*
-5.  **Help & About:** Keyboard shortcuts, WCAG bug-report instructions, MIT license.
+5.  **Help & About:** Offline user documentation compiled from `docs/user/guide*.md` + eagerly cached plugin `GET /v1/help` in collapsible mobile-first `<details>` sections (pre-open-registration gate per [In-App Help & Plugin Documentation](../designs/help-and-documentation.md)), WCAG bug-report instructions, MIT license.
 
 ### 5-Tab Responsive Settings Drawer
 Uses pure CSS `<span class="drawer-tab-short">` / `<span class="drawer-tab-long">` labels (`display: none` toggling so screen readers read only the active label), `overflow: hidden; text-overflow: ellipsis;` truncation safety, `@media (min-width: 640px)` widening `#settings-drawer` (`min(100vw, 560px)`) with `flex: 1 1 auto`, and uniform **`This thread`**, **`Synced`**, and **`This device`** headings inside tabs:

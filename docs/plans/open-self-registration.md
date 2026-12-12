@@ -9,7 +9,7 @@
 
 ## Purpose & Target Posture
 
-Closed self-hosted deployments operate with admin-provisioned accounts (`longmorse admin user create`), whereas offering LongMorse publicly (for example, at `longmorse.net`) requires open self-registration before opening public signups. This plan keeps core interfaces compatible from the initial implementation while isolating open-registration workflows, SMTP delivery, and anti-abuse controls from initial code commits.
+Closed self-hosted deployments operate with admin-provisioned accounts (`longmorse admin user create`), whereas offering LongMorse publicly (for example, at `longmorse.net`) requires open self-registration before opening public signups. Before enabling open public registration, **Help & About** must also ship complete user-level documentation compiled from `docs/user/guide*.md` plus authorized plugin `GET /v1/help` docs per [In-App Help & Plugin Documentation](../designs/help-and-documentation.md). This plan keeps core interfaces compatible from the initial implementation while isolating open-registration workflows, SMTP delivery, and anti-abuse controls from initial code commits.
 
 --------------------------------------------------------------------------------
 
