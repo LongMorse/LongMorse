@@ -1,5 +1,6 @@
 import { resolveSessionAbbreviations } from "../core/abbreviations.js";
 import { MAX_DOCUMENT_JSON_BYTES } from "../core/constants.js";
+import { getLocale } from "../core/i18n.js";
 import {
   advanceReveal,
   beginScrub,
@@ -384,6 +385,7 @@ export class LongMorseApp {
     await this.idb.sweepOrphanedStaging();
     await this.reloadFromIDB();
     this.applyThemeAndTypography();
+    this.applyLocale();
 
     this.wakeLock = createWakeLockController((status) => {
       if (this.deviceSettings.wakeLockEnabled && status === "denied") {
@@ -475,6 +477,49 @@ export class LongMorseApp {
     if (vp) {
       vp.style.fontFamily = this.deviceSettings.fontFamily;
     }
+  }
+
+  private applyLocale(language?: string): void {
+    const lang =
+      language ??
+      this.getActiveThread()?.currentThread.language ??
+      this.deviceSettings.defaultThreadPrefs.language;
+    const locale = getLocale(lang);
+    this.doc.documentElement.lang = locale.langCode;
+
+    for (const el of this.doc.querySelectorAll<HTMLElement>("[data-i18n]")) {
+      const key = el.dataset["i18n"];
+      if (!key) continue;
+      const val = locale.staticText[key];
+      if (val !== undefined) {
+        el.textContent = val;
+      }
+    }
+    for (const el of this.doc.querySelectorAll<HTMLElement>(
+      "[data-i18n-aria-label]",
+    )) {
+      const key = el.dataset["i18nAriaLabel"];
+      if (!key) continue;
+      const val = locale.staticAriaLabels[key];
+      if (val !== undefined) {
+        el.setAttribute("aria-label", val);
+      }
+    }
+    for (const el of this.doc.querySelectorAll<HTMLInputElement>(
+      "[data-i18n-placeholder]",
+    )) {
+      const key = el.dataset["i18nPlaceholder"];
+      if (!key) continue;
+      const val = locale.staticPlaceholders[key];
+      if (val !== undefined) {
+        el.placeholder = val;
+      }
+    }
+
+    this.playerView.setLocale(locale);
+    this.navDrawer.setLocale(locale);
+    this.threadsModal.setLocale(locale);
+    this.locationPicker.setLocale(locale);
   }
 
   private async refreshBootstrapAndSync(): Promise<void> {
@@ -702,6 +747,7 @@ export class LongMorseApp {
   }
 
   private async loadActiveThreadDocument(): Promise<void> {
+    this.applyLocale();
     const active = this.getActiveThread();
     if (!active) {
       this.activeDocument = null;
@@ -1212,6 +1258,10 @@ export class LongMorseApp {
 
     const active = this.getActiveThread();
     if (!active) {
+      if (patch.language !== undefined) {
+        this.applyLocale(patch.language);
+        this.renderPlayer();
+      }
       this.refreshOpenDrawers();
       return;
     }
@@ -1235,6 +1285,7 @@ export class LongMorseApp {
       );
     }
     if (patch.language !== undefined) {
+      this.applyLocale(patch.language);
       this.rebuildTimeline(false);
     }
     this.renderPlayer();
@@ -1759,6 +1810,7 @@ export class LongMorseApp {
     if (this.getActiveThread()) {
       await this.updateActiveThread(createDefaultThreadPrefs(navLang));
     }
+    this.applyLocale();
   }
 
   private handleExportDiagnostics(): void {

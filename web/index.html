@@ -19,13 +19,14 @@
     <script type="module" src="./js/main.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#transcript-viewport">Skip to transcript</a>
+    <a class="skip-link" href="#transcript-viewport" data-i18n="skip-link">Skip to transcript</a>
 
     <header id="top-bar">
       <button
         id="menu-btn"
         type="button"
         aria-label="Open navigation menu"
+        data-i18n-aria-label="nav-menu-btn"
         aria-controls="nav-drawer"
         aria-expanded="false"
       >
@@ -37,10 +38,11 @@
         type="button"
         class="location-btn"
         aria-label="Choose work and section"
+        data-i18n-aria-label="location-picker-btn"
         aria-controls="location-modal"
         aria-expanded="false"
       >
-        <span id="location-label">Choose reading</span>
+        <span id="location-label" data-i18n="location-choose">Choose reading</span>
       </button>
 
       <div class="unit-step-group" role="group" aria-label="Section navigation">
@@ -48,6 +50,7 @@
           id="prev-unit-btn"
           type="button"
           aria-label="Previous section"
+          data-i18n-aria-label="prev-unit-btn"
         >
           &lsaquo;
         </button>
@@ -55,6 +58,7 @@
           id="next-unit-btn"
           type="button"
           aria-label="Next section"
+          data-i18n-aria-label="next-unit-btn"
         >
           &rsaquo;
         </button>
@@ -64,6 +68,8 @@
         id="settings-btn"
         type="button"
         aria-label="Open settings"
+        data-i18n-aria-label="settings-btn"
+        data-i18n="top-settings-btn"
         aria-controls="settings-drawer"
         aria-expanded="false"
       >
@@ -76,17 +82,17 @@
       <div id="auth-banner" class="banner banner-info" role="status" hidden>
         <span id="auth-banner-message"></span>
         <div class="banner-actions">
-          <button id="auth-banner-signin-btn" type="button">Sign in</button>
-          <button id="auth-banner-dismiss-btn" type="button" aria-label="Dismiss notice">Dismiss</button>
+          <button id="auth-banner-signin-btn" type="button" data-i18n="auth-signin-btn">Sign in</button>
+          <button id="auth-banner-dismiss-btn" type="button" aria-label="Dismiss notice" data-i18n-aria-label="auth-dismiss-aria" data-i18n="auth-dismiss-btn">Dismiss</button>
         </div>
       </div>
       <div id="error-banner" class="banner banner-error" role="alert" hidden>
         <span id="error-message"></span>
-        <button id="retry-btn" type="button">Retry</button>
+        <button id="retry-btn" type="button" data-i18n="banner-retry-btn">Retry</button>
       </div>
       <div id="undo-banner" class="banner banner-undo" role="status" hidden>
         <span id="undo-message"></span>
-        <button id="undo-btn" type="button">Undo</button>
+        <button id="undo-btn" type="button" data-i18n="banner-undo-btn">Undo</button>
       </div>
     </div>
 
@@ -94,6 +100,7 @@
       id="transcript-viewport"
       tabindex="0"
       aria-label="Morse transcript"
+      data-i18n-aria-label="transcript-viewport"
     >
       <div
         id="transcript-prev-context"
@@ -110,10 +117,10 @@
       </div>
 
       <div id="empty-state" class="empty-state" hidden>
-        <h2>Welcome to LongMorse</h2>
-        <p>Open the menu (&equiv;) to browse Sources or import a local document.</p>
+        <h2 data-i18n="empty-title">Welcome to LongMorse</h2>
+        <p data-i18n="empty-subtitle">Open the menu (&equiv;) to browse Sources or import a local document.</p>
         <div class="empty-state-actions">
-          <button id="empty-open-sources-btn" type="button" class="primary-btn">
+          <button id="empty-open-sources-btn" type="button" class="primary-btn" data-i18n="empty-open-sources-btn">
             Open Sources &amp; Library
           </button>
         </div>
@@ -156,6 +163,8 @@
         id="unit-start-btn"
         type="button"
         aria-label="Restart section from beginning"
+        data-i18n-aria-label="unit-start-btn"
+        data-i18n="unit-start-btn-text"
       >
         Start
       </button>
@@ -163,6 +172,8 @@
         id="prev-sentence-btn"
         type="button"
         aria-label="Previous sentence"
+        data-i18n-aria-label="prev-sentence-btn"
+        data-i18n="prev-sentence-btn-text"
       >
         &laquo; Prev
       </button>
@@ -178,6 +189,8 @@
         id="next-sentence-btn"
         type="button"
         aria-label="Next sentence"
+        data-i18n-aria-label="next-sentence-btn"
+        data-i18n="next-sentence-btn-text"
       >
         Next &raquo;
       </button>
@@ -202,22 +215,22 @@
       hidden
     >
       <div class="drawer-header">
-        <h2 id="nav-drawer-title">Menu</h2>
-        <button id="nav-close-btn" type="button" aria-label="Close navigation menu">
+        <h2 id="nav-drawer-title" data-i18n="nav-drawer-title">Menu</h2>
+        <button id="nav-close-btn" type="button" aria-label="Close navigation menu" data-i18n-aria-label="nav-close-btn">
           &times;
         </button>
       </div>
-      <nav class="nav-tabs" aria-label="Primary sections">
-        <button type="button" class="nav-tab is-active" data-nav-section="library">
+      <nav class="nav-tabs" aria-label="Primary sections" data-i18n-aria-label="nav-tabs">
+        <button type="button" class="nav-tab is-active" data-nav-section="library" data-i18n="nav-library">
           Library
         </button>
-        <button type="button" class="nav-tab" data-nav-section="sources">
+        <button type="button" class="nav-tab" data-nav-section="sources" data-i18n="nav-sources">
           Sources
         </button>
-        <button type="button" class="nav-tab" data-nav-section="account">
+        <button type="button" class="nav-tab" data-nav-section="account" data-i18n="nav-account">
           Account &amp; Sync
         </button>
-        <button type="button" class="nav-tab" data-nav-section="about">
+        <button type="button" class="nav-tab" data-nav-section="about" data-i18n="nav-help">
           Help &amp; About
         </button>
       </nav>
@@ -237,15 +250,16 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-drawer-title"
+      data-i18n-aria-label="settings-drawer"
       hidden
     >
       <div class="drawer-header">
-        <h2 id="settings-drawer-title">Settings</h2>
-        <button id="settings-close-btn" type="button" aria-label="Close settings">
+        <h2 id="settings-drawer-title" data-i18n="settings-drawer-title">Settings</h2>
+        <button id="settings-close-btn" type="button" aria-label="Close settings" data-i18n-aria-label="settings-close-btn">
           &times;
         </button>
       </div>
-      <div class="settings-tabs" role="tablist" aria-label="Settings categories">
+      <div class="settings-tabs" role="tablist" aria-label="Settings categories" data-i18n-aria-label="settings-tablist">
         <button
           id="tab-cw"
           type="button"
@@ -254,8 +268,8 @@
           aria-controls="settings-panel-cw"
           data-settings-tab="cw"
         >
-          <span class="tab-label-short">CW</span>
-          <span class="tab-label-long">CW Audio</span>
+          <span class="tab-label-short" data-i18n="tab-cw-short">CW</span>
+          <span class="tab-label-long" data-i18n="tab-cw-long">CW Audio</span>
         </button>
         <button
           id="tab-text"
@@ -265,8 +279,8 @@
           aria-controls="settings-panel-text"
           data-settings-tab="text"
         >
-          <span class="tab-label-short">Text</span>
-          <span class="tab-label-long">Text &amp; Reveal</span>
+          <span class="tab-label-short" data-i18n="tab-text-short">Text</span>
+          <span class="tab-label-long" data-i18n="tab-text-long">Text &amp; Reading</span>
         </button>
         <button
           id="tab-src"
@@ -276,8 +290,8 @@
           aria-controls="settings-panel-src"
           data-settings-tab="src"
         >
-          <span class="tab-label-short">Src</span>
-          <span class="tab-label-long">Source</span>
+          <span class="tab-label-short" data-i18n="tab-src-short">Src</span>
+          <span class="tab-label-long" data-i18n="tab-src-long">Source</span>
         </button>
         <button
           id="tab-style"
@@ -287,8 +301,8 @@
           aria-controls="settings-panel-style"
           data-settings-tab="style"
         >
-          <span class="tab-label-short">Style</span>
-          <span class="tab-label-long">Appearance</span>
+          <span class="tab-label-short" data-i18n="tab-style-short">Style</span>
+          <span class="tab-label-long" data-i18n="tab-style-long">Appearance</span>
         </button>
         <button
           id="tab-sys"
@@ -298,8 +312,8 @@
           aria-controls="settings-panel-sys"
           data-settings-tab="sys"
         >
-          <span class="tab-label-short">Sys</span>
-          <span class="tab-label-long">System</span>
+          <span class="tab-label-short" data-i18n="tab-sys-short">Sys</span>
+          <span class="tab-label-long" data-i18n="tab-sys-long">System</span>
         </button>
       </div>
       <div id="settings-body" class="drawer-body">
@@ -310,7 +324,7 @@
         <div id="settings-panel-sys" role="tabpanel" aria-labelledby="tab-sys" hidden></div>
       </div>
       <div class="drawer-footer">
-        <button id="settings-reset-btn" type="button">Restore defaults</button>
+        <button id="settings-reset-btn" type="button" data-i18n="settings-reset-btn">Restore defaults</button>
       </div>
     </aside>
 
@@ -325,26 +339,27 @@
       hidden
     >
       <div class="drawer-header">
-        <h2 id="threads-modal-title">Reading Threads</h2>
-        <button id="threads-close-btn" type="button" aria-label="Close threads">
+        <h2 id="threads-modal-title" data-i18n="threads-modal-title">Reading Threads</h2>
+        <button id="threads-close-btn" type="button" aria-label="Close threads" data-i18n-aria-label="threads-close-aria">
           &times;
         </button>
       </div>
       <div class="drawer-body">
         <div id="threads-conflict-banner" class="banner banner-info" role="status" hidden></div>
         <div id="threads-search-wrap" class="search-row" hidden>
-          <label for="threads-search-input">Filter threads</label>
+          <label for="threads-search-input" data-i18n="threads-search-label">Filter threads</label>
           <input
             id="threads-search-input"
             type="search"
             placeholder="Search by thread, work, or source"
+            data-i18n-placeholder="threads-search-input"
           />
         </div>
         <div id="threads-current-section" class="threads-section"></div>
         <div id="threads-other-list" class="threads-section"></div>
       </div>
       <div class="drawer-footer">
-        <button id="new-thread-btn" type="button" class="primary-btn">
+        <button id="new-thread-btn" type="button" class="primary-btn" data-i18n="threads-new-btn">
           + New thread
         </button>
       </div>
@@ -361,18 +376,19 @@
       hidden
     >
       <div class="drawer-header">
-        <h2 id="location-modal-title">Choose Work &amp; Section</h2>
-        <button id="location-close-btn" type="button" aria-label="Close location picker">
+        <h2 id="location-modal-title" data-i18n="location-modal-title">Choose Work &amp; Section</h2>
+        <button id="location-close-btn" type="button" aria-label="Close location picker" data-i18n-aria-label="location-close-btn">
           &times;
         </button>
       </div>
       <div class="drawer-body">
         <div class="search-row">
-          <label for="location-search-input">Filter works &amp; sections</label>
+          <label for="location-search-input" data-i18n="location-search-label">Filter works &amp; sections</label>
           <input
             id="location-search-input"
             type="search"
             placeholder="Filter by title"
+            data-i18n-placeholder="location-search-input"
           />
         </div>
         <div id="location-breadcrumb" class="breadcrumb-row"></div>
@@ -391,18 +407,18 @@
     >
       <div class="abbrev-modal-card">
         <div class="abbrev-modal-header">
-          <h2 id="cw-abbreviations-modal-title">CW Abbreviations</h2>
+          <h2 id="cw-abbreviations-modal-title" data-i18n="abbrev-modal-title">CW Abbreviations</h2>
           <span id="cw-abbreviations-modal-count" class="setting-unit"></span>
         </div>
-        <p class="setting-hint" id="cw-abbreviations-modal-hint">
+        <p class="setting-hint" id="cw-abbreviations-modal-hint" data-i18n="abbrev-modal-hint">
           If multiple options are enabled for the same word, one is chosen at
           random per session.
         </p>
         <div class="abbrev-modal-toolbar">
-          <button id="cw-abbreviations-select-all-btn" type="button">
+          <button id="cw-abbreviations-select-all-btn" type="button" data-i18n="abbrev-select-all-btn">
             Select All
           </button>
-          <button id="cw-abbreviations-select-none-btn" type="button">
+          <button id="cw-abbreviations-select-none-btn" type="button" data-i18n="abbrev-select-none-btn">
             Select None
           </button>
         </div>
@@ -411,6 +427,7 @@
           id="cw-abbreviations-done-btn"
           class="abbrev-modal-done-btn primary-btn"
           type="button"
+          data-i18n="abbrev-done-btn"
         >
           Done
         </button>

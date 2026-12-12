@@ -1,4 +1,5 @@
 import { THREAD_SEARCH_MIN_COUNT } from "../core/constants.js";
+import { getLocale, type AppLocale } from "../core/i18n.js";
 import { groupThreadsByWork } from "../core/threads.js";
 import type { BootstrapPlugin, ThreadRecord } from "../core/types.js";
 
@@ -32,6 +33,7 @@ export interface ThreadsModalOpenData {
 
 export class ThreadsModalController {
   private data: ThreadsModalOpenData | null = null;
+  private locale: AppLocale = getLocale("en");
 
   constructor(private readonly opts: ThreadsModalOptions) {
     this.opts.closeBtn.addEventListener("click", () => this.close());
@@ -63,6 +65,13 @@ export class ThreadsModalController {
     this.opts.backdrop.hidden = true;
   }
 
+  setLocale(locale: AppLocale): void {
+    this.locale = locale;
+    if (!this.opts.modal.hidden) {
+      this.render();
+    }
+  }
+
   private renderThreadCard(
     doc: Document,
     rec: ThreadRecord,
@@ -77,15 +86,22 @@ export class ThreadsModalController {
     const topRow = doc.createElement("div");
     topRow.className = "card-item-row";
 
+    const isEs = this.locale.langCode === "es";
     const title = doc.createElement("strong");
-    title.textContent = isActive ? `${t.name} (Active)` : t.name;
+    const activeSuffix = isEs ? "Activo" : "Active";
+    title.textContent = isActive ? `${t.name} (${activeSuffix})` : t.name;
 
     const meta = doc.createElement("span");
     meta.className = "field-help";
-    const originTag = rec.origin === "local" ? " · Local" : "";
+    const originTag = rec.origin === "local" ? ` · ${this.locale.threads.localBadge}` : "";
     const conflictTag =
-      rec.conflictOfThreadId !== null ? " · Offline conflict copy" : "";
-    meta.textContent = `${t.wpm} WPM · Section ${t.unitId}${originTag}${conflictTag}`;
+      rec.conflictOfThreadId !== null
+        ? isEs
+          ? " · Copia de conflicto sin conexión"
+          : " · Offline conflict copy"
+        : "";
+    const secWord = isEs ? "Sección" : "Section";
+    meta.textContent = `${t.wpm} WPM · ${secWord} ${t.unitId}${originTag}${conflictTag}`;
 
     topRow.append(title, meta);
     card.appendChild(topRow);
@@ -99,7 +115,7 @@ export class ThreadsModalController {
       if (!isActive) {
         const switchBtn = doc.createElement("button");
         switchBtn.type = "button";
-        switchBtn.textContent = "Switch";
+        switchBtn.textContent = isEs ? "Cambiar" : "Switch";
         switchBtn.addEventListener("click", () => {
           this.close();
           this.opts.onSelectThread(t.id);
@@ -113,7 +129,7 @@ export class ThreadsModalController {
     ) {
       const dlBtn = doc.createElement("button");
       dlBtn.type = "button";
-      dlBtn.textContent = `Download ${t.workTitle}`;
+      dlBtn.textContent = this.locale.threads.downloadWorkAction(t.workTitle);
       dlBtn.addEventListener("click", () => {
         this.opts.onDownloadWork(t.pluginId, t.workId, t.pluginRef);
       });
@@ -122,15 +138,20 @@ export class ThreadsModalController {
       const unavail = doc.createElement("span");
       unavail.className = "field-help";
       unavail.textContent =
-        rec.origin === "local" ? "Local file unavailable" : "Source unavailable";
+        rec.origin === "local"
+          ? isEs
+            ? "Archivo local no disponible"
+            : "Local file unavailable"
+          : this.locale.threads.sourceUnavailable;
       actions.appendChild(unavail);
     }
 
     const renameBtn = doc.createElement("button");
     renameBtn.type = "button";
-    renameBtn.textContent = "Rename";
+    renameBtn.textContent = this.locale.threads.renameButton;
     renameBtn.addEventListener("click", () => {
-      const nextName = doc.defaultView?.prompt?.("Rename thread:", t.name);
+      const promptLabel = isEs ? "Renombrar hilo:" : "Rename thread:";
+      const nextName = doc.defaultView?.prompt?.(promptLabel, t.name);
       if (nextName && nextName.trim()) {
         this.opts.onRenameThread(t.id, nextName.trim());
       }
@@ -140,7 +161,7 @@ export class ThreadsModalController {
     if (!isActive) {
       const deleteBtn = doc.createElement("button");
       deleteBtn.type = "button";
-      deleteBtn.textContent = "Delete";
+      deleteBtn.textContent = this.locale.threads.deleteButton;
       deleteBtn.addEventListener("click", () => {
         this.opts.onDeleteThread(t.id);
       });
@@ -155,21 +176,27 @@ export class ThreadsModalController {
 
       const keepOffline = doc.createElement("button");
       keepOffline.type = "button";
-      keepOffline.textContent = "Keep offline copy";
+      keepOffline.textContent = isEs
+        ? this.locale.threads.useThisPositionAction
+        : "Keep offline copy";
       keepOffline.addEventListener("click", () =>
         this.opts.onResolveKeepOffline(t.id),
       );
 
       const useServer = doc.createElement("button");
       useServer.type = "button";
-      useServer.textContent = "Use server version";
+      useServer.textContent = isEs
+        ? "Usar versión del servidor"
+        : "Use server version";
       useServer.addEventListener("click", () =>
         this.opts.onResolveUseServer(t.id),
       );
 
       const keepBoth = doc.createElement("button");
       keepBoth.type = "button";
-      keepBoth.textContent = "Keep both as separate thread";
+      keepBoth.textContent = isEs
+        ? this.locale.threads.saveSeparateAction
+        : "Keep both as separate thread";
       keepBoth.addEventListener("click", () =>
         this.opts.onResolveKeepBoth(t.id),
       );
@@ -203,9 +230,12 @@ export class ThreadsModalController {
     const totalConflicts = data.records.filter(
       (r) => r.conflictOfThreadId !== null,
     ).length;
+    const isEs = this.locale.langCode === "es";
     if (totalConflicts > 0) {
       this.opts.conflictBanner.hidden = false;
-      this.opts.conflictBanner.textContent = `${totalConflicts} thread(s) have an offline conflict copy — expand below to resolve.`;
+      this.opts.conflictBanner.textContent = isEs
+        ? this.locale.threads.offlineConflictBanner(totalConflicts)
+        : `${totalConflicts} thread(s) have an offline conflict copy — expand below to resolve.`;
     } else {
       this.opts.conflictBanner.hidden = true;
       this.opts.conflictBanner.textContent = "";
@@ -215,7 +245,9 @@ export class ThreadsModalController {
     if (grouped.currentWork) {
       const h = doc.createElement("h3");
       h.className = "scope-heading";
-      h.textContent = `Current: ${grouped.currentWork.workTitle}`;
+      h.textContent = this.locale.threads.currentWorkHeading(
+        grouped.currentWork.workTitle,
+      );
       this.opts.currentSection.appendChild(h);
       const list = doc.createElement("div");
       list.className = "card-list";
@@ -229,7 +261,9 @@ export class ThreadsModalController {
     if (grouped.otherWorks.length === 0 && !grouped.currentWork) {
       const p = doc.createElement("p");
       p.className = "field-help";
-      p.textContent = "No reading threads yet. Open a work to create one.";
+      p.textContent = isEs
+        ? "No hay hilos de escucha todavía. Abre una obra para crear uno."
+        : "No reading threads yet. Open a work to create one.";
       this.opts.otherList.appendChild(p);
       return;
     }
@@ -237,7 +271,7 @@ export class ThreadsModalController {
     if (grouped.otherWorks.length > 0) {
       const h = doc.createElement("h3");
       h.className = "scope-heading";
-      h.textContent = "Other Works";
+      h.textContent = this.locale.threads.otherWorksHeading;
       this.opts.otherList.appendChild(h);
       for (const wg of grouped.otherWorks) {
         const wrap = doc.createElement("div");

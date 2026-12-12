@@ -2,6 +2,7 @@ import {
   getSupportedLocalExtensions,
   resolvePluginsForFile,
 } from "../adapters/local_import.js";
+import { getLocale, type AppLocale } from "../core/i18n.js";
 import type {
   BootstrapPlugin,
   BrowseNode,
@@ -64,6 +65,7 @@ export class NavDrawerController {
   private browseLoading = false;
   private browseError: string | null = null;
   private collisionFile: { file: File; candidates: BootstrapPlugin[] } | null = null;
+  private locale: AppLocale = getLocale("en");
 
   constructor(
     private readonly el: NavDrawerElements,
@@ -97,6 +99,13 @@ export class NavDrawerController {
   close(): void {
     this.el.drawer.hidden = true;
     this.el.backdrop.hidden = true;
+  }
+
+  setLocale(locale: AppLocale): void {
+    this.locale = locale;
+    if (!this.el.drawer.hidden) {
+      this.renderActiveSection();
+    }
   }
 
   selectSection(section: NavSectionId): void {
@@ -170,11 +179,13 @@ export class NavDrawerController {
       }
     }
 
+    const isEs = this.locale.langCode === "es";
     if (worksMap.size === 0) {
       const p = doc.createElement("p");
       p.className = "field-help";
-      p.textContent =
-        "Your offline library is empty. Download from Sources or import a local document.";
+      p.textContent = isEs
+        ? "Tu biblioteca sin conexión está vacía. Descarga desde Fuentes o importa un documento local."
+        : "Your offline library is empty. Download from Sources or import a local document.";
       panel.appendChild(p);
       return;
     }
@@ -188,7 +199,7 @@ export class NavDrawerController {
       title.textContent = `${w.workTitle}${w.origin === "local" ? " (Local)" : ""}`;
       const info = doc.createElement("span");
       info.className = "field-help";
-      info.textContent = `${w.unitCount} section(s)`;
+      info.textContent = `${w.unitCount} ${isEs ? "sección(es)" : "section(s)"}`;
       const row = doc.createElement("div");
       row.className = "banner-actions";
 
@@ -196,7 +207,7 @@ export class NavDrawerController {
         const openBtn = doc.createElement("button");
         openBtn.type = "button";
         openBtn.className = "primary-btn";
-        openBtn.textContent = "Open";
+        openBtn.textContent = isEs ? "Abrir" : "Open";
         const u = w.firstUnit;
         openBtn.addEventListener("click", () => {
           this.close();
@@ -214,7 +225,7 @@ export class NavDrawerController {
 
       const delBtn = doc.createElement("button");
       delBtn.type = "button";
-      delBtn.textContent = "Remove";
+      delBtn.textContent = isEs ? "Quitar" : "Remove";
       delBtn.addEventListener("click", () => this.cb.onDeleteWork(w.workId));
       row.appendChild(delBtn);
 
@@ -229,10 +240,13 @@ export class NavDrawerController {
     panel: HTMLElement,
     st: NavDrawerState,
   ): void {
+    const isEs = this.locale.langCode === "es";
     const localCard = doc.createElement("div");
     localCard.className = "card-item";
     const localHeading = doc.createElement("strong");
-    localHeading.textContent = "Import local document";
+    localHeading.textContent = isEs
+      ? "Importar documento local"
+      : "Import local document";
     localCard.appendChild(localHeading);
 
     const metaPlugins: PluginMetadataRecord[] = st.plugins.map((p) => ({
@@ -247,14 +261,16 @@ export class NavDrawerController {
     if (exts.length === 0) {
       const note = doc.createElement("p");
       note.className = "field-help";
-      note.textContent = "No ready Sources advertise local file extensions.";
+      note.textContent = isEs
+        ? "Ninguna Fuente activa admite extensiones locales."
+        : "No ready Sources advertise local file extensions.";
       localCard.appendChild(note);
     } else {
       const row = doc.createElement("div");
       row.className = "field-row";
       const lbl = doc.createElement("label");
       lbl.htmlFor = "local-file-import-input";
-      lbl.textContent = `Choose file (${exts.join(", ")})`;
+      lbl.textContent = `${isEs ? "Elegir archivo" : "Choose file"} (${exts.join(", ")})`;
       const input = doc.createElement("input");
       input.id = "local-file-import-input";
       input.type = "file";
@@ -477,25 +493,30 @@ export class NavDrawerController {
     panel: HTMLElement,
     st: NavDrawerState,
   ): void {
+    const isEs = this.locale.langCode === "es";
     const syncInfo = doc.createElement("p");
     syncInfo.className = "field-help";
-    syncInfo.textContent = `Status: ${st.online ? "Online" : "Offline"} · Pending sync operations: ${st.pendingOutboxCount}`;
+    syncInfo.textContent = isEs
+      ? `Estado: ${st.online ? "En línea" : "Sin conexión"} · Cambios pendientes: ${st.pendingOutboxCount}`
+      : `Status: ${st.online ? "Online" : "Offline"} · Pending sync operations: ${st.pendingOutboxCount}`;
     panel.appendChild(syncInfo);
 
     if (st.principal) {
       const who = doc.createElement("p");
-      who.textContent = `Signed in as ${st.principal.username}`;
+      who.textContent = isEs
+        ? `Sesión iniciada como ${st.principal.username}`
+        : `Signed in as ${st.principal.username}`;
       panel.appendChild(who);
 
       const syncBtn = doc.createElement("button");
       syncBtn.type = "button";
       syncBtn.className = "primary-btn";
-      syncBtn.textContent = "Sync now";
+      syncBtn.textContent = isEs ? "Sincronizar ahora" : "Sync now";
       syncBtn.addEventListener("click", () => void this.cb.onSyncNow());
 
       const logoutBtn = doc.createElement("button");
       logoutBtn.type = "button";
-      logoutBtn.textContent = "Sign out";
+      logoutBtn.textContent = isEs ? "Cerrar sesión" : "Sign out";
       logoutBtn.addEventListener("click", () => void this.cb.onLogout());
 
       const row = doc.createElement("div");
@@ -505,24 +526,26 @@ export class NavDrawerController {
 
       const h = doc.createElement("h3");
       h.className = "scope-heading";
-      h.textContent = "Change password";
+      h.textContent = isEs ? "Cambiar contraseña" : "Change password";
       panel.appendChild(h);
 
       const form = doc.createElement("form");
       form.className = "card-list";
       const curInput = doc.createElement("input");
       curInput.type = "password";
-      curInput.placeholder = "Current password";
+      curInput.placeholder = isEs ? "Contraseña actual" : "Current password";
       curInput.autocomplete = "current-password";
       curInput.required = true;
       const newInput = doc.createElement("input");
       newInput.type = "password";
-      newInput.placeholder = "New password (min 12 characters)";
+      newInput.placeholder = isEs
+        ? "Nueva contraseña (mín. 12 caracteres)"
+        : "New password (min 12 characters)";
       newInput.autocomplete = "new-password";
       newInput.required = true;
       const submitBtn = doc.createElement("button");
       submitBtn.type = "submit";
-      submitBtn.textContent = "Update password";
+      submitBtn.textContent = isEs ? "Actualizar contraseña" : "Update password";
       form.append(curInput, newInput, submitBtn);
       form.addEventListener("submit", (ev) => {
         ev.preventDefault();
@@ -539,7 +562,7 @@ export class NavDrawerController {
     uRow.className = "field-row";
     const uLbl = doc.createElement("label");
     uLbl.htmlFor = "login-username";
-    uLbl.textContent = "Username";
+    uLbl.textContent = isEs ? "Usuario" : "Username";
     const uInput = doc.createElement("input");
     uInput.id = "login-username";
     uInput.type = "text";
@@ -551,7 +574,7 @@ export class NavDrawerController {
     pRow.className = "field-row";
     const pLbl = doc.createElement("label");
     pLbl.htmlFor = "login-password";
-    pLbl.textContent = "Password";
+    pLbl.textContent = isEs ? "Contraseña" : "Password";
     const pInput = doc.createElement("input");
     pInput.id = "login-password";
     pInput.type = "password";
@@ -562,7 +585,7 @@ export class NavDrawerController {
     const submit = doc.createElement("button");
     submit.type = "submit";
     submit.className = "primary-btn";
-    submit.textContent = "Sign in";
+    submit.textContent = this.locale.staticText["auth-signin-btn"] ?? "Sign in";
 
     form.append(uRow, pRow, submit);
     form.addEventListener("submit", (ev) => {
@@ -573,13 +596,16 @@ export class NavDrawerController {
   }
 
   private renderAbout(doc: Document, panel: HTMLElement): void {
+    const isEs = this.locale.langCode === "es";
     const p1 = doc.createElement("p");
-    p1.textContent =
-      "LongMorse plays long-form texts as International Morse Code audio with synchronized progressive text reveal and offline reading threads.";
+    p1.textContent = isEs
+      ? "LongMorse reproduce textos largos en Código Morse Internacional con revelación progresiva sincronizada e hilos de lectura sin conexión."
+      : "LongMorse plays long-form texts as International Morse Code audio with synchronized progressive text reveal and offline reading threads.";
     const p2 = doc.createElement("p");
     p2.className = "field-help";
-    p2.textContent =
-      "Navigation: use Play/Pause, Previous/Next sentence, Start, or click any word in the transcript to seek cleanly to that sentence.";
+    p2.textContent = isEs
+      ? "Navegación: usa Reproducir/Pausar, Frase anterior/siguiente, Inicio o pulsa cualquier palabra en la transcripción para ir a esa frase."
+      : "Navigation: use Play/Pause, Previous/Next sentence, Start, or click any word in the transcript to seek cleanly to that sentence.";
     panel.append(p1, p2);
   }
 }

@@ -670,8 +670,13 @@ input[type="checkbox"] {
   accent-color: var(--accent);
 }
 
-.setting-row-disabled,
+.setting-row-disabled label,
+.setting-row-disabled .setting-inline-toggle,
 .setting-subcontrol-disabled {
+  color: var(--fg-muted);
+}
+
+.setting-row-disabled input {
   opacity: 0.5;
 }
 

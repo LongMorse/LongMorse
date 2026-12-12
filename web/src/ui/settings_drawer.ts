@@ -396,6 +396,7 @@ function createGuardedSliderRow(
 
   const labelEl = doc.createElement("label");
   labelEl.htmlFor = opts.sliderId;
+  labelEl.setAttribute("for", opts.sliderId);
 
   const numGroup = doc.createElement("span");
   numGroup.className = "setting-number-group";
@@ -471,6 +472,7 @@ function createSelectRow(
 
   const labelEl = doc.createElement("label");
   labelEl.htmlFor = id;
+  labelEl.setAttribute("for", id);
 
   const selectEl = doc.createElement("select");
   selectEl.id = id;
@@ -524,6 +526,7 @@ function createCheckboxRow(
   const labelWrap = doc.createElement("label");
   labelWrap.className = "setting-inline-toggle";
   labelWrap.htmlFor = id;
+  labelWrap.setAttribute("for", id);
 
   const inputEl = doc.createElement("input");
   inputEl.id = id;
@@ -800,6 +803,7 @@ export class SettingsDrawerController {
     const autoToggleWrap = textDoc.createElement("label");
     autoToggleWrap.className = "setting-inline-toggle";
     autoToggleWrap.htmlFor = "set-auto-advance";
+    autoToggleWrap.setAttribute("for", "set-auto-advance");
     this.autoAdvanceCheck = textDoc.createElement("input");
     this.autoAdvanceCheck.id = "set-auto-advance";
     this.autoAdvanceCheck.type = "checkbox";
@@ -895,6 +899,7 @@ export class SettingsDrawerController {
     const abbrevToggleLabel = textDoc.createElement("label");
     abbrevToggleLabel.className = "setting-inline-toggle";
     abbrevToggleLabel.htmlFor = "set-cw-abbr-lang-enabled";
+    abbrevToggleLabel.setAttribute("for", "set-cw-abbr-lang-enabled");
     this.cwAbbrevToggleCheck = textDoc.createElement("input");
     this.cwAbbrevToggleCheck.id = "set-cw-abbr-lang-enabled";
     this.cwAbbrevToggleCheck.type = "checkbox";
@@ -1046,6 +1051,7 @@ export class SettingsDrawerController {
     row.className = "setting-row";
     const labelEl = doc.createElement("label");
     labelEl.htmlFor = inputId;
+    labelEl.setAttribute("for", inputId);
 
     const group = doc.createElement("div");
     group.className = "inline-input-group";
@@ -1392,23 +1398,30 @@ export class SettingsDrawerController {
     this.wakeLockControl.inputEl.checked = st.device.wakeLockEnabled;
 
     // Sys controls
-    this.swStatusLine.textContent = `Offline service worker: ${st.swStatusLabel}`;
+    const isEs = locale.langCode === "es";
+    this.swStatusLine.textContent = isEs
+      ? `Service worker sin conexión: ${st.swStatusLabel}`
+      : `Offline service worker: ${st.swStatusLabel}`;
     this.sysButtons.clearRemote.btn.textContent =
       t["sys-clear-remote-btn"] ?? "Clear Remote Content";
-    this.sysButtons.clearRemote.help.textContent =
-      "Removes server-downloaded texts and catalogs while keeping your local imports, threads, and settings.";
+    this.sysButtons.clearRemote.help.textContent = isEs
+      ? "Elimina textos y catálogos descargados del servidor conservando tus importaciones locales, hilos y ajustes."
+      : "Removes server-downloaded texts and catalogs while keeping your local imports, threads, and settings.";
     this.sysButtons.clearLocal.btn.textContent =
       t["sys-clear-local-btn"] ?? "Clear Local Imports";
-    this.sysButtons.clearLocal.help.textContent =
-      "Removes files imported from this device and their local-only threads.";
+    this.sysButtons.clearLocal.help.textContent = isEs
+      ? "Elimina los archivos importados desde este dispositivo y sus hilos locales."
+      : "Removes files imported from this device and their local-only threads.";
     this.sysButtons.resetAll.btn.textContent =
       t["sys-reset-state-btn"] ?? "Reset All Local Data";
-    this.sysButtons.resetAll.help.textContent =
-      "Clears all offline data, threads, and device settings from this browser.";
+    this.sysButtons.resetAll.help.textContent = isEs
+      ? "Borra todos los datos sin conexión, hilos y ajustes de dispositivo de este navegador."
+      : "Clears all offline data, threads, and device settings from this browser.";
     this.sysButtons.exportDiag.btn.textContent =
       t["sys-export-diag-btn"] ?? "Export Diagnostics";
-    this.sysButtons.exportDiag.help.textContent =
-      "Downloads sanitized diagnostic information (recent non-2xx request statuses and device config; no secrets).";
+    this.sysButtons.exportDiag.help.textContent = isEs
+      ? "Descarga información de diagnóstico anonimizada (errores recientes y configuración del dispositivo; sin secretos)."
+      : "Downloads sanitized diagnostic information (recent non-2xx request statuses and device config; no secrets).";
   }
 
   private openAbbrevModal(): void {

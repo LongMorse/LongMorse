@@ -1,4 +1,5 @@
 import { CARRYOVER_CONTEXT_LINES } from "../core/constants.js";
+import { getLocale, type AppLocale } from "../core/i18n.js";
 import {
   computeProgress,
   PlaybackState,
@@ -53,12 +54,18 @@ export class PlayerView {
   private renderedTimeline: UnitTimeline | null = null;
   private scrubStartY: number | null = null;
   private scrubMoved = false;
+  private locale: AppLocale = getLocale("en");
 
   constructor(
     private readonly el: PlayerViewElements,
     private readonly callbacks: PlayerViewCallbacks,
   ) {
     this.bindViewportInteractions();
+  }
+
+  setLocale(locale: AppLocale): void {
+    this.locale = locale;
+    this.el.muteIndicator.textContent = locale.player.mutedLabel;
   }
 
   private bindViewportInteractions(): void {
@@ -116,7 +123,7 @@ export class PlayerView {
       ? unitTitle
         ? `${workTitle} — ${unitTitle}`
         : workTitle
-      : "Choose reading";
+      : (this.locale.staticText["location-choose"] ?? "Choose reading");
     this.el.threadProgress.textContent = threadName;
     this.el.threadProgress.hidden = !threadName;
     this.el.prevUnitBtn.disabled = !hasPrevUnit;
@@ -246,13 +253,21 @@ export class PlayerView {
   ): void {
     const progress = computeProgress(state, timing);
     this.el.timeProgress.textContent = `${progress.elapsedFormatted} / ${progress.totalFormatted} (${progress.percent}%)`;
-    this.el.sentenceProgress.textContent = `Sentence ${progress.currentSentence} / ${progress.totalSentences}`;
+    this.el.sentenceProgress.textContent =
+      this.locale.player.formatSentenceProgress(
+        progress.currentSentence,
+        progress.totalSentences,
+      );
     this.el.muteIndicator.hidden = !(muted || volume <= 0);
-    this.el.playPauseBtn.textContent =
-      state.status === "playing" ? "Pause" : "Play";
+    const isPlaying = state.status === "playing";
+    this.el.playPauseBtn.textContent = isPlaying
+      ? this.locale.player.pauseAriaLabel
+      : this.locale.player.playAriaLabel;
     this.el.playPauseBtn.setAttribute(
       "aria-label",
-      state.status === "playing" ? "Pause Morse audio" : "Play Morse audio",
+      isPlaying
+        ? this.locale.player.pauseAriaLabel
+        : this.locale.player.playAriaLabel,
     );
   }
 

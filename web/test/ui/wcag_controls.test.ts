@@ -433,3 +433,44 @@ test("wcag_controls: bindGuardedNumericSlider suppresses accidental touch taps a
   assert.equal(num.value, "60");
   assert.deepEqual(emitted, [35, 60]);
 });
+
+test("wcag_controls: SettingsDrawerController switches labels, scope headings, and modal controls to Spanish", () => {
+  const { document, controller } = createControllerHarness();
+  const device = createDefaultDeviceSettings("", "es");
+  const synced = createDefaultSyncedSettings();
+
+  controller.open(
+    {
+      device,
+      synced,
+      thread: null,
+      activePlugin: null,
+      swStatusLabel: "Active",
+    },
+    "cw",
+  );
+
+  const cwHeadings = [
+    ...document
+      .getElementById("settings-panel-cw")!
+      .querySelectorAll(".scope-heading"),
+  ].map((h) => h.textContent);
+  assert.deepEqual(cwHeadings, [
+    "Este hilo",
+    "Sincronizado",
+    "Este dispositivo",
+  ]);
+  const wpmLabel = document.querySelector('label[for="set-wpm"]');
+  assert.equal(wpmLabel?.textContent, "Velocidad");
+
+  controller.selectTab("text");
+  const langLabel = document.querySelector('label[for="set-language"]');
+  assert.equal(langLabel?.textContent, "Idioma");
+  const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
+  assert.match(cfgBtn.textContent ?? "", /^Configurar \(\d+\/\d+\)$/);
+  cfgBtn.click();
+  assert.equal(document.getElementById("cw-abbreviations-modal")!.hidden, false);
+  assert.ok(
+    document.querySelectorAll("#cw-abbreviations-list input[type='checkbox']").length > 0,
+  );
+});

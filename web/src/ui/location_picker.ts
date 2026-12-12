@@ -1,3 +1,4 @@
+import { getLocale, type AppLocale } from "../core/i18n.js";
 import type { CatalogNodeRecord, ContentOrigin } from "../core/types.js";
 
 export interface LocationPickerOptions {
@@ -21,6 +22,7 @@ export class LocationPickerController {
   private nodes: CatalogNodeRecord[] = [];
   private selectedWorkId: string | null = null;
   private activeUnitId: string | null = null;
+  private locale: AppLocale = getLocale("en");
 
   constructor(private readonly opts: LocationPickerOptions) {
     this.opts.closeBtn.addEventListener("click", () => this.close());
@@ -42,6 +44,13 @@ export class LocationPickerController {
   close(): void {
     this.opts.modal.hidden = true;
     this.opts.backdrop.hidden = true;
+  }
+
+  setLocale(locale: AppLocale): void {
+    this.locale = locale;
+    if (!this.opts.modal.hidden) {
+      this.render();
+    }
   }
 
   private render(): void {
@@ -85,11 +94,12 @@ export class LocationPickerController {
       this.selectedWorkId = works[0].workId;
     }
 
+    const isEs = this.locale.langCode === "es";
     if (this.selectedWorkId && worksMap.has(this.selectedWorkId)) {
       const activeWork = worksMap.get(this.selectedWorkId)!;
       const allBtn = doc.createElement("button");
       allBtn.type = "button";
-      allBtn.textContent = "All Works";
+      allBtn.textContent = isEs ? "Todas las obras" : "All Works";
       allBtn.addEventListener("click", () => {
         this.selectedWorkId = null;
         this.render();
@@ -108,7 +118,9 @@ export class LocationPickerController {
       if (units.length === 0) {
         const p = doc.createElement("p");
         p.className = "field-help";
-        p.textContent = "No matching sections in this work.";
+        p.textContent = isEs
+          ? "No hay secciones que coincidan en esta obra."
+          : "No matching sections in this work.";
         this.opts.treeEl.appendChild(p);
         return;
       }
@@ -145,7 +157,9 @@ export class LocationPickerController {
     if (filteredWorks.length === 0) {
       const p = doc.createElement("p");
       p.className = "field-help";
-      p.textContent = "No downloaded or imported works yet.";
+      p.textContent = isEs
+        ? "Aún no hay obras descargadas o importadas."
+        : "No downloaded or imported works yet.";
       this.opts.treeEl.appendChild(p);
       return;
     }
@@ -155,7 +169,8 @@ export class LocationPickerController {
       row.type = "button";
       row.className = "card-item";
       const badge = work.origin === "local" ? " (Local)" : "";
-      row.textContent = `${work.workTitle}${badge} — ${work.units.length} section(s)`;
+      const secWord = isEs ? "sección(es)" : "section(s)";
+      row.textContent = `${work.workTitle}${badge} — ${work.units.length} ${secWord}`;
       row.addEventListener("click", () => {
         this.selectedWorkId = work.workId;
         this.render();

@@ -346,7 +346,70 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
     .withTags(["wcag2a", "wcag2aa"])
     .analyze();
   assert.deepEqual(axeSettings.violations, [], `WCAG violations in Settings drawer: ${JSON.stringify(axeSettings.violations)}`);
+
+  // Verify lower-left Threads bookmark SVG button, full-width Settings 5-tab no-overflow in EN & ES, and CW Abbreviations modal
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const assertNoSettingsTabOverflow = async (label: string) => {
+    const check = await page.evaluate(() => {
+      const drawer = document.getElementById("settings-drawer")!;
+      const tablist = document.querySelector(".settings-tabs")!;
+      const drawerRect = drawer.getBoundingClientRect();
+      const tabs = [...tablist.querySelectorAll<HTMLElement>("[data-settings-tab]")];
+      return {
+        tablistOverflow: tablist.scrollWidth > tablist.clientWidth + 1,
+        tabs: tabs.map((t) => {
+          const r = t.getBoundingClientRect();
+          return {
+            id: t.id,
+            text: (t.textContent ?? "").trim(),
+            clippedRight: r.right > drawerRect.right + 1,
+            clippedLeft: r.left < drawerRect.left - 1,
+            selfOverflow: t.scrollWidth > t.clientWidth + 1,
+          };
+        }),
+      };
+    });
+    assert.equal(check.tablistOverflow, false, `${label}: settings tablist overflows`);
+    for (const tab of check.tabs) {
+      assert.equal(tab.clippedRight, false, `${label}: ${tab.id} clipped right`);
+      assert.equal(tab.clippedLeft, false, `${label}: ${tab.id} clipped left`);
+      assert.equal(tab.selfOverflow, false, `${label}: ${tab.id} overflows itself`);
+    }
+  };
+
+  await assertNoSettingsTabOverflow("EN desktop");
+  await page.click("#tab-text");
+  await page.click("#cw-abbreviations-configure-btn");
+  await page.waitForSelector("#cw-abbreviations-modal:not([hidden])");
+  const modalBoxCount = await page.locator('#cw-abbreviations-list input[type="checkbox"]').count();
+  assert.ok(modalBoxCount > 0, "Expected CW abbreviation checkboxes inside second modal");
+  await page.click("#cw-abbreviations-done-btn");
+  await page.waitForSelector("#cw-abbreviations-modal", { state: "hidden" });
+
+  await page.selectOption("#set-language", "es");
+  await page.waitForFunction(() => document.documentElement.lang === "es");
+  assert.equal((await page.locator("#tab-style .tab-label-long").textContent())?.trim(), "Apariencia");
+  assert.equal((await page.locator("#tab-text .tab-label-long").textContent())?.trim(), "Texto y lectura");
+  await assertNoSettingsTabOverflow("ES desktop");
+  await page.selectOption("#set-language", "en");
+  await page.waitForFunction(() => document.documentElement.lang === "en");
+
   await page.click("#settings-close-btn");
+
+  const threadsCheck = await page.evaluate(() => {
+    const topHas = document.querySelector("#top-bar #threads-btn") !== null;
+    const bottomBtns = [...document.querySelectorAll("#bottom-controls button")];
+    return {
+      topHas,
+      firstBottomId: bottomBtns[0]?.id ?? null,
+      hasSvg: document.querySelector("#bottom-controls #threads-btn svg path") !== null,
+    };
+  });
+  assert.deepEqual(threadsCheck, {
+    topHas: false,
+    firstBottomId: "threads-btn",
+    hasSvg: true,
+  });
 
   const axeMain = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa"])
