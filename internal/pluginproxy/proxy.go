@@ -259,6 +259,8 @@ func copySafeRequestHeaders(dst, src http.Header) {
 			}
 		}
 	}
+	// Forward client User-Agent verbatim, or explicitly set "" to suppress Go's default User-Agent.
+	dst.Set("User-Agent", strings.TrimSpace(src.Get("User-Agent")))
 }
 
 func injectCoreHeaders(h http.Header, principal authz.Principal, lang, requestID string) {
@@ -276,7 +278,7 @@ func injectCoreHeaders(h http.Header, principal authz.Principal, lang, requestID
 }
 
 func copySafeHeaders(dst, src http.Header) {
-	for _, k := range []string{"Content-Type", "ETag", "Cache-Control"} {
+	for _, k := range []string{"Content-Type", "ETag", "Cache-Control", "Retry-After"} {
 		if v := src.Get(k); v != "" {
 			dst.Set(k, v)
 		}

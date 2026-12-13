@@ -307,3 +307,65 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyForwardsUserAgentAndRetryAfter(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+
+	var lastUA atomic.Value
+	lastUA.Store("unset")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/manifest":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, buildManifestJSON("ua-src", "", "", 1, false))
+		case "/v1/content/unit-ok":
+			lastUA.Store(r.Header.Get("User-Agent"))
+			w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+			mustWriteTestResp(t, w, []byte(`{"ok":true}`))
+		case "/v1/content/unit-429":
+			lastUA.Store(r.Header.Get("User-Agent"))
+			http.SetCookie(w, &http.Cookie{Name: "bad", Value: "1"})
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "42")
+			w.WriteHeader(http.StatusTooManyRequests)
+			mustWriteTestResp(t, w, []byte(`{"error":{"code":"rate_limited","message":"slow down"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "ua-src", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	// 1. Browser User-Agent is forwarded verbatim.
+	reqWithUA := httptest.NewRequest(http.MethodGet, "/plugins/ua-src/api/content/unit-ok", nil)
+	reqWithUA.Header.Set("User-Agent", "Mozilla/5.0 TestBrowser")
+	recWithUA := httptest.NewRecorder()
+	if err := proxy.ProxyContent(recWithUA, reqWithUA, cfg, user, "req-ua1", "unit-ok"); err != nil {
+		t.Fatalf("ProxyContent with UA: %v", err)
+	}
+	if got := mustLoadAtomicString(t, &lastUA); got != "Mozilla/5.0 TestBrowser" {
+		t.Fatalf("upstream User-Agent = %q, want Mozilla/5.0 TestBrowser", got)
+	}
+
+	// 2. Omitted inbound User-Agent must NOT send Go-http-client/1.1.
+	reqNoUA := httptest.NewRequest(http.MethodGet, "/plugins/ua-src/api/content/unit-429", nil)
+	recNoUA := httptest.NewRecorder()
+	if err := proxy.ProxyContent(recNoUA, reqNoUA, cfg, user, "req-ua2", "unit-429"); err != nil {
+		t.Fatalf("ProxyContent 429: %v", err)
+	}
+	if got := mustLoadAtomicString(t, &lastUA); got != "" {
+		t.Fatalf("upstream User-Agent when omitted = %q, want empty string", got)
+	}
+	if recNoUA.Code != http.StatusTooManyRequests || recNoUA.Header().Get("Retry-After") != "42" || recNoUA.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("unexpected 429 response headers: code=%d retry-after=%q set-cookie=%q",
+			recNoUA.Code, recNoUA.Header().Get("Retry-After"), recNoUA.Header().Get("Set-Cookie"))
+	}
+}
