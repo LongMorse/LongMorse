@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  computeUnitOrderIndex,
+  mergeCatalogNodesForWork,
+  mergeWorkUnitsForNavigation,
+  selectNextPrefetchUnit,
+} from "../../src/core/remote_catalog.js";
+import type { BrowseNode, CatalogNodeRecord } from "../../src/core/types.js";
+
+function makeUnitNode(
+  workId: string,
+  unitId: string,
+  orderIndex: number,
+  origin: "local" | "remote" = "remote",
+): CatalogNodeRecord {
+  return {
+    pluginId: "bible",
+    nodeId: `${workId}:${unitId}`,
+    parentId: null,
+    orderIndex,
+    kind: "unit",
+    title: unitId,
+    workId,
+    workTitle: workId,
+    unitId,
+    role: "bodymatter",
+    origin,
+    pluginRef: unitId,
+  };
+}
+
+function makeBrowseUnit(workId: string, unitId: string, title: string): BrowseNode {
+  return {
+    id: unitId,
+    kind: "unit",
+    title,
+    workId,
+    workTitle: workId,
+    role: "bodymatter",
+    downloadable: true,
+  };
+}
+
+test("remote_catalog: computeUnitOrderIndex preserves canonical order and numeric fallback", () => {
+  const outline: BrowseNode[] = [
+    makeBrowseUnit("ESV/john", "ESV/john/1", "Chapter 1"),
+    makeBrowseUnit("ESV/john", "ESV/john/2", "Chapter 2"),
+    makeBrowseUnit("ESV/john", "ESV/john/3", "Chapter 3"),
+  ];
+  assert.equal(computeUnitOrderIndex("ESV/john/3", outline, []), 2);
+  assert.equal(computeUnitOrderIndex("ESV/john/1", outline, []), 0);
+
+  // Without outline (e.g. direct /v1/search downloads of Ch 5 then Ch 3), trailing chapter index sorts 3 before 5.
+  const idx5 = computeUnitOrderIndex("ESV/john/5", undefined, []);
+  const idx3 = computeUnitOrderIndex("ESV/john/3", undefined, [
+    makeUnitNode("ESV/john", "ESV/john/5", idx5),
+  ]);
+  assert.equal(idx5, 4);
+  assert.equal(idx3, 2);
+  assert.ok(idx3 < idx5);
+
+  // Existing index takes precedence over length fallback for non-numeric units.
+  const existing = [makeUnitNode("w", "intro", 7)];
+  assert.equal(computeUnitOrderIndex("intro", undefined, existing), 7);
+  assert.equal(computeUnitOrderIndex("appendix", undefined, existing), 1);
+});
+
+test("remote_catalog: mergeWorkUnitsForNavigation merges online outline and restricts offline to cached units", () => {
+  const downloaded = [
+    makeUnitNode("ESV/john", "ESV/john/3", 2),
+    makeUnitNode("ESV/john", "ESV/john/1", 0),
+  ];
+  const outline: BrowseNode[] = [
+    makeBrowseUnit("ESV/john", "ESV/john/1", "Chapter 1"),
+    makeBrowseUnit("ESV/john", "ESV/john/2", "Chapter 2"),
+    makeBrowseUnit("ESV/john", "ESV/john/3", "Chapter 3"),
+    makeBrowseUnit("ESV/john", "ESV/john/4", "Chapter 4"),
+  ];
+
+  const onlineMerged = mergeWorkUnitsForNavigation(
+    downloaded,
+    outline,
+    "bible",
+    true,
+  );
+  assert.deepEqual(
+    onlineMerged.map((u) => [u.unitId, u.orderIndex]),
+    [
+      ["ESV/john/1", 0],
+      ["ESV/john/2", 1],
+      ["ESV/john/3", 2],
+      ["ESV/john/4", 3],
+    ],
+  );
+
+  // Offline returns only downloaded units sorted canonically (Ch 1 then Ch 3).
+  const offlineMerged = mergeWorkUnitsForNavigation(
+    downloaded,
+    outline,
+    "bible",
+    false,
+  );
+  assert.deepEqual(
+    offlineMerged.map((u) => u.unitId),
+    ["ESV/john/1", "ESV/john/3"],
+  );
+
+  // Location Picker catalog merge leaves unrelated works intact.
+  const other = makeUnitNode("other-work", "other/1", 0, "local");
+  const pickerNodes = mergeCatalogNodesForWork(
+    [downloaded[0]!, other, downloaded[1]!],
+    "ESV/john",
+    onlineMerged,
+  );
+  assert.deepEqual(
+    pickerNodes.map((n) => n.unitId),
+    [
+      "ESV/john/1",
+      "ESV/john/2",
+      "ESV/john/3",
+      "ESV/john/4",
+      "other/1",
+    ],
+  );
+});
+
+test("remote_catalog: selectNextPrefetchUnit selects immediate undownloaded remote unit only", () => {
+  const units = [
+    makeUnitNode("ESV/john", "ESV/john/1", 0, "remote"),
+    makeUnitNode("ESV/john", "ESV/john/2", 1, "remote"),
+    makeUnitNode("ESV/john", "ESV/john/3", 2, "remote"),
+  ];
+
+  // Next unit (Ch 2) is undownloaded -> prefetch Ch 2 only.
+  const downloadedOnly1 = new Set(["ESV/john/1"]);
+  assert.equal(
+    selectNextPrefetchUnit(units, "ESV/john/1", downloadedOnly1)?.unitId,
+    "ESV/john/2",
+  );
+
+  // Next unit (Ch 2) is already downloaded -> do NOT skip ahead to Ch 3.
+  const downloaded1And2 = new Set(["ESV/john/1", "ESV/john/2"]);
+  assert.equal(
+    selectNextPrefetchUnit(units, "ESV/john/1", downloaded1And2),
+    null,
+  );
+
+  // At final unit -> null.
+  assert.equal(
+    selectNextPrefetchUnit(units, "ESV/john/3", new Set(["ESV/john/3"])),
+    null,
+  );
+
+  // Local work -> never prefetched.
+  const localUnits = [
+    makeUnitNode("loc", "loc/1", 0, "local"),
+    makeUnitNode("loc", "loc/2", 1, "local"),
+  ];
+  assert.equal(
+    selectNextPrefetchUnit(localUnits, "loc/1", new Set(["loc/1"])),
+    null,
+  );
+});

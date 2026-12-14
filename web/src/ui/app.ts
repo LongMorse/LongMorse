@@ -28,6 +28,12 @@ import {
   updateScrubByDeltaY,
 } from "../core/playback.js";
 import {
+  computeUnitOrderIndex,
+  mergeCatalogNodesForWork,
+  mergeWorkUnitsForNavigation,
+  selectNextPrefetchUnit,
+} from "../core/remote_catalog.js";
+import {
   buildPluginBrowseParams,
   createDefaultDeviceSettings,
   createDefaultListeningThread,
@@ -181,6 +187,10 @@ export class LongMorseApp {
   private wakeLock: WakeLockController | null = null;
   private rafId: number | null = null;
   private autoAdvancedCount = 0;
+  private remoteWorkUnits = new Map<string, BrowseNode[]>();
+  private remoteWorkGroupId = new Map<string, string>();
+  private remoteOutlinePending = new Set<string>();
+  private prefetchInFlight = new Set<string>();
   private swStatusLabel = "Checking";
   private principal: { userId: string; username: string; role: string } | null =
     null;
@@ -379,8 +389,13 @@ export class LongMorseApp {
     });
     byId(this.doc, "location-btn").addEventListener("click", () => {
       const t = this.getActiveThread()?.currentThread;
-      this.locationPicker.open(
+      const mergedNodes = mergeCatalogNodesForWork(
         this.catalogNodes,
+        t?.workId ?? null,
+        this.getUnitListForActiveWork(),
+      );
+      this.locationPicker.open(
+        mergedNodes,
         t?.workId ?? null,
         t?.unitId ?? null,
       );
@@ -829,6 +844,9 @@ export class LongMorseApp {
     this.rebuildTimeline(true);
     this.playerView.setEmptyState(false);
     this.renderPlayer();
+    if (loadedDoc.blocks.length >= 0 && t.workId) {
+      void this.ensureRemoteWorkOutline(t.pluginId, t.workId);
+    }
   }
 
   private rebuildTimeline(initialLoad: boolean): void {
@@ -891,9 +909,140 @@ export class LongMorseApp {
   private getUnitListForActiveWork(): CatalogNodeRecord[] {
     const active = this.getActiveThread()?.currentThread;
     if (!active) return [];
-    return this.catalogNodes
-      .filter((n) => n.workId === active.workId && n.kind === "unit" && n.unitId)
-      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const downloaded = this.catalogNodes.filter(
+      (n) =>
+        n.pluginId === active.pluginId &&
+        n.workId === active.workId &&
+        n.kind === "unit" &&
+        n.unitId,
+    );
+    const remoteOutline = this.remoteWorkUnits.get(
+      `${active.pluginId}:${active.workId}`,
+    );
+    return mergeWorkUnitsForNavigation(
+      downloaded,
+      remoteOutline,
+      active.pluginId,
+      this.isOnline(),
+    );
+  }
+
+  private isOnline(): boolean {
+    return typeof navigator === "undefined" ? true : navigator.onLine;
+  }
+
+  private recordBrowseNodes(
+    pluginId: string,
+    parentId: string | undefined,
+    nodes: readonly BrowseNode[],
+  ): void {
+    const byWork = new Map<string, BrowseNode[]>();
+    for (const node of nodes) {
+      const workKey = `${pluginId}:${node.workId}`;
+      if (node.kind === "group") {
+        this.remoteWorkGroupId.set(workKey, node.id);
+        continue;
+      }
+      if (node.kind === "unit") {
+        if (parentId) {
+          this.remoteWorkGroupId.set(workKey, parentId);
+        }
+        const list = byWork.get(workKey) ?? [];
+        list.push(node);
+        byWork.set(workKey, list);
+      }
+    }
+    for (const [workKey, unitNodes] of byWork) {
+      if (unitNodes.length > 0) {
+        this.remoteWorkUnits.set(workKey, unitNodes);
+      }
+    }
+  }
+
+  private async ensureRemoteWorkOutline(
+    pluginId: string,
+    workId: string,
+  ): Promise<void> {
+    if (!this.isOnline()) return;
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    if (!plugin || plugin.status !== "ready" || !plugin.capabilities?.browse) {
+      return;
+    }
+    const workKey = `${pluginId}:${workId}`;
+    if (
+      this.remoteWorkUnits.has(workKey) ||
+      this.remoteOutlinePending.has(workKey)
+    ) {
+      return;
+    }
+
+    this.remoteOutlinePending.add(workKey);
+    try {
+      let groupId = this.remoteWorkGroupId.get(workKey);
+      if (!groupId) {
+        await this.handleBrowsePlugin(pluginId);
+        groupId = this.remoteWorkGroupId.get(workKey);
+      }
+      if (!this.remoteWorkUnits.has(workKey) && groupId) {
+        await this.handleBrowsePlugin(pluginId, groupId);
+      }
+      if (!this.remoteWorkUnits.has(workKey)) {
+        this.remoteWorkUnits.set(workKey, []);
+      }
+      this.renderPlayer();
+      void this.prefetchNextUnitForActiveWork();
+    } catch {
+      // Outline lookup is best-effort and must not disrupt active reading.
+    } finally {
+      this.remoteOutlinePending.delete(workKey);
+    }
+  }
+
+  private async prefetchNextUnitForActiveWork(): Promise<void> {
+    if (!this.isOnline()) return;
+    const active = this.getActiveThread()?.currentThread;
+    if (!active || !this.activeDocument) return;
+
+    const units = this.getUnitListForActiveWork();
+    const downloadedUnitIds = new Set<string>();
+    for (const n of this.catalogNodes) {
+      if (n.pluginId === active.pluginId && n.kind === "unit" && n.unitId) {
+        downloadedUnitIds.add(n.unitId);
+      }
+    }
+    const next = selectNextPrefetchUnit(units, active.unitId, downloadedUnitIds);
+    if (!next || !next.unitId) return;
+
+    const flightKey = `${next.pluginId}:${next.unitId}`;
+    if (this.prefetchInFlight.has(flightKey)) return;
+    this.prefetchInFlight.add(flightKey);
+    try {
+      const existing = await this.idb.getLatestDocumentByUnit(
+        next.pluginId,
+        next.unitId,
+      );
+      if (existing) return;
+      await this.downloadWorkById(
+        next.pluginId,
+        next.workId,
+        next.pluginRef,
+        {
+          id: next.pluginRef,
+          kind: "unit",
+          title: next.title,
+          workId: next.workId,
+          workTitle: next.workTitle,
+          downloadable: true,
+        },
+        next.orderIndex,
+      );
+      this.catalogNodes = await this.idb.listCatalogNodes();
+      this.renderPlayer();
+    } catch {
+      // Background prefetch failures are silent; foreground navigation handles errors.
+    } finally {
+      this.prefetchInFlight.delete(flightKey);
+    }
   }
 
   private renderPlayer(): void {
@@ -978,6 +1127,7 @@ export class LongMorseApp {
     void this.wakeLock?.sync(this.deviceSettings.wakeLockEnabled);
     this.scheduleRevealLoop();
     this.renderPlayer();
+    void this.prefetchNextUnitForActiveWork();
   }
 
   private stopPlaybackAudio(): void {
@@ -1161,7 +1311,7 @@ export class LongMorseApp {
     workTitle: string,
     unitId: string,
     pluginRef: string,
-    _origin: ContentOrigin,
+    origin: ContentOrigin,
     autoplay = false,
     autoAdvanceTransition?: {
       baseElapsedSilenceSec: number;
@@ -1169,6 +1319,39 @@ export class LongMorseApp {
     },
   ): Promise<void> {
     this.stopPlaybackAudio();
+    const existingDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
+    if (!existingDoc && origin === "remote") {
+      const knownUnit = this.getUnitListForActiveWork().find(
+        (u) => u.unitId === unitId,
+      );
+      try {
+        await this.downloadWorkById(
+          pluginId,
+          workId,
+          pluginRef,
+          {
+            id: pluginRef,
+            kind: "unit",
+            title: knownUnit?.title ?? unitId,
+            workId,
+            workTitle,
+            downloadable: true,
+          },
+          knownUnit?.orderIndex,
+        );
+        this.catalogNodes = await this.idb.listCatalogNodes();
+      } catch (err) {
+        this.playerView.showErrorBanner(
+          err instanceof Error
+            ? err.message
+            : "Failed to load requested section.",
+        );
+        this.renderPlayer();
+        return;
+      }
+    }
+    this.playerView.showErrorBanner(null);
+
     const active = this.getActiveThread();
     if (active) {
       const updated: ListeningThread = {
@@ -1580,6 +1763,7 @@ export class LongMorseApp {
       return res.nodes;
     }
     const res = await this.http.browsePlugin(pluginId, activeLang, params);
+    this.recordBrowseNodes(pluginId, parentId, res.nodes);
     return res.nodes;
   }
 
@@ -1622,6 +1806,7 @@ export class LongMorseApp {
     workId: string,
     targetRef: string,
     nodeHint?: BrowseNode,
+    orderIndexOverride?: number,
   ): Promise<void> {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     if (!plugin) return;
@@ -1653,6 +1838,12 @@ export class LongMorseApp {
         workId,
         "remote",
       );
+      const existingWorkUnits = this.catalogNodes.filter(
+        (n) =>
+          n.pluginId === pluginId &&
+          n.workId === workId &&
+          n.kind === "unit",
+      );
       const flat = flattenCatalogTree(
         pluginId,
         [
@@ -1669,6 +1860,15 @@ export class LongMorseApp {
         "remote",
         targetRef,
       );
+      if (flat[0]) {
+        flat[0].orderIndex =
+          orderIndexOverride ??
+          computeUnitOrderIndex(
+            fetched.document.unitId,
+            this.remoteWorkUnits.get(`${pluginId}:${workId}`),
+            existingWorkUnits,
+          );
+      }
       await this.idb.promoteImportStaging(importId, flat);
       return;
     }
