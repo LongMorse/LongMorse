@@ -137,6 +137,10 @@ export class NavDrawerController {
     this.el.backdrop.hidden = true;
   }
 
+  isOpen(): boolean {
+    return !this.el.drawer.hidden;
+  }
+
   setLocale(locale: AppLocale): void {
     this.locale = locale;
     if (!this.el.drawer.hidden) {

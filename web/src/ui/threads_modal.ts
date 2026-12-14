@@ -65,6 +65,10 @@ export class ThreadsModalController {
     this.opts.backdrop.hidden = true;
   }
 
+  isOpen(): boolean {
+    return !this.opts.modal.hidden;
+  }
+
   setLocale(locale: AppLocale): void {
     this.locale = locale;
     if (!this.opts.modal.hidden) {

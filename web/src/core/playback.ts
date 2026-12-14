@@ -371,6 +371,7 @@ export function endUnit(state: PlaybackState): PlaybackState {
     schedulerComplete: false,
     pendingTargetTokenIndex: null,
     lastBackTapMs: null,
+    undoState: null,
   };
 }
 
@@ -520,6 +521,30 @@ export function shouldStepToNextUnit(state: PlaybackState): boolean {
   return (tokens[anchor]?.sentenceIndex ?? 0) >= sentences.length - 1;
 }
 
+export function shouldStepWordToPreviousUnit(state: PlaybackState): boolean {
+  const { wordTokenIndices } = state.timeline;
+  if (wordTokenIndices.length === 0 || state.status === "ended") {
+    return false;
+  }
+  return findNearestWordPos(wordTokenIndices, getAnchorTokenIndex(state)) === 0;
+}
+
+export function shouldStepWordToNextUnit(state: PlaybackState): boolean {
+  const { wordTokenIndices } = state.timeline;
+  if (wordTokenIndices.length === 0) {
+    return false;
+  }
+  if (state.status === "ended") {
+    return true;
+  }
+  const lastPos = wordTokenIndices.length - 1;
+  const lastWordIdx = wordTokenIndices[lastPos] ?? 0;
+  return (
+    findNearestWordPos(wordTokenIndices, getAnchorTokenIndex(state)) >=
+      lastPos && state.revealedThroughIndex >= lastWordIdx
+  );
+}
+
 export function stepSentenceBackward(
   state: PlaybackState,
   nowMs: number,
@@ -609,6 +634,59 @@ export function stepSentenceForward(state: PlaybackState): PlaybackState {
   return {
     ...state,
     status: state.status === "ended" ? "paused" : state.status,
+    pendingTargetTokenIndex: target,
+    targetTokenIndex: target,
+    heardThroughIndex: target - 1,
+    revealedThroughIndex: initialRevealedIndex(
+      state.timeline,
+      target,
+      state.exposeWordBeforePlaying,
+    ),
+    lastBackTapMs: null,
+    undoState: null,
+  };
+}
+
+export function stepWord(state: PlaybackState, dir: -1 | 1): PlaybackState {
+  const { wordTokenIndices } = state.timeline;
+  if (wordTokenIndices.length === 0) {
+    return { ...state, undoState: null };
+  }
+  const lastPos = wordTokenIndices.length - 1;
+
+  if (state.status === "ended") {
+    if (dir > 0) {
+      return state;
+    }
+    const target = wordTokenIndices[lastPos] ?? 0;
+    return {
+      ...state,
+      status: "paused",
+      pendingTargetTokenIndex: target,
+      targetTokenIndex: target,
+      heardThroughIndex: target - 1,
+      revealedThroughIndex: initialRevealedIndex(
+        state.timeline,
+        target,
+        state.exposeWordBeforePlaying,
+      ),
+      lastBackTapMs: null,
+      undoState: null,
+    };
+  }
+
+  const curPos = findNearestWordPos(
+    wordTokenIndices,
+    getAnchorTokenIndex(state),
+  );
+  if (dir > 0 && curPos >= lastPos) {
+    return endUnit(state);
+  }
+  const nextPos = Math.max(0, Math.min(lastPos, curPos + dir));
+  const target = wordTokenIndices[nextPos] ?? 0;
+
+  return {
+    ...state,
     pendingTargetTokenIndex: target,
     targetTokenIndex: target,
     heardThroughIndex: target - 1,

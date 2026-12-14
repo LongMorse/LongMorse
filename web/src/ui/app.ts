@@ -12,6 +12,7 @@ import {
   createPlaybackState,
   endScrub,
   endUnit,
+  getAnchorTokenIndex,
   isCurrentEpoch,
   jumpToUnitStart,
   loadTimeline,
@@ -25,8 +26,11 @@ import {
   shouldAutoAdvanceAfterUnit,
   shouldStepToNextUnit,
   shouldStepToPreviousUnit,
+  shouldStepWordToNextUnit,
+  shouldStepWordToPreviousUnit,
   stepSentenceBackward,
   stepSentenceForward,
+  stepWord,
   undoUnitStart,
   updateScrubByDeltaY,
 } from "../core/playback.js";
@@ -130,7 +134,19 @@ export interface PlaybackStartPlan {
   transition: UnitTransitionOptions | undefined;
 }
 
-export type UnitStartTarget = number | "last-sentence";
+export type UnitStartTarget =
+  | number
+  | "last-sentence"
+  | "last-word"
+  | "end";
+
+export type PlayerNavKeyAction =
+  | "word-prev"
+  | "word-next"
+  | "sentence-prev"
+  | "sentence-next"
+  | "home"
+  | "end";
 
 export interface CrossUnitStepPlan {
   unit: CatalogNodeRecord;
@@ -195,31 +211,39 @@ export function resolveUnitStartTokenIndex(
       timeline.sentences[timeline.sentences.length - 1]?.startTokenIndex ?? 0
     );
   }
+  if (startTarget === "last-word" || startTarget === "end") {
+    return (
+      timeline.wordTokenIndices[timeline.wordTokenIndices.length - 1] ?? 0
+    );
+  }
   return startTarget;
 }
 
-export function planCrossUnitSentenceStep(
+function planCrossUnitStep(
   dir: -1 | 1,
   playback: PlaybackState,
   units: readonly CatalogNodeRecord[],
   activeUnitId: string,
+  atStart: (state: PlaybackState) => boolean,
+  atEnd: (state: PlaybackState) => boolean,
+  backwardTarget: "last-sentence" | "last-word",
 ): CrossUnitStepPlan | null {
   const curIdx = units.findIndex((u) => u.unitId === activeUnitId);
   if (curIdx < 0) {
     return null;
   }
-  if (dir < 0 && shouldStepToPreviousUnit(playback)) {
+  if (dir < 0 && atStart(playback)) {
     const prev = units[curIdx - 1];
     if (prev && prev.unitId) {
       return {
         unit: prev,
-        startTarget: "last-sentence",
+        startTarget: backwardTarget,
         carryoverContext: null,
       };
     }
     return null;
   }
-  if (dir > 0 && shouldStepToNextUnit(playback)) {
+  if (dir > 0 && atEnd(playback)) {
     const next = units[curIdx + 1];
     if (next && next.unitId) {
       return {
@@ -231,6 +255,89 @@ export function planCrossUnitSentenceStep(
     return null;
   }
   return null;
+}
+
+export function planCrossUnitSentenceStep(
+  dir: -1 | 1,
+  playback: PlaybackState,
+  units: readonly CatalogNodeRecord[],
+  activeUnitId: string,
+): CrossUnitStepPlan | null {
+  return planCrossUnitStep(
+    dir,
+    playback,
+    units,
+    activeUnitId,
+    shouldStepToPreviousUnit,
+    shouldStepToNextUnit,
+    "last-sentence",
+  );
+}
+
+export function planCrossUnitWordStep(
+  dir: -1 | 1,
+  playback: PlaybackState,
+  units: readonly CatalogNodeRecord[],
+  activeUnitId: string,
+): CrossUnitStepPlan | null {
+  return planCrossUnitStep(
+    dir,
+    playback,
+    units,
+    activeUnitId,
+    shouldStepWordToPreviousUnit,
+    shouldStepWordToNextUnit,
+    "last-word",
+  );
+}
+
+const PLAYER_NAV_KEY_MAP: Readonly<Record<string, PlayerNavKeyAction>> = {
+  ArrowLeft: "word-prev",
+  ArrowRight: "word-next",
+  PageUp: "sentence-prev",
+  PageDown: "sentence-next",
+  Home: "home",
+  End: "end",
+};
+
+/** Maps unmodified desktop navigation keys to player actions; returns null with modifiers. */
+export function resolvePlayerNavKeyAction(ev: {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+}): PlayerNavKeyAction | null {
+  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+    return null;
+  }
+  return PLAYER_NAV_KEY_MAP[ev.key] ?? null;
+}
+
+/** Returns true when pressing Home should step to the previous unit instead of restarting this unit. */
+export function shouldHomeStepToPreviousUnit(state: PlaybackState): boolean {
+  if (state.timeline.tokens.length === 0) {
+    return true;
+  }
+  if (state.status === "ended") {
+    return false;
+  }
+  return getAnchorTokenIndex(state) === 0 && state.heardThroughIndex < 0;
+}
+
+/** Returns true when pressing End should advance to the end of the next unit instead of ending this unit. */
+export function shouldEndStepToNextUnit(state: PlaybackState): boolean {
+  if (state.timeline.tokens.length === 0) {
+    return true;
+  }
+  return state.status === "ended";
+}
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  return Boolean(el.closest?.("input, textarea, select, [contenteditable]"));
 }
 
 function byElement(doc: Document, id: string): Element {
@@ -269,6 +376,7 @@ export class LongMorseApp {
   private audioEngine: AudioEngine | null = null;
   private wakeLock: WakeLockController | null = null;
   private rafId: number | null = null;
+  private undoTimerId: ReturnType<typeof setTimeout> | null = null;
   private autoAdvancedCount = 0;
   private remoteWorkUnits = new Map<string, BrowseNode[]>();
   private remoteWorkGroupId = new Map<string, string>();
@@ -502,6 +610,9 @@ export class LongMorseApp {
     byId(this.doc, "undo-btn").addEventListener("click", () => {
       this.handleUndoUnitStart();
     });
+    byId(this.doc, "undo-dismiss-btn").addEventListener("click", () => {
+      this.dismissUndoBanner();
+    });
     byId(this.doc, "prev-unit-btn").addEventListener("click", () => {
       void this.stepUnit(-1);
     });
@@ -529,8 +640,53 @@ export class LongMorseApp {
         this.settingsDrawer.close();
         this.threadsModal.close();
         this.locationPicker.close();
+        this.dismissUndoBanner();
+        return;
+      }
+      const action = resolvePlayerNavKeyAction(ev);
+      if (!action || this.isAnyOverlayOpen() || isEditableEventTarget(ev.target)) {
+        return;
+      }
+      ev.preventDefault();
+      switch (action) {
+        case "word-prev":
+          void this.stepWordBy(-1);
+          break;
+        case "word-next":
+          void this.stepWordBy(1);
+          break;
+        case "sentence-prev":
+          void this.stepSentence(-1);
+          break;
+        case "sentence-next":
+          void this.stepSentence(1);
+          break;
+        case "home":
+          if (shouldHomeStepToPreviousUnit(this.playback)) {
+            void this.stepUnit(-1);
+          } else {
+            this.handleJumpToUnitStart();
+          }
+          break;
+        case "end":
+          if (shouldEndStepToNextUnit(this.playback)) {
+            void this.stepUnit(1, "end");
+          } else {
+            this.handleJumpToUnitEnd();
+          }
+          break;
       }
     });
+  }
+
+  private isAnyOverlayOpen(): boolean {
+    return (
+      this.navDrawer.isOpen() ||
+      this.settingsDrawer.isOpen() ||
+      this.settingsDrawer.isAbbrevModalOpen() ||
+      this.threadsModal.isOpen() ||
+      this.locationPicker.isOpen()
+    );
   }
 
   async init(): Promise<void> {
@@ -992,11 +1148,12 @@ export class LongMorseApp {
         nextTimeline,
         startTarget ?? active.tokenIndex,
       );
-      this.playback = loadTimeline(nextTimeline, {
+      const loaded = loadTimeline(nextTimeline, {
         startTokenIndex: resolvedStart,
         previousEpoch: this.playback.sessionEpoch,
         exposeWordBeforePlaying: active.exposeWordBeforePlaying,
       });
+      this.playback = startTarget === "end" ? endUnit(loaded) : loaded;
     } else {
       this.playback = rebuildTimelinePreservingSentence(
         this.playback,
@@ -1164,6 +1321,14 @@ export class LongMorseApp {
       curUnitIdx >= 0 && curUnitIdx < units.length - 1,
     );
     this.playerView.setCarryoverContext(this.carryoverContext);
+    const activeUndo =
+      this.playback.undoState !== null &&
+      Date.now() <= this.playback.undoState.expiresAtMs;
+    const activeLang =
+      active?.language ?? this.deviceSettings.defaultThreadPrefs.language;
+    this.playerView.showUndoBanner(
+      activeUndo ? getLocale(activeLang).player.undoUnitStartDefault : null,
+    );
 
     if (this.timeline) {
       this.playerView.renderTimeline(this.timeline, this.playback);
@@ -1350,37 +1515,81 @@ export class LongMorseApp {
     }
   }
 
+  private async navigateWithCrossPlan(
+    dir: -1 | 1,
+    wasPlaying: boolean,
+    crossPlan: CrossUnitStepPlan | null,
+  ): Promise<boolean> {
+    if (!crossPlan || !crossPlan.unit.unitId) {
+      return false;
+    }
+    if (dir < 0) {
+      this.clearCarryoverContext();
+    }
+    await this.navigateToUnit(
+      crossPlan.unit.pluginId,
+      crossPlan.unit.workId,
+      crossPlan.unit.workTitle,
+      crossPlan.unit.unitId,
+      crossPlan.unit.pluginRef,
+      crossPlan.unit.origin,
+      {
+        startTarget: crossPlan.startTarget,
+        autoplay: wasPlaying,
+        includeIdleLeadIn: false,
+        carryoverContext: crossPlan.carryoverContext,
+      },
+    );
+    return true;
+  }
+
+  private async stepWordBy(dir: -1 | 1): Promise<void> {
+    if (!this.timeline || this.timeline.tokens.length === 0) return;
+    const wasPlaying = this.playback.status === "playing";
+    this.stopPlaybackAudio();
+    const active = this.getActiveThread()?.currentThread;
+    if (
+      active &&
+      (await this.navigateWithCrossPlan(
+        dir,
+        wasPlaying,
+        planCrossUnitWordStep(
+          dir,
+          this.playback,
+          this.getUnitListForActiveWork(),
+          active.unitId,
+        ),
+      ))
+    ) {
+      return;
+    }
+    this.playback = commitPendingSeek(stepWord(this.playback, dir));
+    void this.persistActivePosition(this.playback.targetTokenIndex);
+    if (wasPlaying && this.playback.status !== "ended") {
+      void this.startPlaying({ includeIdleLeadIn: false });
+    } else {
+      this.renderPlayer();
+    }
+  }
+
   private async stepSentence(dir: -1 | 1): Promise<void> {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
     const active = this.getActiveThread()?.currentThread;
-    if (active) {
-      const crossPlan = planCrossUnitSentenceStep(
+    if (
+      active &&
+      (await this.navigateWithCrossPlan(
         dir,
-        this.playback,
-        this.getUnitListForActiveWork(),
-        active.unitId,
-      );
-      if (crossPlan && crossPlan.unit.unitId) {
-        if (dir < 0) {
-          this.clearCarryoverContext();
-        }
-        await this.navigateToUnit(
-          crossPlan.unit.pluginId,
-          crossPlan.unit.workId,
-          crossPlan.unit.workTitle,
-          crossPlan.unit.unitId,
-          crossPlan.unit.pluginRef,
-          crossPlan.unit.origin,
-          {
-            startTarget: crossPlan.startTarget,
-            autoplay: wasPlaying,
-            includeIdleLeadIn: false,
-            carryoverContext: crossPlan.carryoverContext,
-          },
-        );
-        return;
-      }
+        wasPlaying,
+        planCrossUnitSentenceStep(
+          dir,
+          this.playback,
+          this.getUnitListForActiveWork(),
+          active.unitId,
+        ),
+      ))
+    ) {
+      return;
     }
     const stepped =
       dir < 0
@@ -1399,11 +1608,47 @@ export class LongMorseApp {
     }
   }
 
+  private clearUndoTimer(): void {
+    if (this.undoTimerId !== null) {
+      clearTimeout(this.undoTimerId);
+      this.undoTimerId = null;
+    }
+  }
+
+  private scheduleUndoExpiry(): void {
+    this.clearUndoTimer();
+    if (!this.playback.undoState) {
+      return;
+    }
+    const remainingMs = Math.max(
+      0,
+      this.playback.undoState.expiresAtMs - Date.now(),
+    );
+    this.undoTimerId = setTimeout(() => {
+      this.undoTimerId = null;
+      if (
+        this.playback.undoState &&
+        Date.now() > this.playback.undoState.expiresAtMs
+      ) {
+        this.playback = { ...this.playback, undoState: null };
+        this.playerView.showUndoBanner(null);
+      }
+    }, remainingMs + 10);
+  }
+
+  private dismissUndoBanner(): void {
+    this.clearUndoTimer();
+    if (this.playback.undoState !== null) {
+      this.playback = { ...this.playback, undoState: null };
+    }
+    this.playerView.showUndoBanner(null);
+  }
+
   private handleJumpToUnitStart(): void {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
     this.playback = jumpToUnitStart(this.playback, Date.now());
-    this.playerView.showUndoBanner("Jumped to start of section.");
+    this.scheduleUndoExpiry();
     void this.persistActivePosition(0);
     if (wasPlaying) {
       void this.startPlaying({ includeIdleLeadIn: false });
@@ -1412,14 +1657,35 @@ export class LongMorseApp {
     }
   }
 
-  private handleUndoUnitStart(): void {
-    this.playback = undoUnitStart(this.playback, Date.now());
-    this.playerView.showUndoBanner(null);
-    void this.persistActivePosition(this.playback.targetTokenIndex);
+  private handleJumpToUnitEnd(): void {
+    this.stopPlaybackAudio();
+    this.clearUndoTimer();
+    this.playback = endUnit(this.playback);
+    const endToken = this.timeline
+      ? resolveUnitStartTokenIndex(this.timeline, "last-word")
+      : 0;
+    void this.persistActivePosition(endToken);
     this.renderPlayer();
   }
 
-  private async stepUnit(dir: -1 | 1): Promise<void> {
+  private handleUndoUnitStart(): void {
+    const wasPlaying = this.playback.status === "playing";
+    this.clearUndoTimer();
+    this.stopPlaybackAudio();
+    this.playback = undoUnitStart(this.playback, Date.now());
+    this.playerView.showUndoBanner(null);
+    void this.persistActivePosition(this.playback.targetTokenIndex);
+    if (wasPlaying) {
+      void this.startPlaying({ includeIdleLeadIn: false });
+    } else {
+      this.renderPlayer();
+    }
+  }
+
+  private async stepUnit(
+    dir: -1 | 1,
+    startTarget: UnitStartTarget = 0,
+  ): Promise<void> {
     const active = this.getActiveThread()?.currentThread;
     if (!active) return;
     const units = this.getUnitListForActiveWork();
@@ -1433,6 +1699,7 @@ export class LongMorseApp {
         next.unitId,
         next.pluginRef,
         next.origin,
+        { startTarget },
       );
     }
   }
@@ -1459,6 +1726,7 @@ export class LongMorseApp {
     const autoAdvanceTransition = options?.autoAdvanceTransition;
     const carryoverContext = options?.carryoverContext ?? null;
 
+    this.clearUndoTimer();
     this.stopPlaybackAudio();
     const existingDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
     if (!existingDoc && origin === "remote") {
@@ -1509,8 +1777,14 @@ export class LongMorseApp {
       await this.saveThreadAndEnqueue(active, updated);
     }
     await this.loadActiveThreadDocument(carryoverContext, startTarget);
-    if (startTarget === "last-sentence" && this.playback.targetTokenIndex > 0) {
-      await this.persistActivePosition(this.playback.targetTokenIndex);
+    if (typeof startTarget !== "number") {
+      const persistedIndex =
+        startTarget === "end" && this.timeline
+          ? resolveUnitStartTokenIndex(this.timeline, "last-word")
+          : this.playback.targetTokenIndex;
+      if (persistedIndex > 0) {
+        await this.persistActivePosition(persistedIndex);
+      }
     }
     if (autoplay) {
       if (autoAdvanceTransition) {

@@ -40,8 +40,11 @@ import {
   shouldAutoAdvanceAfterUnit,
   shouldStepToNextUnit,
   shouldStepToPreviousUnit,
+  shouldStepWordToNextUnit,
+  shouldStepWordToPreviousUnit,
   stepSentenceBackward,
   stepSentenceForward,
+  stepWord,
   undoUnitStart,
   updateScrubByDeltaY,
 } from "../../src/core/playback.js";
@@ -576,4 +579,85 @@ test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcr
   assert.equal(shouldAutoAdvanceAfterUnit(true, 3, 1, { role: "bodymatter" }), true);
   assert.equal(shouldAutoAdvanceAfterUnit(true, 3, 1, { role: "backmatter" }), false);
   assert.equal(shouldAutoAdvanceAfterUnit(false, 3, 0, { role: "bodymatter" }), false);
+});
+
+test("playback: stepWord skips separators, reveals final word, and tracks word-level unit boundaries", () => {
+  const poetryDoc: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "longmorse-text",
+    unitId: "en/poetry/sample",
+    parserVersion: 1,
+    language: "en",
+    title: "Sample",
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b-0001",
+        kind: "poetry",
+        lines: [
+          [{ kind: "text", text: "I met" }],
+          [{ kind: "text", text: "Who said" }],
+        ],
+      },
+    ],
+    warnings: [],
+  };
+  const tl = compileUnitTimeline(poetryDoc, {
+    paragraphSeparator: "==",
+    poetryLineSeparator: "<AA>",
+  });
+  // Tokens: [0:"I", 1:"met", 2:"<AA>" separator, 3:"Who", 4:"said"]
+  assert.deepEqual(tl.wordTokenIndices, [0, 1, 3, 4]);
+
+  // 1. Default (exposeWordBeforePlaying: false)
+  let state = loadTimeline(tl, { exposeWordBeforePlaying: false });
+  assert.equal(shouldStepWordToPreviousUnit(state), true);
+  assert.equal(shouldStepWordToNextUnit(state), false);
+
+  state = commitPendingSeek(stepWord(state, 1)); // -> word 1 ("met")
+  assert.equal(state.targetTokenIndex, 1);
+  assert.equal(state.revealedThroughIndex, 0);
+  assert.equal(shouldStepWordToPreviousUnit(state), false);
+
+  state = commitPendingSeek(stepWord(state, 1)); // skips separator 2 -> word 3 ("Who")
+  assert.equal(state.targetTokenIndex, 3);
+  assert.equal(state.revealedThroughIndex, 2);
+
+  state = commitPendingSeek(stepWord(state, 1)); // -> word 4 ("said"), still unrevealed
+  assert.equal(state.targetTokenIndex, 4);
+  assert.equal(state.revealedThroughIndex, 3);
+  assert.equal(shouldStepWordToNextUnit(state), false);
+
+  state = commitPendingSeek(stepWord(state, 1)); // reveals word 4 -> ended
+  assert.equal(state.status, "ended");
+  assert.equal(shouldStepWordToNextUnit(state), true);
+  assert.equal(shouldStepWordToPreviousUnit(state), false);
+  assert.equal(stepWord(state, 1), state);
+
+  // Step backward from ended -> paused on word 4 ("said"), then word 3 ("Who")
+  state = commitPendingSeek(stepWord(state, -1));
+  assert.equal(state.status, "paused");
+  assert.equal(state.targetTokenIndex, 4);
+  state = commitPendingSeek(stepWord(state, -1));
+  assert.equal(state.targetTokenIndex, 3);
+  state = commitPendingSeek(stepWord(state, -1)); // skips separator 2 -> word 1 ("met")
+  assert.equal(state.targetTokenIndex, 1);
+  state = commitPendingSeek(stepWord(state, -1)); // -> word 0 ("I")
+  assert.equal(state.targetTokenIndex, 0);
+  assert.equal(shouldStepWordToPreviousUnit(state), true);
+
+  // 2. With exposeWordBeforePlaying: true, last word is already revealed so next-unit crossing is immediate
+  const exposedLast = loadTimeline(tl, {
+    startTokenIndex: 4,
+    exposeWordBeforePlaying: true,
+  });
+  assert.equal(exposedLast.revealedThroughIndex, 4);
+  assert.equal(shouldStepWordToNextUnit(exposedLast), true);
+
+  // 3. Empty timeline guards
+  const emptyTl = compileUnitTimeline({ ...poetryDoc, blocks: [] });
+  const emptyState = createPlaybackState(emptyTl);
+  assert.equal(shouldStepWordToPreviousUnit(emptyState), false);
+  assert.equal(shouldStepWordToNextUnit(emptyState), false);
+  assert.equal(stepWord(emptyState, 1).undoState, null);
 });

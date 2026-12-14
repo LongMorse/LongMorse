@@ -6,7 +6,9 @@ import { parseHTML } from "linkedom";
 import {
   advanceReveal,
   commitPendingSeek,
+  createPlaybackState,
   endUnit,
+  jumpToUnitStart,
   loadTimeline,
   pause,
   play,
@@ -24,7 +26,11 @@ import {
   buildPlaybackStartPlan,
   extractCarryoverContext,
   planCrossUnitSentenceStep,
+  planCrossUnitWordStep,
+  resolvePlayerNavKeyAction,
   resolveUnitStartTokenIndex,
+  shouldEndStepToNextUnit,
+  shouldHomeStepToPreviousUnit,
 } from "../../src/ui/app.js";
 import {
   PlayerView,
@@ -783,4 +789,139 @@ test("player_view: prevents selection/drag, distinguishes mouse click from drag 
   );
   assert.equal(scrubStarts.length, 1);
   assert.equal(viewport.classList.contains("is-scrubbing"), false);
+});
+
+test("app: resolves desktop keyboard navigation actions, Home behavior, and cross-unit word steps", () => {
+  // 1. Key resolution (unmodified keys map cleanly; modifier combos & unknown keys return null)
+  assert.equal(resolvePlayerNavKeyAction({ key: "ArrowLeft" }), "word-prev");
+  assert.equal(resolvePlayerNavKeyAction({ key: "ArrowRight" }), "word-next");
+  assert.equal(resolvePlayerNavKeyAction({ key: "PageUp" }), "sentence-prev");
+  assert.equal(resolvePlayerNavKeyAction({ key: "PageDown" }), "sentence-next");
+  assert.equal(resolvePlayerNavKeyAction({ key: "Home" }), "home");
+  assert.equal(resolvePlayerNavKeyAction({ key: "End" }), "end");
+  assert.equal(resolvePlayerNavKeyAction({ key: "ArrowLeft", altKey: true }), null);
+  assert.equal(resolvePlayerNavKeyAction({ key: "ArrowRight", ctrlKey: true }), null);
+  assert.equal(resolvePlayerNavKeyAction({ key: "Home", metaKey: true }), null);
+  assert.equal(resolvePlayerNavKeyAction({ key: "PageDown", shiftKey: true }), null);
+  assert.equal(resolvePlayerNavKeyAction({ key: "Space" }), null);
+
+  // 2. last-word resolution & Home decision logic
+  const tl1 = makeTwoSentenceTimeline(
+    "u1",
+    "First unit opening.",
+    "First unit closing.",
+  );
+  const tl2 = makeTwoSentenceTimeline(
+    "u2",
+    "Second unit opening.",
+    "Second unit closing.",
+  );
+  const expectedU1LastWord =
+    tl1.wordTokenIndices[tl1.wordTokenIndices.length - 1]!;
+  assert.equal(resolveUnitStartTokenIndex(tl1, "last-word"), expectedU1LastWord);
+  assert.equal(resolveUnitStartTokenIndex(tl1, "end"), expectedU1LastWord);
+
+  const u2AtStart = loadTimeline(tl2, { startTokenIndex: 0 });
+  assert.equal(shouldHomeStepToPreviousUnit(u2AtStart), true);
+  assert.equal(shouldEndStepToNextUnit(u2AtStart), false);
+
+  const u2AfterWordHeard = {
+    ...play(u2AtStart),
+    heardThroughIndex: 0,
+  };
+  assert.equal(shouldHomeStepToPreviousUnit(u2AfterWordHeard), false);
+  assert.equal(shouldEndStepToNextUnit(u2AfterWordHeard), false);
+
+  const u2Mid = loadTimeline(tl2, { startTokenIndex: 2 });
+  assert.equal(shouldHomeStepToPreviousUnit(u2Mid), false);
+  assert.equal(shouldHomeStepToPreviousUnit(endUnit(u2Mid)), false);
+  assert.equal(shouldEndStepToNextUnit(u2Mid), false);
+  assert.equal(shouldEndStepToNextUnit(endUnit(u2Mid)), true);
+
+  const emptyTl = compileUnitTimeline(
+    {
+      schemaVersion: 1,
+      pluginId: "test",
+      unitId: "empty",
+      parserVersion: 1,
+      language: "en",
+      title: "Empty",
+      role: "bodymatter",
+      blocks: [],
+      warnings: [],
+    },
+    { paragraphSeparator: "==", poetryLineSeparator: "<AA>" },
+  );
+  assert.equal(shouldEndStepToNextUnit(createPlaybackState(emptyTl)), true);
+
+  const u2ResetHome = jumpToUnitStart(u2Mid, 1000);
+  assert.equal(shouldHomeStepToPreviousUnit(u2ResetHome), true);
+  assert.ok(u2ResetHome.undoState !== null);
+  assert.equal(endUnit(u2ResetHome).undoState, null);
+
+  // 3. Cross-unit word stepping
+  const units: CatalogNodeRecord[] = [
+    {
+      pluginId: "longmorse-text",
+      nodeId: "u1",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Unit 1",
+      workId: "w1",
+      workTitle: "Work 1",
+      unitId: "u1",
+      origin: "remote",
+      pluginRef: "u1",
+    },
+    {
+      pluginId: "longmorse-text",
+      nodeId: "u2",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Unit 2",
+      workId: "w1",
+      workTitle: "Work 1",
+      unitId: "u2",
+      origin: "remote",
+      pluginRef: "u2",
+    },
+  ];
+
+  // From word 0 of unit 2, ArrowLeft crosses to last-word of unit 1 with null carryover.
+  const wordPrevCross = planCrossUnitWordStep(-1, u2AtStart, units, "u2");
+  assert.ok(wordPrevCross);
+  assert.equal(wordPrevCross.unit.unitId, "u1");
+  assert.equal(wordPrevCross.startTarget, "last-word");
+  assert.equal(wordPrevCross.carryoverContext, null);
+
+  // From word 0 of unit 1 (first unit), ArrowLeft returns null.
+  const u1AtStart = loadTimeline(tl1, { startTokenIndex: 0 });
+  assert.equal(planCrossUnitWordStep(-1, u1AtStart, units, "u1"), null);
+
+  // On ended unit 1, ArrowRight crosses to unit 2 token 0 with carryover context.
+  const u1Ended = endUnit(u1AtStart);
+  const wordNextCross = planCrossUnitWordStep(1, u1Ended, units, "u1");
+  assert.ok(wordNextCross);
+  assert.equal(wordNextCross.unit.unitId, "u2");
+  assert.equal(wordNextCross.startTarget, 0);
+  assert.deepEqual(wordNextCross.carryoverContext, [
+    { kind: "text", text: "First unit closing." },
+  ]);
+
+  // On ended unit 2 (last unit), ArrowRight returns null.
+  assert.equal(planCrossUnitWordStep(1, endUnit(u2Mid), units, "u2"), null);
+});
+
+test("index.html: undo banner includes both Undo and Dismiss controls", () => {
+  const htmlPath = path.resolve(process.cwd(), "web/index.html");
+  const { document } = parseHTML(fs.readFileSync(htmlPath, "utf8"));
+  const banner = document.getElementById("undo-banner");
+  assert.ok(banner, "Missing #undo-banner");
+  assert.ok(banner.querySelector("#undo-btn"), "Missing #undo-btn inside #undo-banner");
+  assert.ok(
+    banner.querySelector("#undo-dismiss-btn"),
+    "Missing #undo-dismiss-btn inside #undo-banner",
+  );
 });
