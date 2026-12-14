@@ -10,6 +10,7 @@ import {
   loadTimeline,
   pause,
   play,
+  SCRUB_PX_PER_WORD,
   stepSentenceForward,
 } from "../../src/core/playback.js";
 import { compileUnitTimeline } from "../../src/core/timeline.js";
@@ -25,9 +26,16 @@ import {
   planCrossUnitSentenceStep,
   resolveUnitStartTokenIndex,
 } from "../../src/ui/app.js";
-import { PlayerView } from "../../src/ui/player_view.js";
+import {
+  PlayerView,
+  type PlayerViewCallbacks,
+} from "../../src/ui/player_view.js";
 
-function setupPlayerView(): {
+function setupPlayerView(
+  callbacks: Partial<PlayerViewCallbacks> = {},
+): {
+  document: Document;
+  viewport: HTMLElement;
   prevContextWrap: HTMLElement;
   prevContextText: HTMLElement;
   transcriptContent: HTMLElement;
@@ -40,7 +48,7 @@ function setupPlayerView(): {
     <div>
       <div id="viewport">
         <div id="prev-wrap" hidden><div id="prev-text"></div></div>
-        <div id="empty" hidden></div>
+        <div id="empty" hidden><button id="empty-btn" type="button">Sources</button></div>
         <div id="transcript"></div>
       </div>
       <span id="time-progress"></span>
@@ -74,6 +82,7 @@ function setupPlayerView(): {
   const byId = <T extends HTMLElement>(id: string): T =>
     document.getElementById(id) as T;
 
+  const viewport = byId<HTMLElement>("viewport");
   const prevContextWrap = byId<HTMLElement>("prev-wrap");
   const prevContextText = byId<HTMLElement>("prev-text");
   const transcriptContent = byId<HTMLElement>("transcript");
@@ -83,7 +92,7 @@ function setupPlayerView(): {
 
   const view = new PlayerView(
     {
-      viewport: byId("viewport"),
+      viewport,
       prevContextWrap,
       prevContextText,
       emptyState: byId("empty"),
@@ -110,14 +119,16 @@ function setupPlayerView(): {
       undoMessage: byId("undo-msg"),
     },
     {
-      onTokenClick: () => {},
-      onScrubStart: () => {},
-      onScrubMoveDeltaY: () => {},
-      onScrubEnd: () => {},
+      onTokenClick: callbacks.onTokenClick ?? (() => {}),
+      onScrubStart: callbacks.onScrubStart ?? (() => {}),
+      onScrubMoveDeltaY: callbacks.onScrubMoveDeltaY ?? (() => {}),
+      onScrubEnd: callbacks.onScrubEnd ?? (() => {}),
     },
   );
 
   return {
+    document,
+    viewport,
     prevContextWrap,
     prevContextText,
     transcriptContent,
@@ -614,4 +625,162 @@ test("player_view + app: stepping Next into a unit and then Next within it retai
     ),
     ["Second", "unit", "opening."],
   );
+});
+
+function makePointerEvent(
+  doc: Document,
+  type: string,
+  init: {
+    pointerId?: number;
+    pointerType?: string;
+    button?: number;
+    clientY?: number;
+  } = {},
+): Event {
+  const ev = new (doc.defaultView?.Event ?? Event)(type, {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.assign(ev, {
+    pointerId: init.pointerId ?? 1,
+    pointerType: init.pointerType ?? "mouse",
+    button: init.button ?? 0,
+    clientY: init.clientY ?? 0,
+  });
+  return ev;
+}
+
+test("styles.css: transcript viewport disables user selection and browser touch/overscroll", () => {
+  const cssPath = path.resolve(process.cwd(), "web/styles.css");
+  const css = fs.readFileSync(cssPath, "utf8");
+  const viewportMatch = css.match(/#transcript-viewport\s*\{([^}]*)\}/);
+  assert.ok(viewportMatch?.[1], "Missing #transcript-viewport rule");
+  assert.match(viewportMatch[1], /user-select:\s*none/);
+  assert.match(viewportMatch[1], /-webkit-user-select:\s*none/);
+  assert.match(viewportMatch[1], /overscroll-behavior-y:\s*none/);
+  assert.match(viewportMatch[1], /touch-action:\s*none/);
+});
+
+test("player_view: prevents selection/drag, distinguishes mouse click from drag scrub, and avoids stuck pointer state", () => {
+  const clicks: number[] = [];
+  const scrubStarts: number[] = [];
+  const scrubDeltas: number[] = [];
+  let scrubEnds = 0;
+
+  const { document, viewport, transcriptContent, view } = setupPlayerView({
+    onTokenClick: (idx) => clicks.push(idx),
+    onScrubStart: () => scrubStarts.push(scrubDeltas.length),
+    onScrubMoveDeltaY: (dy) => scrubDeltas.push(dy),
+    onScrubEnd: () => {
+      scrubEnds += 1;
+    },
+  });
+
+  const timeline = makePoetryTimeline();
+  const state = endUnit(loadTimeline(timeline, { startTokenIndex: 0 }));
+  view.renderTimeline(timeline, state);
+  const firstWord = transcriptContent.querySelector(
+    "[data-token-index]",
+  ) as HTMLElement;
+  assert.ok(firstWord);
+  const wordIdx = Number(firstWord.dataset["tokenIndex"]);
+
+  const EventCtor = document.defaultView?.Event ?? Event;
+
+  // 1. selectstart & dragstart on viewport are canceled.
+  const selectEv = new EventCtor("selectstart", {
+    bubbles: true,
+    cancelable: true,
+  });
+  firstWord.dispatchEvent(selectEv);
+  assert.equal(selectEv.defaultPrevented, true);
+
+  const dragEv = new EventCtor("dragstart", {
+    bubbles: true,
+    cancelable: true,
+  });
+  firstWord.dispatchEvent(dragEv);
+  assert.equal(dragEv.defaultPrevented, true);
+
+  // 2. Plain mouse click (< SCRUB_PX_PER_WORD) invokes onTokenClick without scrubbing.
+  firstWord.dispatchEvent(
+    makePointerEvent(document, "pointerdown", { clientY: 100 }),
+  );
+  firstWord.dispatchEvent(
+    makePointerEvent(document, "pointermove", { clientY: 102 }),
+  );
+  firstWord.dispatchEvent(
+    makePointerEvent(document, "pointerup", { clientY: 102 }),
+  );
+  firstWord.dispatchEvent(
+    new EventCtor("click", { bubbles: true, cancelable: true }),
+  );
+  assert.deepEqual(clicks, [wordIdx]);
+  assert.equal(scrubStarts.length, 0);
+  assert.equal(scrubEnds, 0);
+  assert.equal(viewport.classList.contains("is-scrubbing"), false);
+
+  // 3. Mouse drag >= SCRUB_PX_PER_WORD toggles is-scrubbing, runs callbacks, suppresses trailing click,
+  // and leaves subsequent plain click working.
+  firstWord.dispatchEvent(
+    makePointerEvent(document, "pointerdown", { clientY: 100 }),
+  );
+  firstWord.dispatchEvent(
+    makePointerEvent(document, "pointermove", {
+      clientY: 100 + SCRUB_PX_PER_WORD + 2,
+    }),
+  );
+  assert.equal(viewport.classList.contains("is-scrubbing"), true);
+  assert.equal(scrubStarts.length, 1);
+  assert.deepEqual(scrubDeltas, [SCRUB_PX_PER_WORD + 2]);
+
+  firstWord.dispatchEvent(
+    makePointerEvent(document, "pointerup", {
+      clientY: 100 + SCRUB_PX_PER_WORD + 2,
+    }),
+  );
+  assert.equal(viewport.classList.contains("is-scrubbing"), false);
+  assert.equal(scrubEnds, 1);
+
+  // Trailing click right after drag scrub is suppressed.
+  firstWord.dispatchEvent(
+    new EventCtor("click", { bubbles: true, cancelable: true }),
+  );
+  assert.deepEqual(clicks, [wordIdx]);
+
+  // Next plain click triggers onTokenClick normally.
+  firstWord.dispatchEvent(
+    new EventCtor("click", { bubbles: true, cancelable: true }),
+  );
+  assert.deepEqual(clicks, [wordIdx, wordIdx]);
+
+  // 4. Releasing pointer on document before scrub activates clears activePointerId cleanly.
+  viewport.dispatchEvent(
+    makePointerEvent(document, "pointerdown", { pointerId: 7, clientY: 50 }),
+  );
+  document.dispatchEvent(
+    makePointerEvent(document, "pointerup", { pointerId: 7, clientY: 50 }),
+  );
+  viewport.dispatchEvent(
+    makePointerEvent(document, "pointermove", {
+      pointerId: 7,
+      clientY: 50 + SCRUB_PX_PER_WORD + 10,
+    }),
+  );
+  assert.equal(scrubStarts.length, 1);
+  assert.equal(viewport.classList.contains("is-scrubbing"), false);
+
+  // 5. Clicking a button inside viewport (e.g. empty-state CTA) does not initiate scrub.
+  const emptyBtn = document.getElementById("empty-btn") as HTMLElement;
+  emptyBtn.dispatchEvent(
+    makePointerEvent(document, "pointerdown", { pointerId: 9, clientY: 50 }),
+  );
+  viewport.dispatchEvent(
+    makePointerEvent(document, "pointermove", {
+      pointerId: 9,
+      clientY: 50 + SCRUB_PX_PER_WORD + 10,
+    }),
+  );
+  assert.equal(scrubStarts.length, 1);
+  assert.equal(viewport.classList.contains("is-scrubbing"), false);
 });

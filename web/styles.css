@@ -205,10 +205,17 @@ input[type="checkbox"] {
 #transcript-viewport {
   flex: 1 1 auto;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   padding: 1rem clamp(0.75rem, 3vw, 2rem);
   font-size: var(--font-size-px);
   line-height: 1.65;
-  touch-action: pan-y;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#transcript-viewport.is-scrubbing {
+  cursor: ns-resize;
 }
 
 .transcript-prev-context {

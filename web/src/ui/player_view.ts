@@ -82,8 +82,10 @@ export class PlayerView {
   private lastRenderedTimeline: UnitTimeline | null = null;
   private lastRenderedReveal = -2;
   private lastPrevContextRuns: readonly TranscriptRun[] = [];
+  private activePointerId: number | null = null;
   private scrubStartY: number | null = null;
   private scrubMoved = false;
+  private suppressNextClick = false;
   private locale: AppLocale = getLocale("en");
 
   constructor(
@@ -103,9 +105,16 @@ export class PlayerView {
   }
 
   private bindViewportInteractions(): void {
+    this.el.viewport.addEventListener("selectstart", (ev) => {
+      ev.preventDefault();
+    });
+    this.el.viewport.addEventListener("dragstart", (ev) => {
+      ev.preventDefault();
+    });
+
     this.el.transcriptContent.addEventListener("click", (ev) => {
-      if (this.scrubMoved) {
-        this.scrubMoved = false;
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
         return;
       }
       const target = ev.target as HTMLElement | null;
@@ -118,32 +127,81 @@ export class PlayerView {
     });
 
     this.el.viewport.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      if (this.activePointerId !== null) return;
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest?.("button, a, input, select, textarea")) return;
+      this.activePointerId = ev.pointerId;
       this.scrubStartY = ev.clientY;
       this.scrubMoved = false;
+      this.suppressNextClick = false;
     });
 
     this.el.viewport.addEventListener("pointermove", (ev) => {
-      if (this.scrubStartY === null) return;
+      if (
+        this.activePointerId === null ||
+        ev.pointerId !== this.activePointerId ||
+        this.scrubStartY === null
+      ) {
+        return;
+      }
       const deltaY = ev.clientY - this.scrubStartY;
       if (!this.scrubMoved && Math.abs(deltaY) >= SCRUB_PX_PER_WORD) {
         this.scrubMoved = true;
+        this.el.viewport.classList.add("is-scrubbing");
+        this.el.viewport.ownerDocument.defaultView
+          ?.getSelection?.()
+          ?.removeAllRanges?.();
+        try {
+          this.el.viewport.setPointerCapture?.(ev.pointerId);
+        } catch {
+          // Ignore environments that reject pointer capture on synthetic events.
+        }
         this.callbacks.onScrubStart();
       }
       if (this.scrubMoved) {
+        ev.preventDefault();
         this.callbacks.onScrubMoveDeltaY(deltaY);
       }
     });
 
-    const finishScrub = (): void => {
-      if (this.scrubMoved) {
+    const finishScrub = (pointerId: number): void => {
+      if (this.activePointerId === null || pointerId !== this.activePointerId) {
+        return;
+      }
+      const wasScrubbing = this.scrubMoved;
+      try {
+        if (this.el.viewport.hasPointerCapture?.(pointerId)) {
+          this.el.viewport.releasePointerCapture?.(pointerId);
+        }
+      } catch {
+        // Ignore synthetic/detached pointer capture cleanup errors.
+      }
+      this.activePointerId = null;
+      this.scrubStartY = null;
+      this.scrubMoved = false;
+      this.el.viewport.classList.remove("is-scrubbing");
+      if (wasScrubbing) {
+        this.suppressNextClick = true;
         this.callbacks.onScrubEnd();
       }
-      this.scrubStartY = null;
     };
 
-    this.el.viewport.addEventListener("pointerup", finishScrub);
-    this.el.viewport.addEventListener("pointercancel", finishScrub);
+    this.el.viewport.addEventListener("pointerup", (ev) =>
+      finishScrub(ev.pointerId),
+    );
+    this.el.viewport.addEventListener("pointercancel", (ev) =>
+      finishScrub(ev.pointerId),
+    );
+    this.el.viewport.addEventListener("lostpointercapture", (ev) =>
+      finishScrub(ev.pointerId),
+    );
+    this.el.viewport.ownerDocument.addEventListener("pointerup", (ev) =>
+      finishScrub(ev.pointerId),
+    );
+    this.el.viewport.ownerDocument.addEventListener("pointercancel", (ev) =>
+      finishScrub(ev.pointerId),
+    );
   }
 
   setLocationAndThreadLabels(
