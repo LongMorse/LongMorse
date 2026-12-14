@@ -6,6 +6,7 @@ import { MAX_DOCUMENT_JSON_BYTES } from "../core/constants.js";
 import { getLocale } from "../core/i18n.js";
 import {
   advanceReveal,
+  assembleLastSentenceRuns,
   beginScrub,
   commitPendingSeek,
   createPlaybackState,
@@ -73,6 +74,7 @@ import type {
   SyncedSettingsRecord,
   ThreadRecord,
   TimingParams,
+  TranscriptRun,
   UnitTimeline,
 } from "../core/types.js";
 import {
@@ -153,6 +155,16 @@ export function buildPlaybackStartPlan(
   };
 }
 
+export function extractCarryoverContext(
+  timeline: UnitTimeline | null,
+): readonly TranscriptRun[] | null {
+  if (!timeline) {
+    return null;
+  }
+  const runs = assembleLastSentenceRuns(timeline);
+  return runs.length > 0 ? runs : null;
+}
+
 function byElement(doc: Document, id: string): Element {
   const el = doc.getElementById(id);
   if (!el) {
@@ -184,6 +196,7 @@ export class LongMorseApp {
   private activeDocument: LongMorseDocument | null = null;
   private timeline: UnitTimeline | null = null;
   private playback: PlaybackState = createPlaybackState(EMPTY_TIMELINE);
+  private carryoverContext: readonly TranscriptRun[] | null = null;
   private scrubStartWordPos = 0;
   private audioEngine: AudioEngine | null = null;
   private wakeLock: WakeLockController | null = null;
@@ -236,6 +249,7 @@ export class LongMorseApp {
         onTokenClick: (idx) => this.handleTokenClick(idx),
         onScrubStart: () => {
           this.stopPlaybackAudio();
+          this.clearCarryoverContext();
           const res = beginScrub(this.playback);
           this.playback = res.state;
           this.scrubStartWordPos = res.startWordPos;
@@ -819,12 +833,21 @@ export class LongMorseApp {
     }
   }
 
-  private async loadActiveThreadDocument(): Promise<void> {
+  private clearCarryoverContext(): void {
+    if (this.carryoverContext === null) return;
+    this.carryoverContext = null;
+    this.playerView.setCarryoverContext(null);
+  }
+
+  private async loadActiveThreadDocument(
+    carryoverContext: readonly TranscriptRun[] | null = null,
+  ): Promise<void> {
     this.applyLocale();
     const active = this.getActiveThread();
     if (!active) {
       this.activeDocument = null;
       this.timeline = null;
+      this.carryoverContext = null;
       this.playback = createPlaybackState(EMPTY_TIMELINE);
       this.playerView.setEmptyState(true);
       this.renderPlayer();
@@ -836,6 +859,7 @@ export class LongMorseApp {
     if (!loadedDoc) {
       this.activeDocument = null;
       this.timeline = null;
+      this.carryoverContext = null;
       this.playback = createPlaybackState(EMPTY_TIMELINE);
       this.playerView.setEmptyState(true);
       this.renderPlayer();
@@ -844,6 +868,8 @@ export class LongMorseApp {
 
     this.activeDocument = loadedDoc;
     this.rebuildTimeline(true);
+    this.carryoverContext =
+      carryoverContext && carryoverContext.length > 0 ? carryoverContext : null;
     this.playerView.setEmptyState(false);
     this.renderPlayer();
     if (loadedDoc.blocks.length >= 0 && t.workId) {
@@ -1062,6 +1088,7 @@ export class LongMorseApp {
       curUnitIdx > 0,
       curUnitIdx >= 0 && curUnitIdx < units.length - 1,
     );
+    this.playerView.setCarryoverContext(this.carryoverContext);
 
     if (this.timeline) {
       this.playerView.renderTimeline(this.timeline, this.playback);
@@ -1208,6 +1235,7 @@ export class LongMorseApp {
         )
       ) {
         this.autoAdvancedCount += 1;
+        const carryover = extractCarryoverContext(this.timeline);
         await this.navigateToUnit(
           next.pluginId,
           next.workId,
@@ -1220,6 +1248,7 @@ export class LongMorseApp {
             baseElapsedSilenceSec: elapsedSinceLastAudioSec,
             startedAtWallMs,
           },
+          carryover,
         );
         return;
       }
@@ -1230,6 +1259,7 @@ export class LongMorseApp {
   private handleTokenClick(tokenIndex: number): void {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
+    this.clearCarryoverContext();
     this.playback = commitPendingSeek({
       ...this.playback,
       pendingTargetTokenIndex: tokenIndex,
@@ -1245,6 +1275,7 @@ export class LongMorseApp {
   private stepSentence(dir: -1 | 1): void {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
+    this.clearCarryoverContext();
     const stepped =
       dir < 0
         ? stepSentenceBackward(
@@ -1265,6 +1296,7 @@ export class LongMorseApp {
   private handleJumpToUnitStart(): void {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
+    this.clearCarryoverContext();
     this.playback = jumpToUnitStart(this.playback, Date.now());
     this.playerView.showUndoBanner("Jumped to start of section.");
     void this.persistActivePosition(0);
@@ -1276,6 +1308,7 @@ export class LongMorseApp {
   }
 
   private handleUndoUnitStart(): void {
+    this.clearCarryoverContext();
     this.playback = undoUnitStart(this.playback, Date.now());
     this.playerView.showUndoBanner(null);
     void this.persistActivePosition(this.playback.targetTokenIndex);
@@ -1319,6 +1352,7 @@ export class LongMorseApp {
       baseElapsedSilenceSec: number;
       startedAtWallMs: number;
     },
+    carryoverContext: readonly TranscriptRun[] | null = null,
   ): Promise<void> {
     this.stopPlaybackAudio();
     const existingDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
@@ -1343,6 +1377,7 @@ export class LongMorseApp {
         );
         this.catalogNodes = await this.idb.listCatalogNodes();
       } catch (err) {
+        this.clearCarryoverContext();
         this.playerView.showErrorBanner(
           err instanceof Error
             ? err.message
@@ -1368,7 +1403,7 @@ export class LongMorseApp {
       };
       await this.saveThreadAndEnqueue(active, updated);
     }
-    await this.loadActiveThreadDocument();
+    await this.loadActiveThreadDocument(carryoverContext);
     if (autoplay) {
       if (autoAdvanceTransition) {
         const alreadyElapsedSilenceSec =

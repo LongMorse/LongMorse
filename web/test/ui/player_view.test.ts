@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 import {
@@ -9,11 +11,20 @@ import {
   play,
 } from "../../src/core/playback.js";
 import { compileUnitTimeline } from "../../src/core/timeline.js";
-import type { LongMorseDocument, TimingParams } from "../../src/core/types.js";
-import { buildPlaybackStartPlan } from "../../src/ui/app.js";
+import type {
+  LongMorseDocument,
+  TimingParams,
+  TranscriptRun,
+} from "../../src/core/types.js";
+import {
+  buildPlaybackStartPlan,
+  extractCarryoverContext,
+} from "../../src/ui/app.js";
 import { PlayerView } from "../../src/ui/player_view.js";
 
 function setupPlayerView(): {
+  prevContextWrap: HTMLElement;
+  prevContextText: HTMLElement;
   transcriptContent: HTMLElement;
   playPauseBtn: HTMLButtonElement;
   playIcon: Element;
@@ -58,6 +69,8 @@ function setupPlayerView(): {
   const byId = <T extends HTMLElement>(id: string): T =>
     document.getElementById(id) as T;
 
+  const prevContextWrap = byId<HTMLElement>("prev-wrap");
+  const prevContextText = byId<HTMLElement>("prev-text");
   const transcriptContent = byId<HTMLElement>("transcript");
   const playPauseBtn = byId<HTMLButtonElement>("play-pause-btn");
   const playIcon = byElement("play-icon");
@@ -66,8 +79,8 @@ function setupPlayerView(): {
   const view = new PlayerView(
     {
       viewport: byId("viewport"),
-      prevContextWrap: byId("prev-wrap"),
-      prevContextText: byId("prev-text"),
+      prevContextWrap,
+      prevContextText,
       emptyState: byId("empty"),
       transcriptContent,
       timeProgress: byId("time-progress"),
@@ -99,7 +112,15 @@ function setupPlayerView(): {
     },
   );
 
-  return { transcriptContent, playPauseBtn, playIcon, pauseIcon, view };
+  return {
+    prevContextWrap,
+    prevContextText,
+    transcriptContent,
+    playPauseBtn,
+    playIcon,
+    pauseIcon,
+    view,
+  };
 }
 
 function makePoetryTimeline() {
@@ -259,4 +280,126 @@ test("app: buildPlaybackStartPlan plays transition separator only on auto-advanc
   assert.ok(autoPlan.transition);
   assert.equal(autoPlan.transition.alreadyElapsedSilenceSec, 0.1);
   assert.equal(autoPlan.transition.prefix.items.length, 2);
+});
+
+test("player_view: setCarryoverContext renders structured runs, deduplicates DOM updates, and clears cleanly", () => {
+  const { prevContextWrap, prevContextText, view } = setupPlayerView();
+
+  assert.equal(
+    prevContextWrap.style.getPropertyValue("--carryover-context-lines"),
+    "3",
+  );
+  assert.equal(prevContextWrap.hidden, true);
+
+  const runs: TranscriptRun[] = [
+    { kind: "annotation", text: "14" },
+    { kind: "text", text: "Line one.\nLine two." },
+  ];
+  view.setCarryoverContext(runs);
+
+  assert.equal(prevContextWrap.hidden, false);
+  const ann = prevContextText.querySelector(".transcript-annotation");
+  assert.ok(ann);
+  assert.equal(ann.textContent, "14");
+  assert.equal(prevContextText.textContent, "14Line one.\nLine two.");
+
+  // Identical runs (new array instance) must not rebuild DOM nodes.
+  view.setCarryoverContext([
+    { kind: "annotation", text: "14" },
+    { kind: "text", text: "Line one.\nLine two." },
+  ]);
+  assert.equal(prevContextText.querySelector(".transcript-annotation"), ann);
+
+  // Empty array / null / empty-state clears and hides carryover context.
+  view.setCarryoverContext([]);
+  assert.equal(prevContextWrap.hidden, true);
+  assert.equal(prevContextText.textContent, "");
+
+  view.setCarryoverContext(runs);
+  assert.equal(prevContextWrap.hidden, false);
+  view.setCarryoverContext(null);
+  assert.equal(prevContextWrap.hidden, true);
+  assert.equal(prevContextText.textContent, "");
+
+  view.setCarryoverContext(runs);
+  assert.equal(prevContextWrap.hidden, false);
+  view.setEmptyState(true);
+  assert.equal(prevContextWrap.hidden, true);
+  assert.equal(prevContextText.textContent, "");
+});
+
+test("app: extractCarryoverContext extracts final sentence with verse annotations and poetry line breaks", () => {
+  assert.equal(extractCarryoverContext(null), null);
+
+  const emptyTimeline = compileUnitTimeline(
+    {
+      schemaVersion: 1,
+      pluginId: "test",
+      unitId: "empty",
+      parserVersion: 1,
+      language: "en",
+      title: "Empty",
+      role: "bodymatter",
+      blocks: [],
+      warnings: [],
+    },
+    { paragraphSeparator: "==", poetryLineSeparator: "<AA>" },
+  );
+  assert.equal(extractCarryoverContext(emptyTimeline), null);
+
+  const doc: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "longmorse-bible",
+    unitId: "esv/psalm/1",
+    parserVersion: 1,
+    language: "en",
+    title: "Psalm 1",
+    role: "bodymatter",
+    header: { display: "Psalm 1" },
+    blocks: [
+      {
+        blockId: "b-0001",
+        kind: "prose",
+        runs: [{ kind: "text", text: "First sentence." }],
+      },
+      {
+        blockId: "b-0002",
+        kind: "poetry",
+        lines: [
+          [
+            {
+              kind: "annotation",
+              annotationType: "verse",
+              label: "6",
+              playability: "visual-only",
+            },
+            { kind: "text", text: "Final line one" },
+          ],
+          [{ kind: "text", text: "final line two." }],
+        ],
+      },
+    ],
+    warnings: [],
+  };
+  const timeline = compileUnitTimeline(doc, {
+    paragraphSeparator: "==",
+    poetryLineSeparator: "<AA>",
+  });
+  const carryover = extractCarryoverContext(timeline);
+  assert.deepEqual(carryover, [
+    { kind: "annotation", text: "6" },
+    { kind: "text", text: "Final line one\nfinal line two." },
+  ]);
+});
+
+test("styles.css: carryover clip reverses flex direction to retain trailing lines with pre-wrap", () => {
+  const cssPath = path.resolve(process.cwd(), "web/styles.css");
+  const css = fs.readFileSync(cssPath, "utf8");
+  const clipMatch = css.match(/\.transcript-prev-context-clip\s*\{([^}]*)\}/);
+  assert.ok(clipMatch?.[1], "Missing .transcript-prev-context-clip rule");
+  assert.match(clipMatch[1], /flex-direction:\s*column-reverse/);
+
+  const textMatch = css.match(/\.transcript-prev-context-text\s*\{([^}]*)\}/);
+  assert.ok(textMatch?.[1], "Missing .transcript-prev-context-text rule");
+  assert.match(textMatch[1], /white-space:\s*pre-wrap/);
 });

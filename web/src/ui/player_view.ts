@@ -5,7 +5,12 @@ import {
   PlaybackState,
   SCRUB_PX_PER_WORD,
 } from "../core/playback.js";
-import type { TimelineToken, TimingParams, UnitTimeline } from "../core/types.js";
+import type {
+  TimelineToken,
+  TimingParams,
+  TranscriptRun,
+  UnitTimeline,
+} from "../core/types.js";
 
 export interface PlayerViewElements {
   viewport: HTMLElement;
@@ -51,10 +56,32 @@ function getHeadingTag(level: 1 | 2 | 3 | 4 | 5 | 6): "h2" | "h3" | "h4" | "h5" 
   return "h6";
 }
 
+function sameTranscriptRuns(
+  a: readonly TranscriptRun[],
+  b: readonly TranscriptRun[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ra = a[i];
+    const rb = b[i];
+    if (
+      !ra ||
+      !rb ||
+      ra.kind !== rb.kind ||
+      ra.text !== rb.text ||
+      ra.annotationType !== rb.annotationType
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class PlayerView {
   private renderedTimeline: UnitTimeline | null = null;
   private lastRenderedTimeline: UnitTimeline | null = null;
   private lastRenderedReveal = -2;
+  private lastPrevContextRuns: readonly TranscriptRun[] = [];
   private scrubStartY: number | null = null;
   private scrubMoved = false;
   private locale: AppLocale = getLocale("en");
@@ -63,6 +90,10 @@ export class PlayerView {
     private readonly el: PlayerViewElements,
     private readonly callbacks: PlayerViewCallbacks,
   ) {
+    this.el.prevContextWrap.style.setProperty(
+      "--carryover-context-lines",
+      String(CARRYOVER_CONTEXT_LINES),
+    );
     this.bindViewportInteractions();
   }
 
@@ -138,21 +169,40 @@ export class PlayerView {
     if (empty) {
       this.el.transcriptContent.textContent = "";
       this.el.prevContextWrap.hidden = true;
+      this.el.prevContextText.textContent = "";
+      this.lastPrevContextRuns = [];
       this.renderedTimeline = null;
       this.lastRenderedTimeline = null;
       this.lastRenderedReveal = -2;
     }
   }
 
-  setCarryoverContext(lines: readonly string[]): void {
-    const trimmed = lines.slice(-CARRYOVER_CONTEXT_LINES).filter((l) => l.length > 0);
-    if (trimmed.length === 0) {
+  setCarryoverContext(runs: readonly TranscriptRun[] | null): void {
+    const normalized = runs ?? [];
+    if (sameTranscriptRuns(normalized, this.lastPrevContextRuns)) {
+      return;
+    }
+    this.lastPrevContextRuns = normalized;
+    if (normalized.length === 0) {
       this.el.prevContextWrap.hidden = true;
       this.el.prevContextText.textContent = "";
       return;
     }
+
+    const doc = this.el.prevContextText.ownerDocument;
+    const fragment = doc.createDocumentFragment();
+    for (const run of normalized) {
+      if (run.kind === "annotation") {
+        const ann = doc.createElement("span");
+        ann.className = "transcript-annotation";
+        ann.textContent = run.text;
+        fragment.appendChild(ann);
+      } else {
+        fragment.appendChild(doc.createTextNode(run.text));
+      }
+    }
+    this.el.prevContextText.replaceChildren(fragment);
     this.el.prevContextWrap.hidden = false;
-    this.el.prevContextText.textContent = trimmed.join("\n");
   }
 
   renderTimeline(timeline: UnitTimeline, state: PlaybackState): void {
