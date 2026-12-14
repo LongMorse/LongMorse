@@ -29,8 +29,10 @@ import {
 } from "../core/playback.js";
 import {
   computeUnitOrderIndex,
+  isContentVariantChange,
   mergeCatalogNodesForWork,
   mergeWorkUnitsForNavigation,
+  pickMatchingVariantUnit,
   selectNextPrefetchUnit,
 } from "../core/remote_catalog.js";
 import {
@@ -1529,24 +1531,23 @@ export class LongMorseApp {
       this.refreshOpenDrawers();
       return;
     }
-    let nextPluginSettings = active.currentThread.pluginSettings;
+    const prevThread = active.currentThread;
+    let nextPluginSettings = prevThread.pluginSettings;
+    let activePlugin: BootstrapPlugin | undefined;
     if (patch.language !== undefined) {
-      const plugin = this.plugins.find(
-        (p) => p.id === active.currentThread.pluginId,
-      );
+      activePlugin = this.plugins.find((p) => p.id === prevThread.pluginId);
       const globalVals =
-        this.syncedSettingsRec.settings.pluginSettings[
-          active.currentThread.pluginId
-        ] ?? {};
+        this.syncedSettingsRec.settings.pluginSettings[prevThread.pluginId] ??
+        {};
       nextPluginSettings = reconcileThreadPluginSettings(
-        plugin?.settingsSchema,
+        activePlugin?.settingsSchema,
         patch.language,
         nextPluginSettings,
         globalVals,
       );
     }
     const nextThread: ListeningThread = {
-      ...active.currentThread,
+      ...prevThread,
       ...patch,
       pluginSettings: nextPluginSettings,
     };
@@ -1567,8 +1568,21 @@ export class LongMorseApp {
     }
     if (patch.language !== undefined) {
       this.applyLocale(patch.language);
-      this.rebuildTimeline(false);
       this.navDrawer.invalidateBrowseCache();
+      if (
+        isContentVariantChange(
+          prevThread.pluginId,
+          activePlugin?.settingsSchema,
+          this.syncedSettingsRec.settings,
+          this.syncedSettingsRec.settings,
+          prevThread,
+          nextThread,
+        )
+      ) {
+        await this.reloadActiveUnitForVariantChange(prevThread, nextThread);
+      } else {
+        this.rebuildTimeline(false);
+      }
     }
     this.renderPlayer();
     this.refreshOpenDrawers();
@@ -1580,13 +1594,29 @@ export class LongMorseApp {
   ): Promise<void> {
     const active = this.getActiveThread();
     if (!active) return;
+    const prevThread = active.currentThread;
     const nextThread: ListeningThread = {
-      ...active.currentThread,
-      pluginSettings: { ...active.currentThread.pluginSettings, [key]: value },
+      ...prevThread,
+      pluginSettings: { ...prevThread.pluginSettings, [key]: value },
     };
     await this.saveThreadAndEnqueue(active, nextThread);
-    this.rebuildTimeline(false);
     this.navDrawer.invalidateBrowseCache();
+
+    const plugin = this.plugins.find((p) => p.id === prevThread.pluginId);
+    if (
+      isContentVariantChange(
+        prevThread.pluginId,
+        plugin?.settingsSchema,
+        this.syncedSettingsRec.settings,
+        this.syncedSettingsRec.settings,
+        prevThread,
+        nextThread,
+      )
+    ) {
+      await this.reloadActiveUnitForVariantChange(prevThread, nextThread);
+    } else {
+      this.rebuildTimeline(false);
+    }
     this.renderPlayer();
     this.refreshOpenDrawers();
   }
@@ -1596,15 +1626,120 @@ export class LongMorseApp {
     key: string,
     value: SettingScalar,
   ): Promise<void> {
+    const prevSynced = this.syncedSettingsRec.settings;
     const nextPluginSettings = {
-      ...this.syncedSettingsRec.settings.pluginSettings,
+      ...prevSynced.pluginSettings,
       [pluginId]: {
-        ...(this.syncedSettingsRec.settings.pluginSettings[pluginId] ?? {}),
+        ...(prevSynced.pluginSettings[pluginId] ?? {}),
         [key]: value,
       },
     };
     await this.updateSyncedSettings({ pluginSettings: nextPluginSettings });
     this.navDrawer.invalidateBrowseCache();
+
+    const activeThread = this.getActiveThread()?.currentThread ?? null;
+    if (activeThread && activeThread.pluginId === pluginId) {
+      const plugin = this.plugins.find((p) => p.id === pluginId);
+      if (
+        isContentVariantChange(
+          pluginId,
+          plugin?.settingsSchema,
+          prevSynced,
+          this.syncedSettingsRec.settings,
+          activeThread,
+          activeThread,
+        )
+      ) {
+        await this.reloadActiveUnitForVariantChange(activeThread, activeThread);
+      }
+    }
+  }
+
+  private async reloadActiveUnitForVariantChange(
+    prevThread: ListeningThread,
+    nextThread: ListeningThread,
+  ): Promise<void> {
+    if (!this.activeDocument || prevThread.workId === "") {
+      return;
+    }
+    const prevCatalogUnits = this.catalogNodes.filter(
+      (n) =>
+        n.pluginId === prevThread.pluginId &&
+        n.workId === prevThread.workId &&
+        n.kind === "unit",
+    );
+    const activeNode = prevCatalogUnits.find(
+      (n) => n.unitId === prevThread.unitId,
+    );
+    if (activeNode?.origin === "local") {
+      return;
+    }
+
+    const plugin = this.plugins.find((p) => p.id === prevThread.pluginId);
+    if (!plugin || plugin.status !== "ready" || !plugin.capabilities?.browse) {
+      return;
+    }
+
+    if (!this.isOnline()) {
+      this.playerView.showErrorBanner(
+        "Cannot switch edition while offline.",
+      );
+      return;
+    }
+
+    const targetOrderIndex = computeUnitOrderIndex(
+      prevThread.unitId,
+      this.remoteWorkUnits.get(`${prevThread.pluginId}:${prevThread.workId}`),
+      prevCatalogUnits,
+    );
+
+    try {
+      let groupId = this.remoteWorkGroupId.get(
+        `${prevThread.pluginId}:${prevThread.workId}`,
+      );
+      if (!groupId) {
+        const prevRootParams = buildPluginBrowseParams(
+          prevThread.pluginId,
+          plugin.settingsSchema,
+          this.syncedSettingsRec.settings,
+          prevThread,
+        );
+        const rootRes = await this.http.browsePlugin(
+          prevThread.pluginId,
+          prevThread.language,
+          prevRootParams,
+        );
+        this.recordBrowseNodes(prevThread.pluginId, undefined, rootRes.nodes);
+        groupId = this.remoteWorkGroupId.get(
+          `${prevThread.pluginId}:${prevThread.workId}`,
+        );
+      }
+
+      const newNodes = groupId
+        ? await this.handleBrowsePlugin(nextThread.pluginId, groupId)
+        : (await this.handleBrowsePlugin(nextThread.pluginId)).filter(
+            (n) => n.kind === "unit" && n.workId === prevThread.workId,
+          );
+      const target = pickMatchingVariantUnit(newNodes, targetOrderIndex);
+      if (target) {
+        await this.navigateToUnit(
+          nextThread.pluginId,
+          target.workId,
+          target.workTitle,
+          target.id,
+          target.id,
+          "remote",
+          false,
+        );
+        return;
+      }
+
+      await this.openNavDrawer("sources");
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error ? err.message : "Failed to switch edition.",
+      );
+    }
   }
 
   private async updateDeviceSettings(

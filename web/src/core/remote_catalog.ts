@@ -1,4 +1,11 @@
-import type { BrowseNode, CatalogNodeRecord } from "./types.js";
+import { encodeContentVariantQuery } from "./storage.js";
+import type {
+  BrowseNode,
+  CatalogNodeRecord,
+  ListeningThread,
+  SettingsSchema,
+  SyncedSettings,
+} from "./types.js";
 
 const TRAILING_INT_RE = /(?:^|\/|-)(\d+)$/;
 
@@ -158,4 +165,52 @@ export function selectNextPrefetchUnit(
     return null;
   }
   return next;
+}
+
+/**
+ * Returns true when a setting or language update alters the non-presentation
+ * content-variant query parameters for `pluginId`.
+ */
+export function isContentVariantChange(
+  pluginId: string,
+  schema: SettingsSchema | undefined,
+  prevSynced: SyncedSettings,
+  nextSynced: SyncedSettings,
+  prevThread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+  nextThread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+): boolean {
+  const prevQs = encodeContentVariantQuery(
+    pluginId,
+    schema,
+    prevSynced,
+    prevThread,
+  ).toString();
+  const nextQs = encodeContentVariantQuery(
+    pluginId,
+    schema,
+    nextSynced,
+    nextThread,
+  ).toString();
+  return prevQs !== nextQs;
+}
+
+/**
+ * Resolves the matching unit node in a new variant's `/v1/browse` response
+ * by canonical `orderIndex` (or unique single unit), returning `null` if none matches.
+ */
+export function pickMatchingVariantUnit(
+  newVariantNodes: readonly BrowseNode[],
+  targetOrderIndex: number,
+): BrowseNode | null {
+  const units = newVariantNodes.filter((n) => n.kind === "unit");
+  if (units.length === 0) {
+    return null;
+  }
+  if (targetOrderIndex >= 0 && targetOrderIndex < units.length) {
+    return units[targetOrderIndex] ?? null;
+  }
+  if (units.length === 1) {
+    return units[0] ?? null;
+  }
+  return null;
 }

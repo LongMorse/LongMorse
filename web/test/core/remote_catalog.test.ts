@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   computeUnitOrderIndex,
+  isContentVariantChange,
   mergeCatalogNodesForWork,
   mergeWorkUnitsForNavigation,
+  pickMatchingVariantUnit,
   selectNextPrefetchUnit,
 } from "../../src/core/remote_catalog.js";
-import type { BrowseNode, CatalogNodeRecord } from "../../src/core/types.js";
+import {
+  createDefaultListeningThread,
+  createDefaultSyncedSettings,
+} from "../../src/core/storage.js";
+import type {
+  BrowseNode,
+  CatalogNodeRecord,
+  SettingsSchema,
+} from "../../src/core/types.js";
 
 function makeUnitNode(
   workId: string,
@@ -161,4 +171,113 @@ test("remote_catalog: selectNextPrefetchUnit selects immediate undownloaded remo
     selectNextPrefetchUnit(localUnits, "loc/1", new Set(["loc/1"])),
     null,
   );
+});
+
+test("remote_catalog: isContentVariantChange and pickMatchingVariantUnit handle translation switches cleanly", () => {
+  const schema: SettingsSchema = {
+    type: "object",
+    properties: {
+      translation: {
+        type: "enum",
+        scope: "thread",
+        label: { en: "Translation", es: "Traducción" },
+        dependsOn: "core.language",
+        optionsByValue: {
+          en: [
+            { value: "ESV", label: "ESV" },
+            { value: "NLT", label: "NLT" },
+          ],
+          es: [{ value: "RVR1960", label: "RVR1960" }],
+          "*": [
+            { value: "ESV", label: "ESV" },
+            { value: "RVR1960", label: "RVR1960" },
+          ],
+        },
+        defaultByValue: { en: "ESV", es: "RVR1960", "*": "ESV" },
+      },
+      showVerseNumbers: {
+        type: "boolean",
+        scope: "global",
+        label: "Verse numbers",
+        default: true,
+        presentation: { annotationType: "verse", whenFalse: "hide" },
+      },
+    },
+  };
+
+  const baseSynced = createDefaultSyncedSettings();
+  const esvThread = createDefaultListeningThread({
+    id: "t1",
+    name: "John",
+    pluginId: "bible",
+    workId: "ESV/john",
+    workTitle: "John (ESV)",
+    pluginRef: "ESV/john/3",
+    unitId: "ESV/john/3",
+    language: "en",
+    pluginSettings: { translation: "ESV" },
+  });
+  const nltThread = { ...esvThread, pluginSettings: { translation: "NLT" } };
+  const esThread = { ...esvThread, language: "es", pluginSettings: {} };
+
+  assert.equal(
+    isContentVariantChange(
+      "bible",
+      schema,
+      baseSynced,
+      baseSynced,
+      esvThread,
+      nltThread,
+    ),
+    true,
+  );
+  assert.equal(
+    isContentVariantChange(
+      "bible",
+      schema,
+      baseSynced,
+      baseSynced,
+      esvThread,
+      esThread,
+    ),
+    true,
+  );
+
+  // Toggling presentation-only showVerseNumbers must NOT trigger remote variant reload.
+  const toggledSynced = {
+    ...baseSynced,
+    pluginSettings: { bible: { showVerseNumbers: false } },
+  };
+  assert.equal(
+    isContentVariantChange(
+      "bible",
+      schema,
+      baseSynced,
+      toggledSynced,
+      esvThread,
+      esvThread,
+    ),
+    false,
+  );
+
+  const nltChapters: BrowseNode[] = [
+    makeBrowseUnit("NLT/john", "NLT/john/1", "Chapter 1"),
+    makeBrowseUnit("NLT/john", "NLT/john/2", "Chapter 2"),
+    makeBrowseUnit("NLT/john", "NLT/john/3", "Chapter 3"),
+  ];
+  assert.equal(pickMatchingVariantUnit(nltChapters, 2)?.id, "NLT/john/3");
+  assert.equal(pickMatchingVariantUnit(nltChapters, 10), null);
+
+  // Group-only nodes (no unit match) return null cleanly.
+  const rootGroups: BrowseNode[] = [
+    {
+      id: "john",
+      kind: "group",
+      title: "John",
+      workId: "NLT/john",
+      workTitle: "John (NLT)",
+      downloadable: false,
+    },
+  ];
+  assert.equal(pickMatchingVariantUnit(rootGroups, 0), null);
 });
