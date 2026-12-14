@@ -351,3 +351,52 @@ test("findDownloadedUnitForBrowseNode: handles downloadable groups preferring bo
     null,
   );
 });
+
+test("drawer_nav: invalidateBrowseCache reloads active query on open or immediately when visible", async () => {
+  const calls: Array<{ pluginId: string; parentId?: string; query?: string }> = [];
+  const { document, controller } = setupNavDrawer({
+    onBrowsePlugin: async (pluginId, parentId, query) => {
+      calls.push({ pluginId, parentId, query });
+      return [];
+    },
+  });
+
+  controller.setLocale(getLocale("en"));
+  const state: NavDrawerState = {
+    plugins: [makeReadyPlugin()],
+    catalogNodes: [],
+    principal: { userId: "u1", username: "alice", role: "user" },
+    online: true,
+    pendingOutboxCount: 0,
+  };
+
+  controller.open(state, "sources");
+  const browseBtn = [...document.querySelectorAll("button")].find(
+    (b) => b.textContent === "Browse Source",
+  )!;
+  browseBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  const searchInput = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  searchInput.value = "Jude";
+  const form = searchInput.closest("form")!;
+  form.dispatchEvent(new document.defaultView!.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.query, "Jude");
+
+  // While open on Sources, invalidateBrowseCache triggers an immediate refresh with query preserved.
+  controller.invalidateBrowseCache();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2]?.query, "Jude");
+
+  // While closed, invalidateBrowseCache marks stale and refreshes on next Sources open.
+  controller.close();
+  controller.invalidateBrowseCache();
+  assert.equal(calls.length, 3);
+  controller.open(state, "sources");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3]?.query, "Jude");
+});

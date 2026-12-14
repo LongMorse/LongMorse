@@ -327,6 +327,33 @@ export function encodeContentVariantQuery(
 }
 
 /**
+ * Builds `/v1/browse` and `/v1/search` query params combining non-presentation
+ * content-variant settings with optional `node` and `q` parameters.
+ */
+export function buildPluginBrowseParams(
+  pluginId: string,
+  schema: SettingsSchema | undefined,
+  syncedSettings: SyncedSettings,
+  thread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+  parentId?: string,
+  query?: string,
+): URLSearchParams {
+  const params = encodeContentVariantQuery(
+    pluginId,
+    schema,
+    syncedSettings,
+    thread,
+  );
+  if (parentId) {
+    params.set("node", parentId);
+  }
+  if (query) {
+    params.set("q", query);
+  }
+  return params;
+}
+
+/**
  * Evaluates whether a field's `visibleWhen` condition is currently satisfied.
  */
 export function isFieldVisible(

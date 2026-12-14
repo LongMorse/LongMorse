@@ -99,6 +99,7 @@ export class NavDrawerController {
   private browseQuery = "";
   private browseLoading = false;
   private browseError: string | null = null;
+  private browseStale = false;
   private collisionFile: { file: File; candidates: BootstrapPlugin[] } | null = null;
   private locale: AppLocale = getLocale("en");
 
@@ -153,7 +154,40 @@ export class NavDrawerController {
     >) {
       panel.hidden = key !== section;
     }
+    if (section === "sources" && this.browseStale && this.activeSourceId) {
+      this.reloadCurrentBrowse();
+      return;
+    }
     this.renderActiveSection();
+  }
+
+  /**
+   * Marks active Source browse results stale after variant/language setting changes,
+   * refreshing immediately if the Sources view is open or on next open/tab switch.
+   */
+  invalidateBrowseCache(): void {
+    if (!this.activeSourceId) {
+      return;
+    }
+    if (!this.el.drawer.hidden && this.activeSection === "sources") {
+      this.reloadCurrentBrowse();
+      return;
+    }
+    this.browseStale = true;
+  }
+
+  private reloadCurrentBrowse(): void {
+    if (!this.activeSourceId) {
+      return;
+    }
+    this.browseStale = false;
+    const topCrumb =
+      this.browseParentStack[this.browseParentStack.length - 1];
+    void this.loadBrowse(
+      this.activeSourceId,
+      this.browseQuery ? undefined : topCrumb?.id,
+      this.browseQuery,
+    );
   }
 
   private renderActiveSection(): void {
@@ -411,6 +445,7 @@ export class NavDrawerController {
   ): Promise<void> {
     this.browseLoading = true;
     this.browseError = null;
+    this.browseStale = false;
     this.renderActiveSection();
     try {
       this.browseNodes = await this.cb.onBrowsePlugin(

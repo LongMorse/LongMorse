@@ -28,6 +28,7 @@ import {
   updateScrubByDeltaY,
 } from "../core/playback.js";
 import {
+  buildPluginBrowseParams,
   createDefaultDeviceSettings,
   createDefaultListeningThread,
   createDefaultSyncedSettings,
@@ -1384,6 +1385,7 @@ export class LongMorseApp {
     if (patch.language !== undefined) {
       this.applyLocale(patch.language);
       this.rebuildTimeline(false);
+      this.navDrawer.invalidateBrowseCache();
     }
     this.renderPlayer();
     this.refreshOpenDrawers();
@@ -1401,6 +1403,7 @@ export class LongMorseApp {
     };
     await this.saveThreadAndEnqueue(active, nextThread);
     this.rebuildTimeline(false);
+    this.navDrawer.invalidateBrowseCache();
     this.renderPlayer();
     this.refreshOpenDrawers();
   }
@@ -1418,6 +1421,7 @@ export class LongMorseApp {
       },
     };
     await this.updateSyncedSettings({ pluginSettings: nextPluginSettings });
+    this.navDrawer.invalidateBrowseCache();
   }
 
   private async updateDeviceSettings(
@@ -1555,11 +1559,23 @@ export class LongMorseApp {
     parentId?: string,
     query?: string,
   ): Promise<BrowseNode[]> {
-    const activeLang = this.getActiveThread()?.currentThread.language ?? "en";
-    const params = new URLSearchParams();
-    if (parentId) params.set("node", parentId);
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    const active = this.getActiveThread()?.currentThread ?? null;
+    const activeLang =
+      active?.language ?? this.deviceSettings.defaultThreadPrefs.language ?? "en";
+    const threadContext = active ?? {
+      language: activeLang,
+      pluginSettings: {},
+    };
+    const params = buildPluginBrowseParams(
+      pluginId,
+      plugin?.settingsSchema,
+      this.syncedSettingsRec.settings,
+      threadContext,
+      parentId,
+      query,
+    );
     if (query) {
-      params.set("q", query);
       const res = await this.http.searchPlugin(pluginId, activeLang, params);
       return res.nodes;
     }

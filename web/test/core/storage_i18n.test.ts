@@ -25,6 +25,7 @@ import {
   validatePoetryLineSeparator,
 } from "../../src/core/morse.js";
 import {
+  buildPluginBrowseParams,
   createDefaultDeviceSettings,
   createDefaultListeningThread,
   createDefaultSyncedSettings,
@@ -197,6 +198,21 @@ test("storage: detectDefaultAudioBackend (Firefox + Mobile only) and settings de
   assert.equal(
     encodeContentVariantQuery("bg", fallbackSchema, synced, staleThread).toString(),
     "bg.translation=RVR1960",
+  );
+  assert.equal(
+    buildPluginBrowseParams(
+      "bg",
+      fallbackSchema,
+      synced,
+      staleThread,
+      "john",
+      "John 3",
+    ).toString(),
+    "bg.translation=RVR1960&node=john&q=John+3",
+  );
+  assert.equal(
+    buildPluginBrowseParams("lib", schema, synced, thread, "john").toString(),
+    "lib.extraTag=std&lib.translation=rv1909&node=john",
   );
 });
 
