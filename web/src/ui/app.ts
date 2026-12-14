@@ -33,6 +33,7 @@ import {
   createDefaultSyncedSettings,
   createDefaultThreadPrefs,
   encodeContentVariantQuery,
+  reconcileThreadPluginSettings,
   resolvePresentationStates,
 } from "../core/storage.js";
 import {
@@ -1344,9 +1345,26 @@ export class LongMorseApp {
       this.refreshOpenDrawers();
       return;
     }
+    let nextPluginSettings = active.currentThread.pluginSettings;
+    if (patch.language !== undefined) {
+      const plugin = this.plugins.find(
+        (p) => p.id === active.currentThread.pluginId,
+      );
+      const globalVals =
+        this.syncedSettingsRec.settings.pluginSettings[
+          active.currentThread.pluginId
+        ] ?? {};
+      nextPluginSettings = reconcileThreadPluginSettings(
+        plugin?.settingsSchema,
+        patch.language,
+        nextPluginSettings,
+        globalVals,
+      );
+    }
     const nextThread: ListeningThread = {
       ...active.currentThread,
       ...patch,
+      pluginSettings: nextPluginSettings,
     };
     await this.saveThreadAndEnqueue(active, nextThread);
     if (

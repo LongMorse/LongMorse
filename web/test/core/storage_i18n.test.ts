@@ -32,6 +32,8 @@ import {
   encodeContentVariantQuery,
   isFieldVisible,
   parseClampedSteppedNumber,
+  reconcileThreadPluginSettings,
+  resolveEnumOptions,
   resolveFieldDefault,
   resolvePresentationStates,
 } from "../../src/core/storage.js";
@@ -136,6 +138,65 @@ test("storage: detectDefaultAudioBackend (Firefox + Mobile only) and settings de
       translation: "web",
     }),
     false,
+  );
+
+  // BCP-47 primary-language fallback ("es-MX" -> "es", "fr-CA" -> "*")
+  const fallbackSchema: SettingsSchema = {
+    type: "object",
+    properties: {
+      translation: {
+        type: "enum",
+        scope: "thread",
+        label: { en: "Translation", es: "Traducción" },
+        dependsOn: "core.language",
+        optionsByValue: {
+          en: [{ value: "ESV", label: "ESV" }],
+          es: [{ value: "RVR1960", label: "RVR1960" }],
+          "*": [
+            { value: "ESV", label: "ESV" },
+            { value: "RVR1960", label: "RVR1960" },
+          ],
+        },
+        defaultByValue: { en: "ESV", es: "RVR1960", "*": "ESV" },
+      },
+    },
+  };
+  const trSpec = fallbackSchema.properties.translation!;
+  assert.equal(resolveFieldDefault(trSpec, "es-MX", {}), "RVR1960");
+  assert.equal(resolveFieldDefault(trSpec, "fr-CA", {}), "ESV");
+  if (trSpec.type === "enum") {
+    assert.deepEqual(
+      resolveEnumOptions(trSpec, "es-MX", {}).map((o) => o.value),
+      ["RVR1960"],
+    );
+    assert.deepEqual(
+      resolveEnumOptions(trSpec, "fr-CA", {}).map((o) => o.value),
+      ["ESV", "RVR1960"],
+    );
+  }
+
+  // Reconcile drops stale thread enum value on language change, while keeping unrelated keys.
+  const reconciled = reconcileThreadPluginSettings(fallbackSchema, "es-MX", {
+    translation: "ESV",
+    otherFlag: true,
+  });
+  assert.deepEqual(reconciled, { otherFlag: true });
+
+  // Stale stored value in encodeContentVariantQuery falls back to new language default.
+  const staleThread = createDefaultListeningThread({
+    id: "t-stale",
+    name: "Stale",
+    pluginId: "bg",
+    workId: "w",
+    workTitle: "W",
+    pluginRef: "w",
+    unitId: "u",
+    language: "es-MX",
+    pluginSettings: { translation: "ESV" },
+  });
+  assert.equal(
+    encodeContentVariantQuery("bg", fallbackSchema, synced, staleThread).toString(),
+    "bg.translation=RVR1960",
   );
 });
 

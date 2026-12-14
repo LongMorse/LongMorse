@@ -1,8 +1,13 @@
-import { detectDefaultLanguage, resolveUiLocale } from "./i18n.js";
+import {
+  detectDefaultLanguage,
+  normalizePrimaryLanguage,
+  resolveUiLocale,
+} from "./i18n.js";
 import { PresentationSettingState } from "./timeline.js";
 import type {
   AudioBackend,
   DeviceSettings,
+  EnumOptionSpec,
   FieldSpec,
   ListeningThread,
   SettingScalar,
@@ -149,6 +154,49 @@ export function createDefaultListeningThread(
   };
 }
 
+function lookupByDependencyValue<T>(
+  byValue: Readonly<Record<string, T>>,
+  dependsOn: string,
+  coreLanguage: string,
+  allValues: Readonly<Record<string, SettingScalar>>,
+): T | undefined {
+  if (dependsOn === "core.language") {
+    const exact = coreLanguage.trim();
+    if (exact && Object.hasOwn(byValue, exact)) {
+      return byValue[exact];
+    }
+    const primary = normalizePrimaryLanguage(coreLanguage);
+    if (primary && Object.hasOwn(byValue, primary)) {
+      return byValue[primary];
+    }
+    return byValue["*"];
+  }
+  const depVal = String(allValues[dependsOn] ?? "*");
+  return Object.hasOwn(byValue, depVal) ? byValue[depVal] : byValue["*"];
+}
+
+/**
+ * Resolves enum options for a field, applying BCP-47 primary-language fallback
+ * when `dependsOn` is `"core.language"`.
+ */
+export function resolveEnumOptions(
+  spec: Extract<FieldSpec, { type: "enum" }>,
+  coreLanguage: string,
+  allValues: Readonly<Record<string, SettingScalar>>,
+): EnumOptionSpec[] {
+  if ("options" in spec) {
+    return spec.options;
+  }
+  return (
+    lookupByDependencyValue(
+      spec.optionsByValue,
+      spec.dependsOn,
+      coreLanguage,
+      allValues,
+    ) ?? []
+  );
+}
+
 export function resolveFieldDefault(
   spec: FieldSpec,
   coreLanguage: string,
@@ -157,12 +205,49 @@ export function resolveFieldDefault(
   if ("default" in spec) {
     return spec.default;
   }
-  const depKey = spec.dependsOn;
-  const depVal =
-    depKey === "core.language"
-      ? coreLanguage
-      : String(allValues[depKey] ?? "*");
-  return spec.defaultByValue[depVal] ?? spec.defaultByValue["*"] ?? "";
+  return (
+    lookupByDependencyValue(
+      spec.defaultByValue,
+      spec.dependsOn,
+      coreLanguage,
+      allValues,
+    ) ?? ""
+  );
+}
+
+/**
+ * Drops stale thread-scoped `dependsOn` enum settings whose stored value is no
+ * longer valid for `coreLanguage` so the new language's default applies cleanly.
+ */
+export function reconcileThreadPluginSettings(
+  schema: SettingsSchema | undefined,
+  coreLanguage: string,
+  threadValues: Readonly<Record<string, SettingScalar>>,
+  globalValues: Readonly<Record<string, SettingScalar>> = {},
+): Record<string, SettingScalar> {
+  const next: Record<string, SettingScalar> = { ...threadValues };
+  if (!schema) {
+    return next;
+  }
+  const allValues: Record<string, SettingScalar> = {
+    ...globalValues,
+    ...next,
+  };
+  for (const [key, spec] of Object.entries(schema.properties)) {
+    if (spec.scope !== "thread" || spec.type !== "enum" || !("dependsOn" in spec)) {
+      continue;
+    }
+    if (!Object.hasOwn(next, key)) {
+      continue;
+    }
+    const validOptions = resolveEnumOptions(spec, coreLanguage, allValues);
+    const current = String(next[key]);
+    if (!validOptions.some((opt) => opt.value === current)) {
+      delete next[key];
+      delete allValues[key];
+    }
+  }
+  return next;
 }
 
 /**
@@ -224,10 +309,18 @@ export function encodeContentVariantQuery(
     if (!spec || spec.presentation) {
       continue;
     }
-    const raw =
-      spec.scope === "global"
-        ? (globalMap[key] ?? resolveFieldDefault(spec, lang, combined))
-        : (threadMap[key] ?? resolveFieldDefault(spec, lang, combined));
+    const scopedRaw = spec.scope === "global" ? globalMap[key] : threadMap[key];
+    let raw = scopedRaw ?? resolveFieldDefault(spec, lang, combined);
+    if (
+      scopedRaw !== undefined &&
+      spec.type === "enum" &&
+      "dependsOn" in spec
+    ) {
+      const valid = resolveEnumOptions(spec, lang, combined);
+      if (!valid.some((opt) => opt.value === String(raw))) {
+        raw = resolveFieldDefault(spec, lang, combined);
+      }
+    }
     params.set(`${pluginId}.${key}`, String(raw));
   }
   return params;

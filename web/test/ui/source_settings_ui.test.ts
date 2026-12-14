@@ -117,4 +117,23 @@ test("source_settings_ui: renders boolean, dependsOn enum, integer, string, visi
   boolInput.dispatchEvent(new container.ownerDocument.defaultView!.Event("change"));
   assert.equal(threadVals.showHeadingNums, false);
   assert.equal(document.getElementById("src-demo-src-thread-customPrefix"), null);
+
+  // BCP-47 fallback + stale value recovery ("es-MX" -> "es", stale "asv" -> "rv1909")
+  const bcpContainer = document.getElementById("container") as HTMLElement;
+  renderSourceSettings({
+    container: bcpContainer,
+    pluginId: "demo-src",
+    pluginDisplayName: "Demo Library",
+    schema,
+    coreLanguage: "es-MX",
+    uiLanguage: "es-MX",
+    threadValues: { translation: "asv" },
+    globalValues: {},
+    onThreadSettingChange: () => {},
+    onGlobalSettingChange: () => {},
+  });
+  const bcpSelect = document.getElementById(
+    "src-demo-src-thread-translation",
+  ) as HTMLSelectElement;
+  assert.equal(bcpSelect.value, "rv1909");
 });

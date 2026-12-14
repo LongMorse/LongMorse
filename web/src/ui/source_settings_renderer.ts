@@ -1,7 +1,10 @@
 import { resolveLocalizedLabel, resolveUiLocale } from "../core/i18n.js";
-import { isFieldVisible, resolveFieldDefault } from "../core/storage.js";
+import {
+  isFieldVisible,
+  resolveEnumOptions,
+  resolveFieldDefault,
+} from "../core/storage.js";
 import type {
-  EnumOptionSpec,
   FieldSpec,
   SettingScalar,
   SettingsSchema,
@@ -25,21 +28,6 @@ function getAllSettingValues(
   globalValues: Readonly<Record<string, SettingScalar>>,
 ): Record<string, SettingScalar> {
   return { ...globalValues, ...threadValues };
-}
-
-function resolveEnumOptions(
-  spec: Extract<FieldSpec, { type: "enum" }>,
-  coreLanguage: string,
-  allValues: Readonly<Record<string, SettingScalar>>,
-): EnumOptionSpec[] {
-  if ("options" in spec) {
-    return spec.options;
-  }
-  const depVal =
-    spec.dependsOn === "core.language"
-      ? coreLanguage
-      : String(allValues[spec.dependsOn] ?? "*");
-  return spec.optionsByValue[depVal] ?? spec.optionsByValue["*"] ?? [];
 }
 
 function renderFieldControl(
@@ -104,7 +92,13 @@ function renderFieldControl(
     }
     const desiredStr = String(currentValue);
     const hasMatch = enumOptions.some((o) => o.value === desiredStr);
-    const selectedValue = hasMatch ? desiredStr : (enumOptions[0]?.value ?? "");
+    const fallbackStr = String(fallbackDefault);
+    const hasFallback = enumOptions.some((o) => o.value === fallbackStr);
+    const selectedValue = hasMatch
+      ? desiredStr
+      : hasFallback
+        ? fallbackStr
+        : (enumOptions[0]?.value ?? "");
     for (let i = 0; i < select.options.length; i++) {
       const optEl = select.options[i];
       if (optEl) {
