@@ -12,6 +12,7 @@ import {
 } from "../../src/core/playback.js";
 import { compileUnitTimeline } from "../../src/core/timeline.js";
 import type {
+  CatalogNodeRecord,
   LongMorseDocument,
   TimingParams,
   TranscriptRun,
@@ -19,6 +20,8 @@ import type {
 import {
   buildPlaybackStartPlan,
   extractCarryoverContext,
+  planCrossUnitSentenceStep,
+  resolveUnitStartTokenIndex,
 } from "../../src/ui/app.js";
 import { PlayerView } from "../../src/ui/player_view.js";
 
@@ -402,4 +405,132 @@ test("styles.css: carryover clip reverses flex direction to retain trailing line
   const textMatch = css.match(/\.transcript-prev-context-text\s*\{([^}]*)\}/);
   assert.ok(textMatch?.[1], "Missing .transcript-prev-context-text rule");
   assert.match(textMatch[1], /white-space:\s*pre-wrap/);
+});
+
+function makeTwoSentenceTimeline(unitId: string, firstText: string, secondText: string) {
+  const doc: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "longmorse-text",
+    unitId,
+    parserVersion: 1,
+    language: "en",
+    title: unitId,
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b-0001",
+        kind: "prose",
+        runs: [{ kind: "text", text: `${firstText} ${secondText}` }],
+      },
+    ],
+    warnings: [],
+  };
+  return compileUnitTimeline(doc, {
+    paragraphSeparator: "==",
+    poetryLineSeparator: "<AA>",
+  });
+}
+
+test("app: resolveUnitStartTokenIndex resolves last-sentence and numeric targets", () => {
+  const emptyTl = compileUnitTimeline(
+    {
+      schemaVersion: 1,
+      pluginId: "test",
+      unitId: "empty",
+      parserVersion: 1,
+      language: "en",
+      title: "Empty",
+      role: "bodymatter",
+      blocks: [],
+      warnings: [],
+    },
+    { paragraphSeparator: "==", poetryLineSeparator: "<AA>" },
+  );
+  assert.equal(resolveUnitStartTokenIndex(emptyTl, "last-sentence"), 0);
+  assert.equal(resolveUnitStartTokenIndex(emptyTl, 3), 3);
+
+  const tl = makeTwoSentenceTimeline("u2", "Alpha beta.", "Gamma delta.");
+  assert.equal(tl.sentences.length, 2);
+  const expectedLastStart = tl.sentences[1]!.startTokenIndex;
+  assert.ok(expectedLastStart > 0);
+  assert.equal(
+    resolveUnitStartTokenIndex(tl, "last-sentence"),
+    expectedLastStart,
+  );
+  assert.equal(resolveUnitStartTokenIndex(tl, 1), 1);
+});
+
+test("app: planCrossUnitSentenceStep handles prev/next boundary transitions across units", () => {
+  const units: CatalogNodeRecord[] = [
+    {
+      pluginId: "longmorse-text",
+      nodeId: "u1",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Unit 1",
+      workId: "w1",
+      workTitle: "Work 1",
+      unitId: "u1",
+      origin: "remote",
+      pluginRef: "u1",
+    },
+    {
+      pluginId: "longmorse-text",
+      nodeId: "u2",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Unit 2",
+      workId: "w1",
+      workTitle: "Work 1",
+      unitId: "u2",
+      origin: "remote",
+      pluginRef: "u2",
+    },
+  ];
+
+  const tl1 = makeTwoSentenceTimeline("u1", "First unit opening.", "First unit closing.");
+  const tl2 = makeTwoSentenceTimeline("u2", "Second unit opening.", "Second unit closing.");
+
+  // 1. At sentence 0 of unit 2, dir=-1 crosses to unit 1's last-sentence with no carryover.
+  const u2Start = loadTimeline(tl2, { startTokenIndex: 0 });
+  const prevFromU2Start = planCrossUnitSentenceStep(-1, u2Start, units, "u2");
+  assert.ok(prevFromU2Start);
+  assert.equal(prevFromU2Start.unit.unitId, "u1");
+  assert.equal(prevFromU2Start.startTarget, "last-sentence");
+  assert.equal(prevFromU2Start.carryoverContext, null);
+
+  // 2. At sentence 0 of unit 1 (first unit), dir=-1 returns null.
+  const u1Start = loadTimeline(tl1, { startTokenIndex: 0 });
+  assert.equal(planCrossUnitSentenceStep(-1, u1Start, units, "u1"), null);
+
+  // 3. At sentence 1 of unit 2, dir=-1 stays within unit (returns null).
+  const u2Sentence1 = loadTimeline(tl2, {
+    startTokenIndex: tl2.sentences[1]!.startTokenIndex,
+  });
+  assert.equal(planCrossUnitSentenceStep(-1, u2Sentence1, units, "u2"), null);
+
+  // 4. Ended unit 2: dir=-1 returns null (steps to unit 2's own last sentence),
+  // while on last/ended unit 1 dir=1 crosses to unit 2 start with carryover context.
+  const u2Ended = endUnit(u2Sentence1);
+  assert.equal(planCrossUnitSentenceStep(-1, u2Ended, units, "u2"), null);
+  assert.equal(planCrossUnitSentenceStep(1, u2Ended, units, "u2"), null);
+
+  const u1LastSentence = loadTimeline(tl1, {
+    startTokenIndex: tl1.sentences[1]!.startTokenIndex,
+  });
+  const nextFromU1Last = planCrossUnitSentenceStep(1, u1LastSentence, units, "u1");
+  assert.ok(nextFromU1Last);
+  assert.equal(nextFromU1Last.unit.unitId, "u2");
+  assert.equal(nextFromU1Last.startTarget, 0);
+  assert.deepEqual(nextFromU1Last.carryoverContext, [
+    { kind: "text", text: "First unit closing." },
+  ]);
+
+  const u1Ended = endUnit(u1LastSentence);
+  const nextFromU1Ended = planCrossUnitSentenceStep(1, u1Ended, units, "u1");
+  assert.ok(nextFromU1Ended);
+  assert.equal(nextFromU1Ended.unit.unitId, "u2");
+  assert.equal(nextFromU1Ended.startTarget, 0);
 });

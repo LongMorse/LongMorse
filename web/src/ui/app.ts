@@ -23,6 +23,8 @@ import {
   selectDefaultUnitNode,
   setExposeBeforePlaying,
   shouldAutoAdvanceAfterUnit,
+  shouldStepToNextUnit,
+  shouldStepToPreviousUnit,
   stepSentenceBackward,
   stepSentenceForward,
   undoUnitStart,
@@ -128,6 +130,25 @@ export interface PlaybackStartPlan {
   transition: UnitTransitionOptions | undefined;
 }
 
+export type UnitStartTarget = number | "last-sentence";
+
+export interface CrossUnitStepPlan {
+  unit: CatalogNodeRecord;
+  startTarget: UnitStartTarget;
+  carryoverContext: readonly TranscriptRun[] | null;
+}
+
+interface NavigateToUnitOptions {
+  startTarget?: UnitStartTarget;
+  autoplay?: boolean;
+  includeIdleLeadIn?: boolean;
+  autoAdvanceTransition?: {
+    baseElapsedSilenceSec: number;
+    startedAtWallMs: number;
+  };
+  carryoverContext?: readonly TranscriptRun[] | null;
+}
+
 /**
  * Resolves lead-in silence and optional auto-advance separator transitions
  * before starting playback of a segment.
@@ -163,6 +184,53 @@ export function extractCarryoverContext(
   }
   const runs = assembleLastSentenceRuns(timeline);
   return runs.length > 0 ? runs : null;
+}
+
+export function resolveUnitStartTokenIndex(
+  timeline: UnitTimeline,
+  startTarget: UnitStartTarget,
+): number {
+  if (startTarget === "last-sentence") {
+    return (
+      timeline.sentences[timeline.sentences.length - 1]?.startTokenIndex ?? 0
+    );
+  }
+  return startTarget;
+}
+
+export function planCrossUnitSentenceStep(
+  dir: -1 | 1,
+  playback: PlaybackState,
+  units: readonly CatalogNodeRecord[],
+  activeUnitId: string,
+): CrossUnitStepPlan | null {
+  const curIdx = units.findIndex((u) => u.unitId === activeUnitId);
+  if (curIdx < 0) {
+    return null;
+  }
+  if (dir < 0 && shouldStepToPreviousUnit(playback)) {
+    const prev = units[curIdx - 1];
+    if (prev && prev.unitId) {
+      return {
+        unit: prev,
+        startTarget: "last-sentence",
+        carryoverContext: null,
+      };
+    }
+    return null;
+  }
+  if (dir > 0 && shouldStepToNextUnit(playback)) {
+    const next = units[curIdx + 1];
+    if (next && next.unitId) {
+      return {
+        unit: next,
+        startTarget: 0,
+        carryoverContext: extractCarryoverContext(playback.timeline),
+      };
+    }
+    return null;
+  }
+  return null;
 }
 
 function byElement(doc: Document, id: string): Element {
@@ -424,10 +492,10 @@ export class LongMorseApp {
       }
     });
     byId(this.doc, "prev-sentence-btn").addEventListener("click", () => {
-      this.stepSentence(-1);
+      void this.stepSentence(-1);
     });
     byId(this.doc, "next-sentence-btn").addEventListener("click", () => {
-      this.stepSentence(1);
+      void this.stepSentence(1);
     });
     byId(this.doc, "unit-start-btn").addEventListener("click", () => {
       this.handleJumpToUnitStart();
@@ -841,6 +909,7 @@ export class LongMorseApp {
 
   private async loadActiveThreadDocument(
     carryoverContext: readonly TranscriptRun[] | null = null,
+    startTarget?: UnitStartTarget,
   ): Promise<void> {
     this.applyLocale();
     const active = this.getActiveThread();
@@ -867,7 +936,7 @@ export class LongMorseApp {
     }
 
     this.activeDocument = loadedDoc;
-    this.rebuildTimeline(true);
+    this.rebuildTimeline(true, startTarget);
     this.carryoverContext =
       carryoverContext && carryoverContext.length > 0 ? carryoverContext : null;
     this.playerView.setEmptyState(false);
@@ -877,7 +946,10 @@ export class LongMorseApp {
     }
   }
 
-  private rebuildTimeline(initialLoad: boolean): void {
+  private rebuildTimeline(
+    initialLoad: boolean,
+    startTarget?: UnitStartTarget,
+  ): void {
     const doc = this.activeDocument;
     const active = this.getActiveThread()?.currentThread;
     if (!doc || !active) return;
@@ -917,8 +989,12 @@ export class LongMorseApp {
 
     this.timeline = nextTimeline;
     if (initialLoad || this.playback.timeline.tokens.length === 0) {
+      const resolvedStart = resolveUnitStartTokenIndex(
+        nextTimeline,
+        startTarget ?? active.tokenIndex,
+      );
       this.playback = loadTimeline(nextTimeline, {
-        startTokenIndex: active.tokenIndex,
+        startTokenIndex: resolvedStart,
         previousEpoch: this.playback.sessionEpoch,
         exposeWordBeforePlaying: active.exposeWordBeforePlaying,
       });
@@ -1243,12 +1319,16 @@ export class LongMorseApp {
           next.unitId,
           next.pluginRef,
           next.origin,
-          true,
           {
-            baseElapsedSilenceSec: elapsedSinceLastAudioSec,
-            startedAtWallMs,
+            startTarget: 0,
+            autoplay: true,
+            includeIdleLeadIn: false,
+            autoAdvanceTransition: {
+              baseElapsedSilenceSec: elapsedSinceLastAudioSec,
+              startedAtWallMs,
+            },
+            carryoverContext: carryover,
           },
-          carryover,
         );
         return;
       }
@@ -1272,9 +1352,38 @@ export class LongMorseApp {
     }
   }
 
-  private stepSentence(dir: -1 | 1): void {
+  private async stepSentence(dir: -1 | 1): Promise<void> {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
+    const active = this.getActiveThread()?.currentThread;
+    if (active) {
+      const crossPlan = planCrossUnitSentenceStep(
+        dir,
+        this.playback,
+        this.getUnitListForActiveWork(),
+        active.unitId,
+      );
+      if (crossPlan && crossPlan.unit.unitId) {
+        if (dir < 0) {
+          this.clearCarryoverContext();
+        }
+        await this.navigateToUnit(
+          crossPlan.unit.pluginId,
+          crossPlan.unit.workId,
+          crossPlan.unit.workTitle,
+          crossPlan.unit.unitId,
+          crossPlan.unit.pluginRef,
+          crossPlan.unit.origin,
+          {
+            startTarget: crossPlan.startTarget,
+            autoplay: wasPlaying,
+            includeIdleLeadIn: false,
+            carryoverContext: crossPlan.carryoverContext,
+          },
+        );
+        return;
+      }
+    }
     this.clearCarryoverContext();
     const stepped =
       dir < 0
@@ -1347,13 +1456,14 @@ export class LongMorseApp {
     unitId: string,
     pluginRef: string,
     origin: ContentOrigin,
-    autoplay = false,
-    autoAdvanceTransition?: {
-      baseElapsedSilenceSec: number;
-      startedAtWallMs: number;
-    },
-    carryoverContext: readonly TranscriptRun[] | null = null,
+    options?: NavigateToUnitOptions,
   ): Promise<void> {
+    const startTarget = options?.startTarget ?? 0;
+    const autoplay = options?.autoplay ?? false;
+    const includeIdleLeadIn = options?.includeIdleLeadIn ?? true;
+    const autoAdvanceTransition = options?.autoAdvanceTransition;
+    const carryoverContext = options?.carryoverContext ?? null;
+
     this.stopPlaybackAudio();
     const existingDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
     if (!existingDoc && origin === "remote") {
@@ -1398,12 +1508,15 @@ export class LongMorseApp {
         workTitle,
         pluginRef,
         unitId,
-        tokenIndex: 0,
+        tokenIndex: typeof startTarget === "number" ? startTarget : 0,
         lastUsedAt: new Date().toISOString(),
       };
       await this.saveThreadAndEnqueue(active, updated);
     }
-    await this.loadActiveThreadDocument(carryoverContext);
+    await this.loadActiveThreadDocument(carryoverContext, startTarget);
+    if (startTarget === "last-sentence" && this.playback.targetTokenIndex > 0) {
+      await this.persistActivePosition(this.playback.targetTokenIndex);
+    }
     if (autoplay) {
       if (autoAdvanceTransition) {
         const alreadyElapsedSilenceSec =
@@ -1417,7 +1530,7 @@ export class LongMorseApp {
           autoAdvanceTransition: { alreadyElapsedSilenceSec },
         });
       } else {
-        await this.startPlaying({ includeIdleLeadIn: true });
+        await this.startPlaying({ includeIdleLeadIn });
       }
     }
   }
@@ -1764,7 +1877,7 @@ export class LongMorseApp {
           target.id,
           target.id,
           "remote",
-          false,
+          { autoplay: false },
         );
         return;
       }
