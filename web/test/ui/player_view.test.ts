@@ -5,10 +5,12 @@ import test from "node:test";
 import { parseHTML } from "linkedom";
 import {
   advanceReveal,
+  commitPendingSeek,
   endUnit,
   loadTimeline,
   pause,
   play,
+  stepSentenceForward,
 } from "../../src/core/playback.js";
 import { compileUnitTimeline } from "../../src/core/timeline.js";
 import type {
@@ -533,4 +535,83 @@ test("app: planCrossUnitSentenceStep handles prev/next boundary transitions acro
   assert.ok(nextFromU1Ended);
   assert.equal(nextFromU1Ended.unit.unitId, "u2");
   assert.equal(nextFromU1Ended.startTarget, 0);
+});
+
+test("player_view + app: stepping Next into a unit and then Next within it retains dimmed carryover context", () => {
+  const units: CatalogNodeRecord[] = [
+    {
+      pluginId: "longmorse-text",
+      nodeId: "u1",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Unit 1",
+      workId: "w1",
+      workTitle: "Work 1",
+      unitId: "u1",
+      origin: "remote",
+      pluginRef: "u1",
+    },
+    {
+      pluginId: "longmorse-text",
+      nodeId: "u2",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Unit 2",
+      workId: "w1",
+      workTitle: "Work 1",
+      unitId: "u2",
+      origin: "remote",
+      pluginRef: "u2",
+    },
+  ];
+  const tl1 = makeTwoSentenceTimeline(
+    "u1",
+    "First unit opening.",
+    "First unit closing.",
+  );
+  const tl2 = makeTwoSentenceTimeline(
+    "u2",
+    "Second unit opening.",
+    "Second unit closing.",
+  );
+
+  // 1. Cross from ended Unit 1 to start of Unit 2.
+  const u1Ended = endUnit(
+    loadTimeline(tl1, { startTokenIndex: tl1.sentences[1]!.startTokenIndex }),
+  );
+  const crossPlan = planCrossUnitSentenceStep(1, u1Ended, units, "u1");
+  assert.ok(crossPlan);
+  assert.equal(crossPlan.startTarget, 0);
+  assert.deepEqual(crossPlan.carryoverContext, [
+    { kind: "text", text: "First unit closing." },
+  ]);
+
+  // 2. Unit 2 loads idle at token 0 with Unit 1's carryover context visible and transcript empty.
+  const { prevContextWrap, prevContextText, transcriptContent, view } =
+    setupPlayerView();
+  let u2State = loadTimeline(tl2, {
+    startTokenIndex: 0,
+    exposeWordBeforePlaying: false,
+  });
+  view.setCarryoverContext(crossPlan.carryoverContext);
+  view.renderTimeline(tl2, u2State);
+  assert.equal(prevContextWrap.hidden, false);
+  assert.equal(prevContextText.textContent, "First unit closing.");
+  assert.equal(transcriptContent.textContent, "");
+
+  // 3. Pressing Next again stays inside Unit 2 and reveals Unit 2's opening while preserving carryover.
+  assert.equal(planCrossUnitSentenceStep(1, u2State, units, "u2"), null);
+  u2State = commitPendingSeek(stepSentenceForward(u2State));
+  view.setCarryoverContext(crossPlan.carryoverContext);
+  view.renderTimeline(tl2, u2State);
+  assert.equal(prevContextWrap.hidden, false);
+  assert.equal(prevContextText.textContent, "First unit closing.");
+  assert.deepEqual(
+    [...transcriptContent.querySelectorAll(".word-token")].map(
+      (el) => el.textContent ?? "",
+    ),
+    ["Second", "unit", "opening."],
+  );
 });

@@ -317,7 +317,6 @@ export class LongMorseApp {
         onTokenClick: (idx) => this.handleTokenClick(idx),
         onScrubStart: () => {
           this.stopPlaybackAudio();
-          this.clearCarryoverContext();
           const res = beginScrub(this.playback);
           this.playback = res.state;
           this.scrubStartWordPos = res.startWordPos;
@@ -1339,7 +1338,6 @@ export class LongMorseApp {
   private handleTokenClick(tokenIndex: number): void {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
-    this.clearCarryoverContext();
     this.playback = commitPendingSeek({
       ...this.playback,
       pendingTargetTokenIndex: tokenIndex,
@@ -1384,7 +1382,6 @@ export class LongMorseApp {
         return;
       }
     }
-    this.clearCarryoverContext();
     const stepped =
       dir < 0
         ? stepSentenceBackward(
@@ -1405,7 +1402,6 @@ export class LongMorseApp {
   private handleJumpToUnitStart(): void {
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
-    this.clearCarryoverContext();
     this.playback = jumpToUnitStart(this.playback, Date.now());
     this.playerView.showUndoBanner("Jumped to start of section.");
     void this.persistActivePosition(0);
@@ -1417,7 +1413,6 @@ export class LongMorseApp {
   }
 
   private handleUndoUnitStart(): void {
-    this.clearCarryoverContext();
     this.playback = undoUnitStart(this.playback, Date.now());
     this.playerView.showUndoBanner(null);
     void this.persistActivePosition(this.playback.targetTokenIndex);
