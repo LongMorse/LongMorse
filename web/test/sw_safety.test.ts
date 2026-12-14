@@ -205,3 +205,32 @@ test("sw_safety: bypasses auth/api/admin/plugin API routes and rejects redirecte
   await dispatchFetch("https://morse.example/plugins/demo/worker-abc.js");
   assert.equal(store.get("longmorse-workers")?.size ?? 0, 1);
 });
+
+test("sw_safety: SHELL_URLS precaches every compiled JS module from web/src", () => {
+  const swPath = findSwPath();
+  const webDir = path.dirname(swPath);
+  const srcDir = path.join(webDir, "src");
+  const swSource = fs.readFileSync(swPath, "utf8");
+
+  const tsFiles: string[] = [];
+  const walk = (dir: string): void => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile() && ent.name.endsWith(".ts")) {
+        const rel = path.relative(srcDir, full).replace(/\\/g, "/");
+        tsFiles.push(`./js/${rel.slice(0, -3)}.js`);
+      }
+    }
+  };
+  walk(srcDir);
+
+  assert.ok(tsFiles.length > 0, "Expected TypeScript sources under web/src");
+  for (const jsUrl of tsFiles) {
+    assert.ok(
+      swSource.includes(`"${jsUrl}"`),
+      `web/sw.js SHELL_URLS is missing compiled module ${jsUrl}`,
+    );
+  }
+});

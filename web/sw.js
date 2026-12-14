@@ -26,6 +26,7 @@ const SHELL_URLS = [
   "./js/core/locales/es.js",
   "./js/core/timeline.js",
   "./js/core/playback.js",
+  "./js/core/remote_catalog.js",
   "./js/core/storage.js",
   "./js/core/threads.js",
   "./js/core/sync_diff.js",

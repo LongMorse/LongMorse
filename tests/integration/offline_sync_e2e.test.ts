@@ -62,9 +62,7 @@ let page: Page;
 
 before(async () => {
   const repoRoot = findRepoRoot();
-  if (!fs.existsSync(path.join(repoRoot, "web/dist/index.html"))) {
-    execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "inherit" });
-  }
+  execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "inherit" });
 
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "longmorse-e2e-"));
   const binPath = path.join(tmpDir, "longmorse");
@@ -153,7 +151,10 @@ before(async () => {
               blockId: "b1",
               kind: "prose",
               runs: [
-                { kind: "text", text: "Hello offline Playwright world." },
+                {
+                  kind: "text",
+                  text: "Hello offline Playwright world. Second sentence for seeking.",
+                },
               ],
             },
           ],
@@ -263,18 +264,23 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
   await page.waitForSelector('#nav-panel-sources button:has-text("Download")');
   await page.click('#nav-panel-sources button:has-text("Download")');
 
-  await page.waitForSelector('#transcript-content:has-text("Playwright")');
+  await page.waitForSelector('#location-label:has-text("Offline Classics — Chapter One")');
+  await page.waitForSelector('#sentence-progress:has-text("Sentence 1 / 2")');
+  assert.equal(await page.locator("#empty-state").isHidden(), true);
+  assert.equal(((await page.locator("#transcript-content").textContent()) ?? "").trim(), "");
 
   // 2. Simulate session expiration + full offline boot via Service Worker & IDB.
   await context.clearCookies();
   await context.setOffline(true);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForSelector('#transcript-content:has-text("Playwright")');
+  await page.waitForSelector('#location-label:has-text("Offline Classics — Chapter One")');
+  await page.waitForSelector('#sentence-progress:has-text("Sentence 1 / 2")');
 
   // 3. Reconnect online: expired session triggers non-blocking sign-in banner without losing text.
   await context.setOffline(false);
   await page.reload({ waitUntil: "networkidle" });
-  await page.waitForSelector('#transcript-content:has-text("Playwright")');
+  await page.waitForSelector('#location-label:has-text("Offline Classics — Chapter One")');
+  await page.waitForSelector('#sentence-progress:has-text("Sentence 1 / 2")');
   await page.waitForSelector('#auth-banner:not([hidden])');
 
   // 4. Sign back in, move thread offline by clicking a word, move server to rev 2, and sync to trigger 412 diff UI.
@@ -287,8 +293,10 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
   await page.waitForTimeout(300);
   await page.click("#nav-close-btn");
 
-  // Go offline cleanly and click a different word in the transcript so app + IDB + outbox advance offline.
+  // Go offline cleanly, step to sentence 2 to reveal sentence 1, and click a revealed word token so app + IDB + outbox advance offline.
   await context.setOffline(true);
+  await page.click("#next-sentence-btn");
+  await page.waitForSelector('#transcript-content:has-text("Playwright")');
   await page.click('#transcript-content .word-token[data-token-index="2"]');
   await page.waitForTimeout(200);
 
