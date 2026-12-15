@@ -497,8 +497,8 @@ export class LongMorseApp {
           void this.handleDeleteWork(workId, pluginId),
         onBrowsePlugin: (pluginId, parentId, query) =>
           this.handleBrowsePlugin(pluginId, parentId, query),
-        onDownloadBrowseNode: (pluginId, node) =>
-          this.handleDownloadBrowseNode(pluginId, node),
+        onDownloadBrowseNode: (pluginId, node, openAfterAdd) =>
+          this.handleDownloadBrowseNode(pluginId, node, openAfterAdd),
         onImportLocalFile: (pluginId, file) =>
           this.handleImportLocalFile(pluginId, file),
         onLogin: (u, p) => this.handleLogin(u, p),
@@ -2656,21 +2656,34 @@ export class LongMorseApp {
   private async handleDownloadBrowseNode(
     pluginId: string,
     node: BrowseNode,
+    openAfterAdd = false,
   ): Promise<void> {
     const acq = getBrowseNodeAcquisition(node);
-    if (acq === "on-demand") {
-      const alreadyAdded = this.libraryWorks.some(
-        (w) => w.pluginId === pluginId && w.workId === node.workId,
-      );
-      if (!alreadyAdded) {
-        await this.addOnDemandWork(pluginId, getBrowseNodeWorkRef(node), node);
+    try {
+      if (acq === "on-demand") {
+        const alreadyAdded = this.libraryWorks.some(
+          (w) => w.pluginId === pluginId && w.workId === node.workId,
+        );
+        if (!alreadyAdded) {
+          await this.addOnDemandWork(pluginId, getBrowseNodeWorkRef(node), node);
+        }
+      } else {
+        await this.downloadWorkById(pluginId, node.workId, node.id, node);
       }
-    } else {
-      await this.downloadWorkById(pluginId, node.workId, node.id, node);
+      this.libraryWorks = await this.idb.listLibraryWorks();
+      this.catalogNodes = await this.idb.listCatalogNodes();
+      this.refreshOpenDrawers();
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error ? err.message : "Failed to add work from source.",
+      );
+      return;
     }
-    this.libraryWorks = await this.idb.listLibraryWorks();
-    this.catalogNodes = await this.idb.listCatalogNodes();
-    this.refreshOpenDrawers();
+
+    if (!openAfterAdd) {
+      return;
+    }
+
     const units = this.catalogNodes
       .filter(
         (n) =>

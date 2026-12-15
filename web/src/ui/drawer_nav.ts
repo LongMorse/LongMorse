@@ -81,7 +81,11 @@ export interface NavDrawerCallbacks {
     parentId?: string,
     query?: string,
   ) => Promise<BrowseNode[]>;
-  onDownloadBrowseNode: (pluginId: string, node: BrowseNode) => Promise<void>;
+  onDownloadBrowseNode: (
+    pluginId: string,
+    node: BrowseNode,
+    openAfterAdd?: boolean,
+  ) => Promise<void>;
   onImportLocalFile: (pluginId: string, file: File) => Promise<void>;
   onLogin: (username: string, password: string) => Promise<void>;
   onLogout: () => Promise<void>;
@@ -636,13 +640,9 @@ export class NavDrawerController {
               actionGroup.appendChild(openBtn);
             }
           } else {
-            const addBtn = doc.createElement("button");
-            addBtn.type = "button";
-            addBtn.textContent = isEs ? "Añadir" : "Add";
-            addBtn.addEventListener("click", () => {
-              void this.cb.onDownloadBrowseNode(plugin.id, node);
-            });
-            actionGroup.appendChild(addBtn);
+            actionGroup.appendChild(
+              this.createAddBrowseButton(doc, plugin.id, node, isEs),
+            );
           }
           const browseBtn = doc.createElement("button");
           browseBtn.type = "button";
@@ -658,7 +658,7 @@ export class NavDrawerController {
           openBtn.className = "primary-btn";
           openBtn.textContent = isEs ? "Abrir" : "Open";
           openBtn.addEventListener("click", () => {
-            void this.cb.onDownloadBrowseNode(plugin.id, node);
+            void this.cb.onDownloadBrowseNode(plugin.id, node, true);
           });
           actionGroup.appendChild(openBtn);
         } else if (downloaded && downloaded.unitId) {
@@ -680,13 +680,9 @@ export class NavDrawerController {
           });
           actionGroup.appendChild(openBtn);
         } else {
-          const addBtn = doc.createElement("button");
-          addBtn.type = "button";
-          addBtn.textContent = isEs ? "Añadir" : "Add";
-          addBtn.addEventListener("click", () => {
-            void this.cb.onDownloadBrowseNode(plugin.id, node);
-          });
-          actionGroup.appendChild(addBtn);
+          actionGroup.appendChild(
+            this.createAddBrowseButton(doc, plugin.id, node, isEs),
+          );
         }
 
         item.appendChild(actionGroup);
@@ -695,6 +691,29 @@ export class NavDrawerController {
     }
 
     panel.appendChild(box);
+  }
+
+  private createAddBrowseButton(
+    doc: Document,
+    pluginId: string,
+    node: BrowseNode,
+    isEs: boolean,
+  ): HTMLButtonElement {
+    const addBtn = doc.createElement("button");
+    addBtn.type = "button";
+    const idleLabel = isEs ? "Añadir" : "Add";
+    addBtn.textContent = idleLabel;
+    addBtn.addEventListener("click", () => {
+      addBtn.disabled = true;
+      addBtn.textContent = isEs ? "Añadiendo…" : "Adding…";
+      void this.cb.onDownloadBrowseNode(pluginId, node, false).finally(() => {
+        if (addBtn.isConnected) {
+          addBtn.disabled = false;
+          addBtn.textContent = idleLabel;
+        }
+      });
+    });
+    return addBtn;
   }
 
   private renderAccount(

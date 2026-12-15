@@ -133,7 +133,7 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
   };
 
   const browseCalls: Array<{ pluginId: string; parentId?: string; query?: string }> = [];
-  const downloadCalls: BrowseNode[] = [];
+  const downloadCalls: Array<{ node: BrowseNode; openAfterAdd?: boolean }> = [];
   const openCalls: Array<{
     pluginId: string;
     workId: string;
@@ -151,8 +151,8 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
       }
       return [gettysburgNode, classicPoetryGroup];
     },
-    onDownloadBrowseNode: async (_pluginId, node) => {
-      downloadCalls.push(node);
+    onDownloadBrowseNode: async (_pluginId, node, openAfterAdd) => {
+      downloadCalls.push({ node, openAfterAdd });
     },
     onOpenWork: (pluginId, workId, workTitle, unitId, pluginRef, origin) => {
       openCalls.push({ pluginId, workId, workTitle, unitId, pluginRef, origin });
@@ -197,10 +197,13 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
   assert.equal(poetryBtn?.textContent, "Browse");
   assert.equal(poetryBtn?.className, "");
 
-  // Clicking Add invokes onDownloadBrowseNode.
+  // Clicking Add invokes onDownloadBrowseNode(..., false) and keeps drawer open.
   gettysburgBtnBefore?.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(downloadCalls.length, 1);
-  assert.equal(downloadCalls[0]?.id, "en/gettysburg-address");
+  assert.equal(downloadCalls[0]?.node.id, "en/gettysburg-address");
+  assert.equal(downloadCalls[0]?.openAfterAdd, false);
+  assert.equal(drawer.hidden, false);
 
   // Once Gettysburg Address is cached locally, it shows Open (primary-btn) while Classic Poetry still shows Browse.
   const downloadedGettysburg: CatalogNodeRecord = {
@@ -297,7 +300,11 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
 });
 
 test("drawer_nav: renders offline/online badges in Library and Add+Browse for on-demand libraryEntry group", async () => {
-  const { document, controller } = setupNavDrawer({
+  const actions: Array<{ id: string; openAfterAdd?: boolean }> = [];
+  const { document, drawer, controller } = setupNavDrawer({
+    onDownloadBrowseNode: async (_pluginId, node, openAfterAdd) => {
+      actions.push({ id: node.id, openAfterAdd });
+    },
     onBrowsePlugin: async () => [
       {
         id: "work-alpha",
@@ -373,12 +380,19 @@ test("drawer_nav: renders offline/online badges in Library and Add+Browse for on
 
   const browseRows = [...document.querySelectorAll("#panel-sources .card-item-row")];
   const groupRow = browseRows.find((r) => r.textContent?.includes("Work Alpha"))!;
-  const groupBtns = [...groupRow.querySelectorAll("button")].map((b) => b.textContent);
-  assert.deepEqual(groupBtns, ["Add", "Browse"]);
+  const groupBtns = [...groupRow.querySelectorAll("button")];
+  assert.deepEqual(groupBtns.map((b) => b.textContent), ["Add", "Browse"]);
+  groupBtns[0]!.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(actions[0], { id: "work-alpha", openAfterAdd: false });
+  assert.equal(drawer.hidden, false);
 
   const unitRow = browseRows.find((r) => r.textContent?.includes("Chapter 1"))!;
-  const unitBtns = [...unitRow.querySelectorAll("button")].map((b) => b.textContent);
-  assert.deepEqual(unitBtns, ["Open"]);
+  const unitBtns = [...unitRow.querySelectorAll("button")];
+  assert.deepEqual(unitBtns.map((b) => b.textContent), ["Open"]);
+  unitBtns[0]!.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(actions[1], { id: "ch-1", openAfterAdd: true });
 });
 
 test("findDownloadedUnitForBrowseNode: handles downloadable groups preferring bodymatter", () => {
