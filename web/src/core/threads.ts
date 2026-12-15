@@ -1,5 +1,9 @@
 import { createDefaultListeningThread } from "./storage.js";
-import type { ListeningThread, ThreadRecord } from "./types.js";
+import type {
+  LibraryWorkRecord,
+  ListeningThread,
+  ThreadRecord,
+} from "./types.js";
 
 const OFFLINE_COPY_SUFFIX_RE = /\s+\(offline copy(?:\s+\d+)?\)$/;
 
@@ -73,16 +77,95 @@ export interface GroupedThreadsView {
   totalCount: number;
 }
 
+type ThreadLibraryWorkMeta = Pick<
+  LibraryWorkRecord,
+  "pluginId" | "workId" | "canonicalWorkId"
+>;
+
 /**
- * Groups threads by `workId`, pinning `activeWorkId` first, sorting other Works
- * by most-recent `lastUsedAt` descending, and applying optional search filtering.
+ * Resolves the thread-sharing group key for a Work. Works sharing a non-empty
+ * `canonicalWorkId` resolve to the same `canonical:<id>` group key so they
+ * share threads across editions.
+ */
+export function resolveThreadWorkGroupKey(
+  pluginId: string,
+  workId: string,
+  libraryWorks?: readonly ThreadLibraryWorkMeta[],
+): string {
+  const canonical = libraryWorks?.find(
+    (w) => w.pluginId === pluginId && w.workId === workId && Boolean(w.canonicalWorkId),
+  )?.canonicalWorkId;
+  return canonical ? `canonical:${canonical}` : workId;
+}
+
+/**
+ * Finds the best existing non-conflict thread for `(pluginId, workId)`, matching
+ * exact Work matches or aligned editions sharing `canonicalWorkId`. Prefers
+ * `activeThreadId` when multiple threads match, else most recently used.
+ */
+export function findReusableThreadForWork(
+  records: readonly ThreadRecord[],
+  pluginId: string,
+  workId: string,
+  libraryWorks?: readonly ThreadLibraryWorkMeta[],
+  activeThreadId?: string | null,
+): ThreadRecord | null {
+  const targetCanonical = libraryWorks?.find(
+    (w) => w.pluginId === pluginId && w.workId === workId && Boolean(w.canonicalWorkId),
+  )?.canonicalWorkId;
+  const targetGroupKey = targetCanonical ? `canonical:${targetCanonical}` : null;
+
+  const matches = records.filter((r) => {
+    if (r.conflictOfThreadId !== null) return false;
+    const t = r.currentThread;
+    if (t.pluginId === pluginId && t.workId === workId) {
+      return true;
+    }
+    if (!targetGroupKey) return false;
+    return (
+      resolveThreadWorkGroupKey(t.pluginId, t.workId, libraryWorks) ===
+      targetGroupKey
+    );
+  });
+  if (matches.length === 0) {
+    return null;
+  }
+  if (activeThreadId) {
+    const activeMatch = matches.find((r) => r.id === activeThreadId);
+    if (activeMatch) return activeMatch;
+  }
+  return matches
+    .slice()
+    .sort((a, b) =>
+      b.currentThread.lastUsedAt.localeCompare(a.currentThread.lastUsedAt),
+    )[0]!;
+}
+
+/**
+ * Groups threads by `canonicalWorkId` (falling back to `workId`), pinning the
+ * active Work/Edition group first, sorting other groups by most-recent
+ * `lastUsedAt` descending, and applying optional search filtering.
  */
 export function groupThreadsByWork(
   records: readonly ThreadRecord[],
   activeWorkId: string | null,
   searchQuery = "",
   sourceNames: Readonly<Record<string, string>> = {},
+  libraryWorks: readonly ThreadLibraryWorkMeta[] = [],
+  activePluginId: string | null = null,
 ): GroupedThreadsView {
+  const activeGroupKey =
+    activeWorkId === null
+      ? null
+      : activePluginId
+        ? resolveThreadWorkGroupKey(activePluginId, activeWorkId, libraryWorks)
+        : (() => {
+            const matched = libraryWorks.find(
+              (w) => w.workId === activeWorkId && Boolean(w.canonicalWorkId),
+            )?.canonicalWorkId;
+            return matched ? `canonical:${matched}` : activeWorkId;
+          })();
+
   const q = searchQuery.trim().toLowerCase();
   const filtered = q
     ? records.filter((r) => {
@@ -96,15 +179,20 @@ export function groupThreadsByWork(
       })
     : [...records];
 
-  const byWork = new Map<string, WorkThreadGroup>();
+  const byGroup = new Map<string, WorkThreadGroup>();
   let conflictsInOtherWorks = 0;
 
   for (const rec of filtered) {
     const t = rec.currentThread;
-    if (rec.conflictOfThreadId !== null && t.workId !== activeWorkId) {
+    const groupKey = resolveThreadWorkGroupKey(
+      t.pluginId,
+      t.workId,
+      libraryWorks,
+    );
+    if (rec.conflictOfThreadId !== null && groupKey !== activeGroupKey) {
       conflictsInOtherWorks += 1;
     }
-    let group = byWork.get(t.workId);
+    let group = byGroup.get(groupKey);
     if (!group) {
       group = {
         workId: t.workId,
@@ -113,7 +201,16 @@ export function groupThreadsByWork(
         latestUsedAt: t.lastUsedAt,
         threads: [],
       };
-      byWork.set(t.workId, group);
+      byGroup.set(groupKey, group);
+    }
+    if (
+      activeWorkId !== null &&
+      t.workId === activeWorkId &&
+      (!activePluginId || t.pluginId === activePluginId)
+    ) {
+      group.workId = t.workId;
+      group.workTitle = t.workTitle;
+      group.pluginId = t.pluginId;
     }
     group.threads.push(rec);
     if (t.lastUsedAt > group.latestUsedAt) {
@@ -121,7 +218,7 @@ export function groupThreadsByWork(
     }
   }
 
-  for (const group of byWork.values()) {
+  for (const group of byGroup.values()) {
     group.threads.sort((a, b) =>
       b.currentThread.lastUsedAt.localeCompare(a.currentThread.lastUsedAt),
     );
@@ -129,8 +226,8 @@ export function groupThreadsByWork(
 
   let currentWork: WorkThreadGroup | null = null;
   const otherWorks: WorkThreadGroup[] = [];
-  for (const group of byWork.values()) {
-    if (activeWorkId !== null && group.workId === activeWorkId) {
+  for (const [groupKey, group] of byGroup.entries()) {
+    if (activeGroupKey !== null && groupKey === activeGroupKey) {
       currentWork = group;
     } else {
       otherWorks.push(group);

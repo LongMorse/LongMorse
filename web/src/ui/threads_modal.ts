@@ -1,7 +1,11 @@
 import { THREAD_SEARCH_MIN_COUNT } from "../core/constants.js";
 import { getLocale, type AppLocale } from "../core/i18n.js";
 import { groupThreadsByWork } from "../core/threads.js";
-import type { BootstrapPlugin, ThreadRecord } from "../core/types.js";
+import type {
+  BootstrapPlugin,
+  LibraryWorkRecord,
+  ThreadRecord,
+} from "../core/types.js";
 
 export interface ThreadsModalOptions {
   modal: HTMLElement;
@@ -35,6 +39,7 @@ export interface ThreadsModalOpenData {
   downloadedWorkIds: ReadonlySet<string>;
   plugins: readonly BootstrapPlugin[];
   sourceNames: Readonly<Record<string, string>>;
+  libraryWorks?: readonly LibraryWorkRecord[];
 }
 
 export class ThreadsModalController {
@@ -111,7 +116,14 @@ export class ThreadsModalController {
           : " · Offline conflict copy"
         : "";
     const secWord = isEs ? "Sección" : "Section";
-    meta.textContent = `${t.wpm} WPM · ${secWord} ${t.unitId}${originTag}${conflictTag}`;
+    const libWork = data.libraryWorks?.find(
+      (w) => w.pluginId === t.pluginId && w.workId === t.workId,
+    );
+    const editionTag =
+      libWork?.canonicalWorkId && libWork.editionLabel
+        ? ` · ${libWork.editionLabel}`
+        : "";
+    meta.textContent = `${t.wpm} WPM · ${secWord} ${t.unitId}${editionTag}${originTag}${conflictTag}`;
 
     topRow.append(title, meta);
     card.appendChild(topRow);
@@ -235,6 +247,8 @@ export class ThreadsModalController {
       activeWorkId,
       this.opts.searchInput.value,
       data.sourceNames,
+      data.libraryWorks ?? [],
+      activeRecord?.currentThread.pluginId ?? null,
     );
 
     const totalConflicts = data.records.filter(

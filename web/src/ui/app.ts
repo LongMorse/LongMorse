@@ -68,6 +68,7 @@ import {
 } from "../core/sync_diff.js";
 import {
   cloneThreadFromActive,
+  findReusableThreadForWork,
   isSyncableThread,
   resolveThreadNameForWorkChange,
   stripOfflineCopySuffix,
@@ -498,7 +499,15 @@ export class LongMorseApp {
         },
       },
       {
-        onOpenWork: (pluginId, workId, workTitle, unitId, pluginRef, origin) =>
+        onOpenWork: (
+          pluginId,
+          workId,
+          workTitle,
+          unitId,
+          pluginRef,
+          origin,
+          preserveThreadPosition,
+        ) =>
           void this.openWorkUnit(
             pluginId,
             workId,
@@ -506,6 +515,7 @@ export class LongMorseApp {
             unitId,
             pluginRef,
             origin,
+            preserveThreadPosition,
           ),
         onDeleteWork: (workId, pluginId) =>
           void this.handleDeleteWork(workId, pluginId),
@@ -1954,6 +1964,10 @@ export class LongMorseApp {
           pluginRef,
           unitId,
           tokenIndex: typeof startTarget === "number" ? startTarget : 0,
+          pluginSettings:
+            active.currentThread.pluginId === pluginId
+              ? active.currentThread.pluginSettings
+              : {},
           lastUsedAt: new Date().toISOString(),
         };
         await this.saveThreadAndEnqueue(active, updated);
@@ -1996,14 +2010,71 @@ export class LongMorseApp {
     unitId: string,
     pluginRef: string,
     origin: ContentOrigin,
+    preserveThreadPosition = false,
   ): Promise<void> {
-    const existingForWork = this.threads.find(
-      (r) =>
-        r.currentThread.pluginId === pluginId &&
-        r.currentThread.workId === workId &&
-        r.conflictOfThreadId === null,
+    const existingForWork = findReusableThreadForWork(
+      this.threads,
+      pluginId,
+      workId,
+      this.libraryWorks,
+      this.deviceSettings.activeThreadId,
     );
     if (existingForWork) {
+      const t = existingForWork.currentThread;
+      const sameWork = t.pluginId === pluginId && t.workId === workId;
+
+      if (preserveThreadPosition) {
+        if (this.deviceSettings.activeThreadId !== existingForWork.id) {
+          this.stopPlaybackAudio();
+          this.deviceSettings = {
+            ...this.deviceSettings,
+            activeThreadId: existingForWork.id,
+          };
+          await this.idb.saveDeviceSettings(this.deviceSettings);
+        }
+        if (sameWork) {
+          if (existingForWork.origin === "remote") {
+            const cachedDoc = await this.idb.getLatestDocumentByUnit(
+              t.pluginId,
+              t.unitId,
+            );
+            if (!cachedDoc) {
+              try {
+                await this.downloadWorkById(t.pluginId, t.workId, t.pluginRef, {
+                  id: t.pluginRef,
+                  kind: "unit",
+                  title: t.unitId,
+                  workId: t.workId,
+                  workTitle: t.workTitle,
+                  downloadable: true,
+                });
+                this.catalogNodes = await this.idb.listCatalogNodes();
+                this.libraryWorks = await this.idb.listLibraryWorks();
+              } catch (err) {
+                this.playerView.showErrorBanner(
+                  err instanceof Error
+                    ? err.message
+                    : "Failed to load requested section.",
+                );
+                this.renderPlayer();
+                return;
+              }
+            }
+          }
+          await this.loadActiveThreadDocument();
+          return;
+        }
+        if (
+          !this.activeDocument ||
+          this.activeDocument.pluginId !== t.pluginId ||
+          this.activeDocument.unitId !== t.unitId
+        ) {
+          await this.loadActiveThreadDocument();
+        }
+        await this.switchToAlignedEdition(pluginId, workId);
+        return;
+      }
+
       if (origin === "remote") {
         const cachedDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
         if (!cachedDoc) {
@@ -2503,6 +2574,7 @@ export class LongMorseApp {
       downloadedWorkIds,
       plugins: this.plugins,
       sourceNames,
+      libraryWorks: this.libraryWorks,
     });
   }
 
@@ -2541,6 +2613,7 @@ export class LongMorseApp {
       downloadedWorkIds,
       plugins: this.plugins,
       sourceNames,
+      libraryWorks: this.libraryWorks,
     });
   }
 

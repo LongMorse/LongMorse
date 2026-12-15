@@ -11,12 +11,19 @@ import {
 import {
   assignOfflineCopyName,
   cloneThreadFromActive,
+  findReusableThreadForWork,
   groupThreadsByWork,
   isSyncableThread,
   resolveThreadNameForWorkChange,
+  resolveThreadWorkGroupKey,
   stripOfflineCopySuffix,
 } from "../../src/core/threads.js";
-import type { ListeningThread, ServerThreadPayload, ThreadRecord } from "../../src/core/types.js";
+import type {
+  LibraryWorkRecord,
+  ListeningThread,
+  ServerThreadPayload,
+  ThreadRecord,
+} from "../../src/core/types.js";
 
 function makeThread(overrides: Partial<ListeningThread> = {}): ListeningThread {
   return createDefaultListeningThread({
@@ -110,6 +117,90 @@ test("threads: naming, cloning, grouping, and sync eligibility", () => {
   );
   assert.equal(filtered.currentWork, null);
   assert.equal(filtered.otherWorks.length, 1);
+
+  // Aligned editions sharing canonicalWorkId reuse & group threads together; distinct works stay separate.
+  const worksMeta: LibraryWorkRecord[] = [
+    {
+      pluginId: "demo-src",
+      workId: "ed-a",
+      workTitle: "Edition Alpha",
+      workRef: "ed-a",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "shared-canon",
+      editionLabel: "Alpha",
+      topBarNavDepth: 2,
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      pluginId: "other-src",
+      workId: "ed-b",
+      workTitle: "Edition Beta",
+      workRef: "ed-b",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "shared-canon",
+      editionLabel: "Beta",
+      topBarNavDepth: 2,
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  assert.equal(resolveThreadWorkGroupKey("demo-src", "ed-a", worksMeta), "canonical:shared-canon");
+  assert.equal(resolveThreadWorkGroupKey("src-b", "w2", worksMeta), "w2");
+
+  const recEdA: ThreadRecord = {
+    ...remoteRec,
+    id: "t-ed-a",
+    currentThread: makeThread({
+      id: "t-ed-a",
+      name: "Edition Alpha",
+      pluginId: "demo-src",
+      workId: "ed-a",
+      workTitle: "Edition Alpha",
+      lastUsedAt: "2026-03-01T00:00:00.000Z",
+    }),
+  };
+  const recEdA2: ThreadRecord = {
+    ...remoteRec,
+    id: "t-ed-a2",
+    currentThread: makeThread({
+      id: "t-ed-a2",
+      name: "Edition Beta",
+      pluginId: "other-src",
+      workId: "ed-b",
+      workTitle: "Edition Beta",
+      lastUsedAt: "2026-03-02T00:00:00.000Z",
+    }),
+  };
+  const reusedMostRecent = findReusableThreadForWork(
+    [recEdA, recEdA2, recW2],
+    "demo-src",
+    "ed-a",
+    worksMeta,
+  );
+  assert.equal(reusedMostRecent?.id, "t-ed-a2");
+  const reusedActive = findReusableThreadForWork(
+    [recEdA, recEdA2],
+    "other-src",
+    "ed-b",
+    worksMeta,
+    "t-ed-a",
+  );
+  assert.equal(reusedActive?.id, "t-ed-a");
+  assert.equal(findReusableThreadForWork([recEdA], "src-b", "w99", worksMeta), null);
+
+  const groupedShared = groupThreadsByWork(
+    [recEdA, recEdA2, recW2],
+    "ed-a",
+    "",
+    {},
+    worksMeta,
+    "demo-src",
+  );
+  assert.equal(groupedShared.currentWork?.threads.length, 2);
+  assert.equal(groupedShared.currentWork?.workTitle, "Edition Alpha");
+  assert.equal(groupedShared.otherWorks.length, 1);
+  assert.equal(groupedShared.conflictsInOtherWorks, 1);
 });
 
 test("sync_diff: 412 conflict resolution Cases 0, 1, 2, and 3", () => {

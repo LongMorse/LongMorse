@@ -297,6 +297,52 @@ test("wcag_controls: ThreadsModalController displays conflict banner, Current wo
     sourceNames: {},
   });
   assert.equal(document.getElementById("threads-search-wrap")!.hasAttribute("hidden"), false);
+
+  // Aligned editions sharing canonicalWorkId group together under Current work with edition labels.
+  const alignedWorks: LibraryWorkRecord[] = [
+    {
+      pluginId: "src-ready",
+      workId: "w1",
+      workTitle: "Odyssey (A)",
+      workRef: "w1",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "canon-epic",
+      editionLabel: "Ed-A",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      pluginId: "src-ready",
+      workId: "w4",
+      workTitle: "Odyssey (B)",
+      workRef: "w4",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "canon-epic",
+      editionLabel: "Ed-B",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  modal.update({
+    records: [
+      makeRec("t1", "w1", "Odyssey (A)", "src-ready"),
+      makeRec("t4", "w4", "Odyssey (B)", "src-ready"),
+      makeRec("t2", "w2", "Iliad", "src-ready"),
+    ],
+    activeThreadId: "t1",
+    downloadedWorkIds: new Set(["w1", "w4"]),
+    plugins: [{ id: "src-ready", displayName: "Ready Source", status: "ready" }],
+    sourceNames: {},
+    libraryWorks: alignedWorks,
+  });
+  const currentHtml = document.getElementById("threads-current-section")!.innerHTML;
+  assert.ok(currentHtml.includes("Thread t1"));
+  assert.ok(currentHtml.includes("Thread t4"));
+  assert.ok(currentHtml.includes("Ed-A"));
+  assert.ok(currentHtml.includes("Ed-B"));
+  assert.equal(document.getElementById("threads-other-list")!.innerHTML.includes("Thread t4"), false);
 });
 
 test("wcag_controls: thread settings remain visible when thread is null and CW Abbreviations open in a second modal", () => {

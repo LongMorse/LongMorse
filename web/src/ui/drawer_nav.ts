@@ -74,6 +74,7 @@ export interface NavDrawerCallbacks {
     unitId: string,
     pluginRef: string,
     origin: ContentOrigin,
+    preserveThreadPosition?: boolean,
   ) => void;
   onDeleteWork: (workId: string, pluginId?: string) => void;
   onBrowsePlugin: (
@@ -348,6 +349,7 @@ export class NavDrawerController {
             u.unitId!,
             u.pluginRef,
             u.origin,
+            true,
           );
         });
         row.appendChild(openBtn);
@@ -633,6 +635,7 @@ export class NavDrawerController {
                   targetUnitId,
                   downloaded.pluginRef,
                   downloaded.origin,
+                  true,
                 );
               });
               actionGroup.appendChild(openBtn);
