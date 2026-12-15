@@ -457,4 +457,36 @@ test("sync_diff: full-list tombstone reconciliation and post-auth bootstrap", ()
   );
   assert.equal(cleanRecon.upserts.length, 1);
   assert.equal(cleanRecon.upserts[0]?.syncedOwnerUserId, "user-b");
+
+  // Dirty local thread at SAME server revision is preserved until flushOutbox pushes it,
+  // and pending local deletions are not resurrected from server list.
+  const sameRevDirty: ThreadRecord = {
+    id: "srv-same-rev",
+    currentThread: makeThread({ id: "srv-same-rev", tokenIndex: 12 }),
+    lastSyncedRevision: 1,
+    lastSyncedSnapshot: makeThread({ id: "srv-same-rev", tokenIndex: 0 }),
+    syncedOwnerUserId: "user-b",
+    conflictOfThreadId: null,
+    origin: "remote",
+  };
+  const sameRevRecon = reconcileFullThreadList(
+    [sameRevDirty],
+    [
+      {
+        id: "srv-same-rev",
+        revision: 1,
+        updatedAt: "2026-02-01T00:00:00.000Z",
+        payload: makeThread({ id: "srv-same-rev", tokenIndex: 0 }),
+      },
+      {
+        id: "srv-deleted-locally",
+        revision: 2,
+        updatedAt: "2026-02-01T00:00:00.000Z",
+        payload: makeThread({ id: "srv-deleted-locally" }),
+      },
+    ],
+    "user-b",
+    new Set(["srv-deleted-locally"]),
+  );
+  assert.equal(sameRevRecon.upserts.length, 0);
 });

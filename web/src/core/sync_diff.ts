@@ -255,6 +255,7 @@ export function reconcileFullThreadList(
   localThreads: readonly ThreadRecord[],
   serverThreads: readonly ServerThreadPayload[],
   currentUserId: string,
+  pendingDeletedThreadIds?: ReadonlySet<string>,
 ): FullListReconciliation {
   const upserts: ThreadRecord[] = [];
   const deletes: string[] = [];
@@ -309,15 +310,18 @@ export function reconcileFullThreadList(
   }
 
   for (const st of serverThreads) {
+    if (pendingDeletedThreadIds?.has(st.id)) {
+      // Skip locally deleted threads awaiting delete_thread outbox flush.
+      continue;
+    }
     const existing = localById.get(st.id);
     if (
       existing &&
       existing.syncedOwnerUserId === currentUserId &&
       existing.lastSyncedSnapshot &&
-      !threadsSemanticallyEqual(existing.currentThread, existing.lastSyncedSnapshot) &&
-      existing.lastSyncedRevision !== st.revision
+      !threadsSemanticallyEqual(existing.currentThread, existing.lastSyncedSnapshot)
     ) {
-      // Preserve dirty local thread until sync_outbox PUT runs and triggers 412 diff.
+      // Preserve dirty local thread until sync_outbox PUT runs (normal update or 412 diff).
       continue;
     }
     upserts.push({
@@ -357,6 +361,7 @@ export function planPostAuthSyncBootstrap(
   serverThreads: readonly ServerThreadPayload[],
   currentUserId: string,
   isDefaultStarterThread: (t: ThreadRecord) => boolean = () => false,
+  pendingDeletedThreadIds?: ReadonlySet<string>,
 ): PostAuthBootstrapPlan {
   const serverEmpty =
     serverSettings.revision === 0 && serverThreads.length === 0;
@@ -405,6 +410,7 @@ export function planPostAuthSyncBootstrap(
       localThreads,
       serverThreads,
       currentUserId,
+      pendingDeletedThreadIds,
     ),
   };
 }

@@ -295,7 +295,7 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
   await page.click('#nav-panel-account button[type="submit"]');
   await page.waitForSelector('#nav-panel-account:has-text("Signed in as alice")');
   await page.click('#nav-panel-account button:has-text("Sync now")');
-  await page.waitForTimeout(300);
+  await page.waitForSelector('#nav-panel-account:has-text("Pending sync operations: 0")');
   await page.click("#nav-close-btn");
 
   // Go offline cleanly, step to sentence 2 to reveal sentence 1, and click a revealed word token so app + IDB + outbox advance offline.
@@ -399,6 +399,7 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
   await page.click("#cw-abbreviations-done-btn");
   await page.waitForSelector("#cw-abbreviations-modal", { state: "hidden" });
 
+  await page.click("#tab-style");
   await page.selectOption("#set-language", "es");
   await page.waitForFunction(() => document.documentElement.lang === "es");
   assert.equal((await page.locator("#tab-style .tab-label-long").textContent())?.trim(), "Apariencia");

@@ -740,8 +740,18 @@ export class NavDrawerController {
       const syncBtn = doc.createElement("button");
       syncBtn.type = "button";
       syncBtn.className = "primary-btn";
-      syncBtn.textContent = isEs ? "Sincronizar ahora" : "Sync now";
-      syncBtn.addEventListener("click", () => void this.cb.onSyncNow());
+      const idleSyncLabel = isEs ? "Sincronizar ahora" : "Sync now";
+      syncBtn.textContent = idleSyncLabel;
+      syncBtn.addEventListener("click", () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = isEs ? "Sincronizando…" : "Syncing…";
+        void this.cb.onSyncNow().finally(() => {
+          if (syncBtn.isConnected) {
+            syncBtn.disabled = false;
+            syncBtn.textContent = idleSyncLabel;
+          }
+        });
+      });
 
       const logoutBtn = doc.createElement("button");
       logoutBtn.type = "button";

@@ -500,3 +500,36 @@ test("drawer_nav: invalidateBrowseCache reloads active query on open or immediat
   assert.equal(calls.length, 4);
   assert.equal(calls[3]?.query, "Jude");
 });
+
+test("drawer_nav: Sync now shows busy state and updates pending outbox count in Account tab", async () => {
+  let resolveSync: (() => void) | null = null;
+  const { document, controller } = setupNavDrawer({
+    onSyncNow: () =>
+      new Promise<void>((resolve) => {
+        resolveSync = resolve;
+      }),
+  });
+  controller.setLocale(getLocale("en"));
+  const state: NavDrawerState = {
+    plugins: [],
+    catalogNodes: [],
+    principal: { userId: "u1", username: "alice", role: "user" },
+    online: true,
+    pendingOutboxCount: 3,
+  };
+  controller.open(state, "account");
+  const accountPanel = document.getElementById("panel-account")!;
+  assert.ok(accountPanel.textContent!.includes("Pending sync operations: 3"));
+
+  const syncBtn = [...accountPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Sync now",
+  ) as HTMLButtonElement;
+  syncBtn.click();
+  assert.equal(syncBtn.disabled, true);
+  assert.equal(syncBtn.textContent, "Syncing…");
+
+  resolveSync!();
+  controller.update({ ...state, pendingOutboxCount: 0 });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(accountPanel.textContent!.includes("Pending sync operations: 0"));
+});

@@ -92,6 +92,7 @@ import type {
   SettingScalar,
   SyncedSettings,
   SyncedSettingsRecord,
+  SyncOutboxOp,
   ThreadRecord,
   TimingParams,
   TranscriptRun,
@@ -414,6 +415,7 @@ export class LongMorseApp {
   private prefetchInFlight = new Set<string>();
   private unitNavigationPending = false;
   private swStatusLabel = "Checking";
+  private pendingOutboxCount = 0;
   private principal: { userId: string; username: string; role: string } | null =
     null;
 
@@ -528,7 +530,7 @@ export class LongMorseApp {
         onLogin: (u, p) => this.handleLogin(u, p),
         onLogout: () => this.handleLogout(),
         onChangePassword: (c, n) => this.handleChangePassword(c, n),
-        onSyncNow: () => this.syncNow(),
+        onSyncNow: () => this.syncNow(true),
       },
     );
 
@@ -856,6 +858,7 @@ export class LongMorseApp {
       lastSignedInUser: null,
     };
     this.threads = await this.idb.listThreads();
+    this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     const metaList = await this.idb.listPluginMetadata();
@@ -1008,13 +1011,24 @@ export class LongMorseApp {
     }
   }
 
-  async syncNow(): Promise<void> {
+  private async enqueueAndRefreshOutbox(op: SyncOutboxOp): Promise<void> {
+    await this.idb.enqueueSyncOp(op);
+    this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
+  }
+
+  async syncNow(interactive = false): Promise<void> {
     if (!this.principal) return;
     try {
-      const [srvSettings, srvThreads] = await Promise.all([
+      const [srvSettings, srvThreads, preOutbox] = await Promise.all([
         this.http.getSyncedSettings(),
         this.http.listRemoteThreads(),
+        this.idb.listSyncOutbox(),
       ]);
+      const pendingDeletedIds = new Set(
+        preOutbox
+          .filter((op) => op.kind === "delete_thread")
+          .map((op) => op.threadId),
+      );
 
       const plan = planPostAuthSyncBootstrap(
         this.syncedSettingsRec.settings,
@@ -1023,6 +1037,8 @@ export class LongMorseApp {
         this.threads,
         srvThreads,
         this.principal.userId,
+        undefined,
+        pendingDeletedIds,
       );
 
       if (plan.uploadSettings) {
@@ -1062,21 +1078,36 @@ export class LongMorseApp {
         });
       }
 
-      await this.flushOutbox();
+      const flushErr = await this.flushOutbox();
       this.threads = await this.idb.listThreads();
+      this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
+      if (flushErr) {
+        if (interactive) {
+          this.playerView.showErrorBanner(flushErr.message);
+        }
+      } else {
+        this.playerView.showErrorBanner(null);
+      }
       this.renderPlayer();
+      this.refreshOpenDrawers();
     } catch (err) {
+      this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
       if (err instanceof HttpStatusError && err.status === 401) {
         this.principal = null;
         this.playerView.showAuthBanner(
           "Session expired — sign in to resume syncing.",
         );
+        this.refreshOpenDrawers();
+      } else if (interactive) {
+        this.playerView.showErrorBanner(
+          err instanceof Error ? err.message : "Sync failed.",
+        );
       }
     }
   }
 
-  private async flushOutbox(): Promise<void> {
-    if (!this.principal) return;
+  private async flushOutbox(): Promise<Error | null> {
+    if (!this.principal) return null;
     const ops = await this.idb.listSyncOutbox();
     for (const op of ops) {
       try {
@@ -1097,7 +1128,15 @@ export class LongMorseApp {
               op.expectedRevision,
             );
           } catch (err) {
-            if (!(err instanceof HttpStatusError && err.status === 404)) {
+            if (err instanceof HttpStatusError && err.status === 412) {
+              try {
+                await this.http.deleteRemoteThread(op.threadId);
+              } catch (retryErr) {
+                if (!(retryErr instanceof HttpStatusError && retryErr.status === 404)) {
+                  throw retryErr;
+                }
+              }
+            } else if (!(err instanceof HttpStatusError && err.status === 404)) {
               throw err;
             }
           }
@@ -1110,9 +1149,10 @@ export class LongMorseApp {
           throw err;
         }
         // Leave remaining ops queued for retry on next online opportunity.
-        return;
+        return err instanceof Error ? err : new Error("Sync failed.");
       }
     }
+    return null;
   }
 
   private async flushPutThreadOp(
@@ -1132,6 +1172,7 @@ export class LongMorseApp {
       if (localRec) {
         await this.idb.saveThread({
           ...localRec,
+          currentThread: { ...saved.payload, id: saved.id },
           lastSyncedRevision: saved.revision,
           lastSyncedSnapshot: { ...saved.payload, id: saved.id },
           syncedOwnerUserId: this.principal.userId,
@@ -2181,7 +2222,7 @@ export class LongMorseApp {
     };
     await this.idb.saveThread(rec);
     if (isSyncableThread(rec)) {
-      await this.idb.enqueueSyncOp({
+      await this.enqueueAndRefreshOutbox({
         opKey: `thread:${rec.id}`,
         kind: "put_thread",
         threadId: rec.id,
@@ -2203,7 +2244,7 @@ export class LongMorseApp {
     const nextRec: ThreadRecord = { ...rec, currentThread: nextThread };
     await this.idb.saveThread(nextRec);
     if (isSyncableThread(nextRec)) {
-      await this.idb.enqueueSyncOp({
+      await this.enqueueAndRefreshOutbox({
         opKey: `thread:${nextRec.id}`,
         kind: "put_thread",
         threadId: nextRec.id,
@@ -2507,7 +2548,7 @@ export class LongMorseApp {
       dirty: true,
     };
     await this.idb.saveSyncedSettingsRecord(this.syncedSettingsRec);
-    await this.idb.enqueueSyncOp({
+    await this.enqueueAndRefreshOutbox({
       opKey: "settings",
       kind: "put_settings",
       queuedAt: Date.now(),
@@ -2531,6 +2572,7 @@ export class LongMorseApp {
     section: "library" | "sources" | "account" | "about",
   ): Promise<void> {
     const outbox = await this.idb.listSyncOutbox();
+    this.pendingOutboxCount = outbox.length;
     this.navDrawer.open(
       {
         plugins: this.plugins,
@@ -2586,7 +2628,7 @@ export class LongMorseApp {
         libraryWorks: this.libraryWorks,
         principal: this.principal,
         online: this.isOnline(),
-        pendingOutboxCount: 0,
+        pendingOutboxCount: this.pendingOutboxCount,
       });
     }
     this.settingsDrawer.update({
@@ -3265,7 +3307,7 @@ export class LongMorseApp {
     if (!rec) return;
     await this.idb.deleteThread(threadId);
     if (rec.syncedOwnerUserId && rec.lastSyncedRevision > 0) {
-      await this.idb.enqueueSyncOp({
+      await this.enqueueAndRefreshOutbox({
         opKey: `thread:${threadId}`,
         kind: "delete_thread",
         threadId,
