@@ -1,5 +1,5 @@
 import { CARRYOVER_CONTEXT_LINES } from "../core/constants.js";
-import { getLocale, type AppLocale } from "../core/i18n.js";
+import { formatCompositeTitle, getLocale, type AppLocale } from "../core/i18n.js";
 import {
   computeProgress,
   PlaybackState,
@@ -216,10 +216,8 @@ export class PlayerView {
     hasPrevUnit: boolean,
     hasNextUnit: boolean,
   ): void {
-    this.el.locationLabel.textContent = workTitle
-      ? unitTitle
-        ? `${workTitle} — ${unitTitle}`
-        : workTitle
+    this.el.locationLabel.textContent = workTitle.trim()
+      ? formatCompositeTitle(workTitle, unitTitle)
       : (this.locale.staticText["location-choose"] ?? "Choose reading");
     this.el.threadProgress.textContent = threadName;
     this.el.threadProgress.hidden = !threadName;

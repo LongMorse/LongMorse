@@ -180,3 +180,20 @@ export function formatSeparatorValidationError(
       );
   }
 }
+
+/**
+ * Formats a composite `primary — secondary` label, omitting `secondary` when
+ * blank or case-insensitively equal to `primary`.
+ */
+export function formatCompositeTitle(
+  primary: string,
+  secondary?: string | null,
+): string {
+  const p = primary.trim();
+  const s = secondary?.trim() ?? "";
+  if (!p) return s;
+  if (!s || p.toLowerCase() === s.toLowerCase()) {
+    return p;
+  }
+  return `${p} — ${s}`;
+}

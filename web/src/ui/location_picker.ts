@@ -1,4 +1,4 @@
-import { getLocale, type AppLocale } from "../core/i18n.js";
+import { formatCompositeTitle, getLocale, type AppLocale } from "../core/i18n.js";
 import type {
   CatalogNodeRecord,
   ContentOrigin,
@@ -202,11 +202,11 @@ export class LocationPickerController {
         const parentGroup = unit.parentId
           ? activeWork.groupsById.get(unit.parentId)
           : undefined;
-        const groupPrefix =
+        const unitLabel =
           parentGroup && activeWork.groupsById.size > 1
-            ? `${parentGroup.title} — `
-            : "";
-        btn.textContent = `${rolePrefix}${groupPrefix}${unit.title}`;
+            ? formatCompositeTitle(parentGroup.title, unit.title)
+            : unit.title;
+        btn.textContent = `${rolePrefix}${unitLabel}`;
         btn.addEventListener("click", () => {
           this.close();
           this.opts.onSelectUnit(

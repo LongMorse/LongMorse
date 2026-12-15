@@ -1029,10 +1029,13 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
     { pluginId: "p", nodeId: "w::u2", parentId: null, orderIndex: 1, kind: "unit", title: "Part 2", workId: "w", workTitle: "Flat", unitId: "u2", origin: "remote", pluginRef: "u2" },
   ];
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 0 }, flatNodes, "u1"), "Flat", "u1", "Part 1", "Thread");
+  assert.equal(byId("location-label").textContent, "Flat — Part 1");
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 0 }, [flatNodes[0]!], "u1"), "Ozymandias", "u1", "Ozymandias", "Ozymandias");
+  assert.equal(byId("location-label").textContent, "Ozymandias");
   assert.equal(locationBtn.hidden, false);
   assert.equal(topGroupSelect.hidden, true);
   assert.equal(topUnitSelect.hidden, true);
-  assert.equal(unitStepGroup.hidden, false);
+  assert.equal(unitStepGroup.hidden, true);
 
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 1 }, flatNodes, "u2"), "Flat", "u2", "Part 2", "Thread");
   assert.equal(locationBtn.hidden, true);

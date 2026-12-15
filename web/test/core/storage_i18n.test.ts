@@ -12,6 +12,7 @@ import {
 } from "../../src/core/abbreviations.js";
 import {
   detectDefaultLanguage,
+  formatCompositeTitle,
   formatSeparatorValidationError,
   getLocale,
   normalizePrimaryLanguage,
@@ -295,4 +296,10 @@ test("i18n: BCP-47 fallback, LocalizedLabel, locales en & es formatting, and App
   const err = createAppError("NETWORK_ERROR", "offline", 0);
   assert.equal(isAppError(err), true);
   assert.equal(isAppError("nope"), false);
+
+  assert.equal(formatCompositeTitle("Ozymandias", "Ozymandias"), "Ozymandias");
+  assert.equal(formatCompositeTitle("Ozymandias", " ozymandias "), "Ozymandias");
+  assert.equal(formatCompositeTitle("Ozymandias", ""), "Ozymandias");
+  assert.equal(formatCompositeTitle("", "Subtitle"), "Subtitle");
+  assert.equal(formatCompositeTitle("Classic Poetry", "Chapter One"), "Classic Poetry — Chapter One");
 });

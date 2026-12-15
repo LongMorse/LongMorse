@@ -2,7 +2,7 @@ import {
   getSupportedLocalExtensions,
   resolvePluginsForFile,
 } from "../adapters/local_import.js";
-import { getLocale, type AppLocale } from "../core/i18n.js";
+import { formatCompositeTitle, getLocale, type AppLocale } from "../core/i18n.js";
 import {
   getBrowseNodeAcquisition,
   isBrowseNodeLibraryEntry,
@@ -591,9 +591,7 @@ export class NavDrawerController {
         const item = doc.createElement("div");
         item.className = "card-item-row";
         const lbl = doc.createElement("span");
-        lbl.textContent = node.subtitle
-          ? `${node.title} — ${node.subtitle}`
-          : node.title;
+        lbl.textContent = formatCompositeTitle(node.title, node.subtitle);
         item.appendChild(lbl);
 
         const isLibEntry = isBrowseNodeLibraryEntry(node);
