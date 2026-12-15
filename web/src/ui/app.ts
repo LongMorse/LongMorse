@@ -1371,7 +1371,13 @@ export class LongMorseApp {
         n.unitId,
     );
     const activePlugin = this.plugins.find((p) => p.id === active.pluginId);
-    if (activePlugin?.capabilities?.workOutline && downloaded.length > 0) {
+    if (
+      downloaded.length > 0 &&
+      (downloaded.every((n) => n.origin === "local") ||
+        activePlugin?.capabilities?.workOutline ||
+        (activePlugin?.clientPlugin &&
+          downloaded.some((n) => Boolean(n.pluginRef) && n.unitId !== n.pluginRef)))
+    ) {
       return downloaded.slice().sort((a, b) => a.orderIndex - b.orderIndex);
     }
     const remoteOutline = this.remoteWorkUnits.get(
@@ -1426,12 +1432,33 @@ export class LongMorseApp {
     workId: string,
   ): Promise<void> {
     if (!this.isOnline()) return;
+    if (
+      workId.startsWith("local:") ||
+      this.libraryWorks.some(
+        (w) => w.pluginId === pluginId && w.workId === workId && w.origin === "local",
+      )
+    ) {
+      return;
+    }
     const plugin = this.plugins.find((p) => p.id === pluginId);
     if (!plugin || plugin.status !== "ready") {
       return;
     }
     if (plugin.capabilities?.workOutline) {
       void this.prefetchNextUnitForActiveWork();
+      return;
+    }
+    if (
+      plugin.clientPlugin &&
+      this.catalogNodes.some(
+        (n) =>
+          n.pluginId === pluginId &&
+          n.workId === workId &&
+          n.kind === "unit" &&
+          Boolean(n.pluginRef) &&
+          n.unitId !== n.pluginRef,
+      )
+    ) {
       return;
     }
     if (!plugin.capabilities?.browse) {

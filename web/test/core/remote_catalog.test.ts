@@ -581,3 +581,68 @@ test("selectCatalogNodesForWork and buildTopBarNavModel isolate aligned multi-bo
   assert.equal(navPoem.canPrevUnit, false);
   assert.equal(navPoem.canNextUnit, false);
 });
+
+test("mergeWorkUnitsForNavigation skips archive container BrowseNode when unpacked units share its pluginRef", () => {
+  const archiveBrowseNode: BrowseNode = {
+    id: "samples/book",
+    kind: "unit",
+    title: "Sample Book",
+    workId: "samples/book",
+    workTitle: "Sample Book",
+    libraryEntry: true,
+    acquisition: "download",
+    contentType: "application/epub+zip",
+  };
+  const downloadedMulti: CatalogNodeRecord[] = [
+    {
+      pluginId: "epub",
+      nodeId: "samples/book::01-ch1",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Chapter 1",
+      workId: "samples/book",
+      workTitle: "Sample Book",
+      unitId: "samples/book/01-ch1",
+      role: "bodymatter",
+      origin: "remote",
+      pluginRef: "samples/book",
+    },
+    {
+      pluginId: "epub",
+      nodeId: "samples/book::02-ch2",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Chapter 2",
+      workId: "samples/book",
+      workTitle: "Sample Book",
+      unitId: "samples/book/02-ch2",
+      role: "bodymatter",
+      origin: "remote",
+      pluginRef: "samples/book",
+    },
+  ];
+
+  const mergedMulti = mergeWorkUnitsForNavigation(
+    downloadedMulti,
+    [archiveBrowseNode],
+    "epub",
+    true,
+  );
+  assert.deepEqual(
+    mergedMulti.map((u) => u.unitId),
+    ["samples/book/01-ch1", "samples/book/02-ch2"],
+  );
+
+  // Single-chapter archive stays length 1 so resolveEffectiveTopBarNavDepth stays 0.
+  const mergedSingle = mergeWorkUnitsForNavigation(
+    [downloadedMulti[0]!],
+    [archiveBrowseNode],
+    "epub",
+    true,
+  );
+  assert.equal(mergedSingle.length, 1);
+  assert.equal(mergedSingle[0]?.unitId, "samples/book/01-ch1");
+  assert.equal(resolveEffectiveTopBarNavDepth(undefined, mergedSingle), 0);
+});

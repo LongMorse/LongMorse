@@ -76,9 +76,13 @@ export function mergeWorkUnitsForNavigation(
   }
 
   const byUnitId = new Map<string, CatalogNodeRecord>();
+  const coveredByPluginRef = new Set<string>();
   for (const unit of sortedLocal) {
     if (unit.unitId) {
       byUnitId.set(unit.unitId, unit);
+    }
+    if (unit.pluginRef) {
+      coveredByPluginRef.add(unit.pluginRef);
     }
   }
 
@@ -89,6 +93,9 @@ export function mergeWorkUnitsForNavigation(
     const local = byUnitId.get(node.id);
     if (local) {
       merged.push({ ...local, orderIndex: idx });
+      return;
+    }
+    if (coveredByPluginRef.has(node.id)) {
       return;
     }
     merged.push({
