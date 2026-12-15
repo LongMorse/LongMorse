@@ -29,6 +29,7 @@ import type {
 import {
   buildPlaybackStartPlan,
   extractCarryoverContext,
+  isSpaceInteractiveControl,
   planCrossUnitSentenceStep,
   planCrossUnitWordStep,
   resolvePlayerNavKeyAction,
@@ -810,7 +811,23 @@ test("app: resolves desktop keyboard navigation actions, Home behavior, and cros
   assert.equal(resolvePlayerNavKeyAction({ key: "ArrowRight", ctrlKey: true }), null);
   assert.equal(resolvePlayerNavKeyAction({ key: "Home", metaKey: true }), null);
   assert.equal(resolvePlayerNavKeyAction({ key: "PageDown", shiftKey: true }), null);
+  assert.equal(resolvePlayerNavKeyAction({ key: " " }), "toggle-play-pause");
+  assert.equal(resolvePlayerNavKeyAction({ key: "Spacebar" }), "toggle-play-pause");
+  assert.equal(resolvePlayerNavKeyAction({ key: " ", shiftKey: true }), null);
+  assert.equal(resolvePlayerNavKeyAction({ key: " ", ctrlKey: true }), null);
   assert.equal(resolvePlayerNavKeyAction({ key: "Space" }), null);
+
+  const spaceDom = parseHTML(`
+    <div>
+      <button id="settings-btn" type="button">Settings</button>
+      <button id="play-pause-btn" type="button"><svg id="play-icon"></svg></button>
+      <div id="transcript"><span class="word-token">Hello</span></div>
+    </div>
+  `).document;
+  assert.equal(isSpaceInteractiveControl(spaceDom.getElementById("settings-btn")), true);
+  assert.equal(isSpaceInteractiveControl(spaceDom.getElementById("play-pause-btn")), false);
+  assert.equal(isSpaceInteractiveControl(spaceDom.getElementById("play-icon")), false);
+  assert.equal(isSpaceInteractiveControl(spaceDom.querySelector(".word-token")), false);
 
   // 2. last-word resolution & Home decision logic
   const tl1 = makeTwoSentenceTimeline(

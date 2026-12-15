@@ -160,7 +160,8 @@ export type PlayerNavKeyAction =
   | "sentence-prev"
   | "sentence-next"
   | "home"
-  | "end";
+  | "end"
+  | "toggle-play-pause";
 
 export interface CrossUnitStepPlan {
   unit: CatalogNodeRecord;
@@ -312,6 +313,8 @@ const PLAYER_NAV_KEY_MAP: Readonly<Record<string, PlayerNavKeyAction>> = {
   PageDown: "sentence-next",
   Home: "home",
   End: "end",
+  " ": "toggle-play-pause",
+  Spacebar: "toggle-play-pause",
 };
 
 /** Maps unmodified desktop navigation keys to player actions; returns null with modifiers. */
@@ -352,6 +355,17 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!el) return false;
   if (el.isContentEditable) return true;
   return Boolean(el.closest?.("input, textarea, select, [contenteditable]"));
+}
+
+/** Returns true when Space should activate a focused interactive control other than play/pause. */
+export function isSpaceInteractiveControl(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return Boolean(
+    el.closest?.(
+      'button:not(#play-pause-btn), a[href], [role="button"]:not(#play-pause-btn), summary',
+    ),
+  );
 }
 
 function byElement(doc: Document, id: string): Element {
@@ -676,11 +690,7 @@ export class LongMorseApp {
       }
     });
     byId(this.doc, "play-pause-btn").addEventListener("click", () => {
-      if (this.playback.status === "playing") {
-        this.pausePlayback();
-      } else {
-        void this.startPlaying({ includeIdleLeadIn: true });
-      }
+      this.togglePlayPause();
     });
     byId(this.doc, "prev-sentence-btn").addEventListener("click", () => {
       void this.stepSentence(-1);
@@ -731,6 +741,12 @@ export class LongMorseApp {
       if (!action || this.isAnyOverlayOpen() || isEditableEventTarget(ev.target)) {
         return;
       }
+      if (
+        action === "toggle-play-pause" &&
+        isSpaceInteractiveControl(ev.target)
+      ) {
+        return;
+      }
       ev.preventDefault();
       switch (action) {
         case "word-prev":
@@ -759,8 +775,21 @@ export class LongMorseApp {
             this.handleJumpToUnitEnd();
           }
           break;
+        case "toggle-play-pause":
+          if (!ev.repeat) {
+            this.togglePlayPause();
+          }
+          break;
       }
     });
+  }
+
+  private togglePlayPause(): void {
+    if (this.playback.status === "playing") {
+      this.pausePlayback();
+    } else {
+      void this.startPlaying({ includeIdleLeadIn: true });
+    }
   }
 
   private isAnyOverlayOpen(): boolean {
