@@ -569,22 +569,44 @@ test("wcag_controls: SettingsDrawerController shows edition selector for >=2 ali
       device,
       synced,
       thread,
-      activePlugin: null,
+      activePlugin: {
+        id: "src-a",
+        displayName: "Source A",
+        status: "ready",
+        settingsSchema: {
+          type: "object",
+          properties: {
+            verseNumbers: {
+              type: "boolean",
+              scope: "thread",
+              default: true,
+              label: { en: "Verse Numbers", es: "Versículos" },
+            },
+          },
+        },
+      },
       swStatusLabel: "Active",
       alignedEditions: editions,
       activeWorkKey: "src-a\u0000ed-es",
       documentLanguage: "es",
     },
-    "text",
+    "src",
   );
 
-  // UI language stays English ("Language"), while edition selector is visible.
-  assert.equal(document.querySelector('label[for="set-language"]')?.textContent, "Language");
+  // Edition switcher renders in Settings -> Source alongside plugin settings (and not in Text).
+  const srcPanel = document.getElementById("settings-panel-src")!;
+  const textPanel = document.getElementById("settings-panel-text")!;
   const edSelect = document.getElementById("set-edition") as HTMLSelectElement;
+  assert.ok(srcPanel.contains(edSelect));
+  assert.equal(textPanel.contains(edSelect), false);
   assert.equal(edSelect.parentElement!.hidden, false);
   assert.equal(edSelect.options.length, 2);
+  assert.ok(srcPanel.textContent!.includes("Source: Source A"));
+  assert.ok(srcPanel.textContent!.includes("Verse Numbers"));
 
-  // Abbreviations modal opens using documentLanguage ("es") count rather than UI locale ("en").
+  // Switching to Text tab keeps UI language English ("Language") while using documentLanguage ("es") for CW abbreviations.
+  controller.selectTab("text");
+  assert.equal(document.querySelector('label[for="set-language"]')?.textContent, "Language");
   const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
   assert.match(cfgBtn.textContent ?? "", /^Configure \(\d+\/\d+\)$/);
 });

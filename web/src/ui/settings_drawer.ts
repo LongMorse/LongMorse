@@ -586,7 +586,6 @@ export class SettingsDrawerController {
   private readonly wordExposeDelayControl: SliderControlRow;
   private readonly exposeBeforeControl: CheckboxControlRow;
   private readonly exposeLeadControl: SliderControlRow;
-  private readonly editionControl: SelectBinding;
   private readonly languageControl: SelectBinding;
   private readonly autoAdvanceRow: HTMLElement;
   private readonly autoAdvanceCheck: HTMLInputElement;
@@ -604,6 +603,10 @@ export class SettingsDrawerController {
   private readonly cwAbbrevConfigureBtn: HTMLButtonElement;
   private readonly cwAbbrevShowControl: CheckboxControlRow;
   private readonly cwAbbrevUnsupportedEl: HTMLElement;
+
+  // Source panel controls
+  private readonly editionControl: SelectBinding;
+  private readonly srcPluginSettingsContainer: HTMLElement;
 
   // Style panel controls
   private readonly styleDeviceHeading: HTMLElement;
@@ -806,19 +809,6 @@ export class SettingsDrawerController {
       onChange: (wordExposeLeadMs) =>
         this.cb.onThreadChange({ wordExposeLeadMs }),
     });
-    this.editionControl = createSelectRow(
-      textDoc,
-      textPanel,
-      "set-edition",
-      [],
-      (val) => {
-        const parts = val.split("\u0000");
-        if (parts.length === 2 && parts[0] && parts[1]) {
-          this.cb.onSwitchEdition?.(parts[0], parts[1]);
-        }
-      },
-    );
-    this.editionControl.rowEl.hidden = true;
     this.languageControl = createSelectRow(
       textDoc,
       textPanel,
@@ -982,6 +972,26 @@ export class SettingsDrawerController {
     this.cwAbbrevConfigureBtn.addEventListener("click", () =>
       this.openAbbrevModal(),
     );
+
+    // Source panel
+    const srcPanel = this.el.panels.src;
+    const srcDoc = srcPanel.ownerDocument;
+    srcPanel.textContent = "";
+    this.editionControl = createSelectRow(
+      srcDoc,
+      srcPanel,
+      "set-edition",
+      [],
+      (val) => {
+        const parts = val.split("\u0000");
+        if (parts.length === 2 && parts[0] && parts[1]) {
+          this.cb.onSwitchEdition?.(parts[0], parts[1]);
+        }
+      },
+    );
+    this.editionControl.rowEl.hidden = true;
+    this.srcPluginSettingsContainer = srcDoc.createElement("div");
+    srcPanel.appendChild(this.srcPluginSettingsContainer);
 
     // Style panel
     const stylePanel = this.el.panels.style;
@@ -1705,11 +1715,12 @@ export class SettingsDrawerController {
   }
 
   private renderSourceTab(
-    panel: HTMLElement,
+    _panel: HTMLElement,
     st: SettingsDrawerState,
   ): void {
-    const doc = panel.ownerDocument;
-    panel.textContent = "";
+    const container = this.srcPluginSettingsContainer;
+    const doc = container.ownerDocument;
+    container.textContent = "";
     const lang = this.getUiLanguage(st);
     const locale = getLocale(lang);
     if (!st.thread || !st.activePlugin) {
@@ -1718,13 +1729,13 @@ export class SettingsDrawerController {
       p.textContent =
         locale.staticText["src-empty-state"] ??
         "Open a reading to configure its Source settings.";
-      panel.appendChild(p);
+      container.appendChild(p);
       return;
     }
 
     const globalValues = st.synced.pluginSettings[st.activePlugin.id] ?? {};
     renderSourceSettings({
-      container: panel,
+      container,
       pluginId: st.activePlugin.id,
       pluginDisplayName: st.activePlugin.displayName,
       schema: st.activePlugin.settingsSchema,
