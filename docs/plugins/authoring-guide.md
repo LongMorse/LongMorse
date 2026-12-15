@@ -33,21 +33,28 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
 1.  **`GET /v1/manifest`** *(required, validated against `PluginManifest.schema.json`)*:
     *   `id` must match the `id` in `longmorse`'s static `plugins.json` (otherwise `longmorse` marks the plugin `"incompatible"`).
     *   `minCoreDocumentSchemaVersion`: set to `1`.
-    *   `capabilities`: `{ browse, search, localExtensions, userCleanup, upstreamOAuth? }`.
+    *   `capabilities`: `{ browse, search, localExtensions, userCleanup, workOutline?, upstreamOAuth? }` (set `workOutline: true` if any `/v1/browse` or `/v1/search` node declares `acquisition: "on-demand"`).
     *   `settingsSchema` *(optional, validated against `SettingsSchema.schema.json`)*.
     *   `clientPlugin` *(required if any `localExtensions` or streamed binary content is returned)*: `{ entry: "/v1/client/...", sha256: "<64-hex>", assets: ["/v1/client/..."] }`. No `..`, backslashes, or query strings are permitted.
     *   Support `ETag` and `304 Not Modified`.
 2.  **`GET /v1/browse`** *(when `capabilities.browse == true`, validated against `BrowseResponse.schema.json`)*:
     *   Accept optional `?node=...` and `?cursor=...` plus content-variant params (`?<pluginId>.<key>=<value>`).
-    *   Return `{ "nodes": [...], "nextCursor"?: "..." }` where each node has `id`, `kind` (`"group" | "unit"`), `title`, `workId`, `workTitle`, optional `role` (`"frontmatter" | "bodymatter" | "backmatter"`), and `downloadable`.
+    *   Return `{ "nodes": [...], "nextCursor"?: "..." }` where each node has required `id`, `kind` (`"group" | "unit"`), `title`, `workId`, `workTitle`, plus optional declarative Library/navigation metadata:
+        *   `libraryEntry` (`boolean`, defaults to `true` on `kind: "unit"` or deprecated `downloadable: true`, `false` otherwise; child/search units inside an `on-demand` multi-unit parent Work **must** explicitly set `libraryEntry: false`, `acquisition: "on-demand"`, and `workRef` when different from `workId`).
+        *   `acquisition` (`"download" | "on-demand"`, defaults to `"download"`).
+        *   `workRef` *(optional outline ref on child/search nodes, defaulting to `workId`; on `libraryEntry: true` nodes, `{workRef}` is `BrowseNode.id`)*.
+        *   `canonicalWorkId` / `canonicalUnitKey` *(lowercase `^[a-z0-9][a-z0-9/_-]{0,127}$` alignment slugs)*, `editionLabel` (`1..64` chars), `topBarNavDepth` (`0 | 1 | 2`), and `role` (`"frontmatter" | "bodymatter" | "backmatter"`, defaulting to `"bodymatter"`). (`downloadable` is deprecated in favor of `libraryEntry` + `acquisition`.)
 3.  **`GET /v1/search`** *(when `capabilities.search == true`, same `BrowseResponse` JSON)*:
     *   Read `?q=...` and optional `?cursor=...`.
-4.  **`GET /v1/content/{unitId...}`** *(supports multi-segment `/` IDs)*:
+4.  **`GET /v1/outline/{workRef...}`** *(required when `capabilities.workOutline == true`, validated against `WorkOutlineResponse.schema.json`)*:
+    *   Accept `{workRef}` (`BrowseNode.id` of the `libraryEntry: true` node or child `workRef`, defaulting to `workId`) plus `?<pluginId>.<key>=<value>` and `X-LongMorse-Language`, returning `{ workId, workTitle, language?, canonicalWorkId?, editionLabel?, topBarNavDepth?, nodes: CatalogTreeNode[] }` cleanly from metadata (`<= 2 MB`, zero heavy content egress).
+    *   Outline child nodes inherit `workId` and `workTitle` from the response root envelope when omitted (with omitted `role` defaulting to `"bodymatter"`), may declare `canonicalUnitKey` and `pluginRef`, and **must** use globally unique `CatalogTreeNode.nodeId` values across all Works emitted by your plugin.
+5.  **`GET /v1/content/{unitId...}`** *(supports multi-segment `/` IDs)*:
     *   Return either JSON `LongMorseDocument` (`Content-Type: application/vnd.longmorse.doc+json`, validated against `LongMorseDocument.schema.json`, `<= 1 MB`) OR an archive/binary stream (`<= 50 MB`, streamed incrementally inside the browser Worker). *(Note: a plugin that declares `clientPlugin` for local file imports or streamed archives can still return ready `application/vnd.longmorse.doc+json` documents directly from `/v1/content/{unitId...}` for browseable units.)*
     *   **CW prosigns in document text:** `client core` strips `<` and `>` from ordinary `{ "kind": "text" }` runs. If your Source parses CW-focused texts that intentionally encode `<...>` prosigns (e.g., `<AR>`, `<SK>`, `<AA>`), parse them inside the plugin and emit `{ "kind": "prosign", "prosign": "AR", "display": "<AR>" }` runs (`2`–`8` characters, no whitespace/`<`/`>`/`~`) so `client core` keys them without inter-character spaces.
-5.  **`GET /v1/client/{path...}`** *(when `clientPlugin` is present)*:
+6.  **`GET /v1/client/{path...}`** *(when `clientPlugin` is present)*:
     *   Serve ES module `.js`/`.mjs` (`application/javascript`) and `.wasm` (`application/wasm`) files (`<= 5 MB` each). `server core` rewrites URLs to `/plugins/{id}/client/{sha256_prefix16}/...` and adds CSP `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'`.
-6.  **`DELETE /v1/users/{userId}`** *(when `capabilities.userCleanup == true`)*:
+7.  **`DELETE /v1/users/{userId}`** *(when `capabilities.userCleanup == true`)*:
     *   Must be **idempotent**: delete any per-user upstream data and return `200`, `204`, or `404` whether the user existed or was already cleaned up.
 
 ---
@@ -56,8 +63,8 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
 
 Every configurable Source setting specifies `scope` (`"thread"` or `"global"`) and `label` (string or BCP-47 map such as `{ "en": "...", "es": "..." }`):
 
-*   **Content-variant settings** (no `presentation` property): forwarded automatically by `client core` as sorted query parameters `?<pluginId>.<key>=<value>` on `/v1/browse`, `/v1/search`, and `/v1/content/*`.
-*   **Presentation toggles** (`presentation: { "annotationType": "<type>", "whenFalse": "hide" | "mute" }`): evaluated strictly offline in `client core` without re-downloading Works (`"hide"` removes the annotation completely; `"mute"` displays the inline label visually while suppressing Morse keying).
+*   **Content-variant settings** (no `presentation` property): forwarded automatically by `client core` as sorted query parameters `?<pluginId>.<key>=<value>` on `/v1/browse`, `/v1/search`, `/v1/outline/{workRef...}`, and `/v1/content/*`.
+*   **Presentation toggles** (`presentation: { "annotationType": "<type>", "whenFalse": "hide" | "mute" }`): evaluated strictly offline in `client core` without re-downloading Works (`"hide"` suppresses visual render and keying while retaining underlying annotation anchors for edition place holding; `"mute"` displays the inline label visually while suppressing Morse keying).
 *   Use `"dependsOn": "core.language"` on `enum` fields to swap option sets and defaults when the listener switches reading language, and `"visibleWhen": { "setting": "<key>", "equals": <val> }` for conditional inputs.
 
 ---
@@ -86,7 +93,7 @@ CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck
 ```
 
 `longmorse-tck` verifies:
-*   `/v1/manifest`, `/v1/browse`, `/v1/search`, and `/v1/content/*` JSON against the canonical `contracts/schemas/*.schema.json` Draft 2020-12 schemas.
+*   `/v1/manifest`, `/v1/browse`, `/v1/search`, `/v1/outline/{workRef...}` (when `capabilities.workOutline: true` or `on-demand` `libraryEntry` nodes exist, including plugin-wide `nodeId` uniqueness), and `/v1/content/*` JSON against the canonical `contracts/schemas/*.schema.json` Draft 2020-12 schemas.
 *   No `3xx` redirects or outbound `Set-Cookie` headers on any `/v1/*` route.
 *   Declared `/v1/client/*` SHA-256 hashes, valid JS/WASM MIME types, and zero bare ESM specifiers.
 *   Idempotent `DELETE /v1/users/{userId}` cleanup behavior.

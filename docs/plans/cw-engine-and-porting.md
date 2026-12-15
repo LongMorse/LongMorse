@@ -67,14 +67,14 @@ Extend `web/src/core/timeline.ts` and `web/src/core/playback.ts` from the predec
     *   `"prosign"` runs (`{ kind: "prosign", prosign, display? }`) encode `2`–`8` Morse characters concatenated with 1-dit intra-character gaps inside one `CharacterElements` unit (keeping Farnsworth stretching strictly outside the prosign) and bypass CW abbreviation substitution.
     *   Lookup the active `synced_settings.pluginSettings[pluginId]` (or thread setting if scoped `"thread"`) for any field declaring `"presentation": { "annotationType": "<type>", "whenFalse": "hide" | "mute" }`.
     *   When the resolved toggle is **`false`**:
-        *   `"whenFalse": "hide"` — omit the annotation from both transcript rendering and Morse timeline compilation.
+        *   `"whenFalse": "hide"` — omit the annotation from transcript rendering and Morse timeline keying while preserving the underlying document inline annotation anchors on the compiled tokens so canonical edition alignment can still locate nearest structural markers (`"verse"`, `"marker"`, `"line"`, `"section"`).
         *   `"whenFalse": "mute"` — render the annotation visually inline (`playability` treated as `"visual-only"`), emitting zero Morse tokens.
     *   When enabled (or no presentation toggle binds `annotationType`):
         *   `"playability": "visual-only"` — attach visually to the following word (like verse markers in the predecessor player) with zero Morse timing.
         *   `"playability": "keyed"` — emit an audio token that **bypasses CW abbreviation substitution** and belongs to the surrounding sentence for scrubbing (`-1`/`+1`).
 4.  **Transitions & field naming:**
     *   Default unit playback entry starts at the first `"bodymatter"` unit in a Work; `"frontmatter"` and `"backmatter"` units remain selectable in the location picker.
-    *   Rename `autoAdvanceMaxChapters` -> **`autoAdvanceMaxUnits`** across thread state, sync DTOs, and playback controller (`autoAdvance` stops before `"backmatter"`).
+    *   Rename `autoAdvanceMaxChapters` -> **`autoAdvanceMaxUnits`** across thread state, sync DTOs, and playback controller (`autoAdvance` stops at active parent `group` boundaries as well as before `"backmatter"`, whereas explicit navigation controls step across sibling groups inside `workId` and never cross between Library Works).
     *   Keep `CARRYOVER_CONTEXT_LINES = 3` dimmed trailing lines from the previous unit across unit transitions.
 
 --------------------------------------------------------------------------------
@@ -84,7 +84,7 @@ Extend `web/src/core/timeline.ts` and `web/src/core/playback.ts` from the predec
 *   **Initial supported locales (`en`, `es`):** Ship complete UI string catalogs (`web/src/core/locales/en.ts`, `es.ts`) and per-language CW abbreviation tables (`abbreviations.ts`) for English and Spanish, structured as modular locale and abbreviation files so additional languages can be added straightforwardly.
 *   **BCP-47 normalization:** Extract primary language subtag (`tag.split("-")[0].toLowerCase()`, e.g., `"en-US"` -> `"en"`, `"es-419"` -> `"es"`).
     *   **UI locale fallback:** Use matching locale (`en` or `es`) if available; otherwise fall back to `"en"` UI strings while still forwarding the full normalized BCP-47 `X-LongMorse-Language` header to remote Source `/v1/*` APIs.
-    *   **CW abbreviations fallback:** If no abbreviation table exists for the thread's primary language subtag, skip abbreviation substitution and hide the empty abbreviation checklist in `Text & Reading` Settings with a brief notice.
+    *   **CW abbreviations fallback:** Select the abbreviation table from the loaded `LongMorseDocument.language` primary subtag (falling back to thread/default language) without mutating UI locale; if no abbreviation table exists for that subtag, skip abbreviation substitution and hide the empty abbreviation checklist in `Text & Reading` Settings with a brief notice.
 
 --------------------------------------------------------------------------------
 

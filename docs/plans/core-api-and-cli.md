@@ -119,6 +119,7 @@ All mutating routes (`/auth/login`, `/auth/logout`, `/auth/password`, `/api/sync
     *   Dot-less query parameters (`node`, `cursor`, `q`) belong strictly to core; content-variant settings pass through as `?<pluginId>.<key>=<value>` per [Four-Part Plugin Contract](../designs/plugin-contract.md).
     *   `GET /plugins/{id}/api/browse` -> `GET /v1/browse` (preserving query params).
     *   `GET /plugins/{id}/api/search` -> `GET /v1/search` (preserving query params).
+    *   `GET /plugins/{id}/api/outline/{workRef...}` -> `GET /v1/outline/{workRef...}` (Go trailing catch-all segment supporting `/` in `workRef`; preserves `?<pluginId>.<key>=<value>` query params and `X-LongMorse-*` headers; rejects empty, `..`, backslashes, leading `/`, or control chars with `400`; `~10s` timeout and `<=2 MB` cap).
     *   `GET /plugins/{id}/api/content/{unitId...}` -> `GET /v1/content/{unitId...}` (Go catch-all segment supporting `/` in `unitId`; rejects empty, `..`, backslashes, leading `/`, or control chars with `400`).
     *   `GET /plugins/{id}/client/{hash}/{path...}` -> verifies `{hash}` equals current cached `bundleHash`; if mismatched, runs inline `singleflight` `/v1/manifest` re-probe and returns `410 Gone` (`stale_plugin_bundle`) immediately if `{hash}` differs from upstream `bundleHash`. When matched, strips prefix and proxies to `GET /v1/client/{path...}` (re-probing `/v1/manifest` on upstream `404` -> `410 Gone` if hash changed, else `404`).
 
