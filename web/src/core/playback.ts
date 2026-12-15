@@ -1217,11 +1217,12 @@ export function computeProgress(
 export function selectDefaultUnitNode(
   unitNodes: readonly CatalogNodeRecord[],
 ): CatalogNodeRecord | null {
-  if (unitNodes.length === 0) {
+  const playable = unitNodes.filter((n) => n.kind === "unit" && Boolean(n.unitId));
+  if (playable.length === 0) {
     return null;
   }
-  const body = unitNodes.find((n) => (n.role ?? "bodymatter") === "bodymatter");
-  return body ?? unitNodes[0] ?? null;
+  const body = playable.find((n) => (n.role ?? "bodymatter") === "bodymatter");
+  return body ?? playable[0] ?? null;
 }
 
 /**

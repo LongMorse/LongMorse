@@ -54,7 +54,11 @@ import {
   compileUnitTimeline,
   findAlignedTokenIndex,
 } from "../../src/core/timeline.js";
-import { isAppError, type LongMorseDocument } from "../../src/core/types.js";
+import {
+  isAppError,
+  type CatalogNodeRecord,
+  type LongMorseDocument,
+} from "../../src/core/types.js";
 
 test("morse: lookupMorse, normalizeMorseText, resolveTiming, separators, and encodeTextToCharacters", () => {
   assert.equal(lookupMorse(""), undefined);
@@ -585,6 +589,76 @@ test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcr
     },
   ]);
   assert.equal(picked?.unitId, "ch1");
+
+  // Ignores "group" nodes even when marked role: "bodymatter" without a unitId.
+  const onlyGroups: CatalogNodeRecord[] = [
+    {
+      pluginId: "epub",
+      nodeId: "local:imp1::part-1",
+      parentId: null,
+      orderIndex: 0,
+      kind: "group",
+      title: "Part I",
+      workId: "local:imp1",
+      workTitle: "Grouped Book",
+      role: "bodymatter",
+      origin: "local",
+      pluginRef: "book.epub",
+    },
+  ];
+  assert.equal(selectDefaultUnitNode(onlyGroups), null);
+
+  const groupedPicked = selectDefaultUnitNode([
+    onlyGroups[0]!,
+    {
+      pluginId: "epub",
+      nodeId: "local:imp1::cover-note",
+      parentId: "local:imp1::part-1",
+      orderIndex: 1,
+      kind: "unit",
+      title: "Preface",
+      workId: "local:imp1",
+      workTitle: "Grouped Book",
+      unitId: "local:imp1/preface",
+      role: "frontmatter",
+      origin: "local",
+      pluginRef: "book.epub",
+    },
+    {
+      pluginId: "epub",
+      nodeId: "local:imp1::ch-1",
+      parentId: "local:imp1::part-1",
+      orderIndex: 2,
+      kind: "unit",
+      title: "Chapter 1",
+      workId: "local:imp1",
+      workTitle: "Grouped Book",
+      unitId: "local:imp1/ch1",
+      role: "bodymatter",
+      origin: "local",
+      pluginRef: "book.epub",
+    },
+  ]);
+  assert.equal(groupedPicked?.unitId, "local:imp1/ch1");
+
+  const fallbackFront = selectDefaultUnitNode([
+    onlyGroups[0]!,
+    {
+      pluginId: "epub",
+      nodeId: "local:imp1::preface",
+      parentId: "local:imp1::part-1",
+      orderIndex: 1,
+      kind: "unit",
+      title: "Preface",
+      workId: "local:imp1",
+      workTitle: "Grouped Book",
+      unitId: "local:imp1/preface",
+      role: "frontmatter",
+      origin: "local",
+      pluginRef: "book.epub",
+    },
+  ]);
+  assert.equal(fallbackFront?.unitId, "local:imp1/preface");
 
   assert.equal(shouldAutoAdvanceAfterUnit(true, 3, 1, { role: "bodymatter" }), true);
   assert.equal(shouldAutoAdvanceAfterUnit(true, 3, 1, { role: "backmatter" }), false);

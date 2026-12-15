@@ -3087,7 +3087,7 @@ export class LongMorseApp {
       await this.idb.putLibraryWork({
         pluginId,
         workId: resolvedWorkId,
-        workTitle: firstNode?.workTitle ?? file.name,
+        workTitle: firstNode?.workTitle || file.name,
         workRef: file.name,
         origin: "local",
         acquisition: "download",
@@ -3097,7 +3097,8 @@ export class LongMorseApp {
     }
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
-    const first = selectDefaultUnitNode(res.catalogNodes);
+    const units = res.catalogNodes.filter((n) => n.kind === "unit" && Boolean(n.unitId));
+    const first = selectDefaultUnitNode(units);
     if (first && first.unitId) {
       this.navDrawer.close();
       await this.openWorkUnit(
