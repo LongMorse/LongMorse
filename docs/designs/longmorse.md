@@ -373,7 +373,7 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
     *   **Additional Auth & Grants:** Additional OAuth/OIDC providers beyond Google, TOTP 2FA, and named user groups inside `CanAccessPlugin`.
     *   **Cross-device Library sync:** Defer deciding whether/how to synchronize Added Library Works across devices until closed-beta tester feedback evaluates real usage patterns.
     *   **Full UI Language vs. Work Language separation:** Dedicated separation of persistent UI language preferences from per-Work/per-thread content languages (beyond the immediate guard keeping UI language unchanged when switching Works or Editions).
-    *   **Expanded Content Ecosystem, Input & Transports:** Arbitrary user OPDS URLs, RSS/Atom news plugin, general EPUB cleanup, ISO-8859-1/Windows-1252 `.txt` fallback, `unix://` sockets if bare-metal ACLs need them, and parsing bug-report UX. *(Note: Compositional `<...>` prosign notation of `2`–`8` characters is supported in CW separators and plugin-emitted `{ "kind": "prosign" }` `LongMorseDocument` runs.)*
+    *   **Expanded Content Ecosystem, Input & Transports:** Arbitrary user OPDS URLs (`LongMorse-StandardEbooks` structures its Go `opds/` package and TypeScript `epub/` parser module as standalone extraction-ready components so OPDS and EPUB support can move into dedicated `LongMorse` org repositories once a second consumer exists), RSS/Atom news plugin, general EPUB cleanup, ISO-8859-1/Windows-1252 `.txt` fallback, `unix://` sockets if bare-metal ACLs need them, and parsing bug-report UX. *(Note: Compositional `<...>` prosign notation of `2`–`8` characters is supported in CW separators and plugin-emitted `{ "kind": "prosign" }` `LongMorseDocument` runs.)*
 
 ---
 
