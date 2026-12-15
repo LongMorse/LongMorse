@@ -50,6 +50,7 @@ import {
   mergeWorkUnitsForNavigation,
   pickMatchingVariantUnit,
   resolveEffectiveTopBarNavDepth,
+  selectCatalogNodesForWork,
   selectNextPrefetchUnit,
 } from "../core/remote_catalog.js";
 import {
@@ -657,11 +658,7 @@ export class LongMorseApp {
       const t = this.getActiveThread()?.currentThread;
       if (!t) return;
       const groupId = topGroupSelect.value;
-      const workNodes = mergeCatalogNodesForWork(
-        this.catalogNodes,
-        t.workId,
-        this.getUnitListForActiveWork(),
-      );
+      const workNodes = this.getCatalogNodesForActiveWork();
       const groupUnits = workNodes
         .filter((n) => n.kind === "unit" && n.unitId && n.parentId === groupId)
         .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -1352,6 +1349,17 @@ export class LongMorseApp {
     }
   }
 
+  private getCatalogNodesForActiveWork(): CatalogNodeRecord[] {
+    const active = this.getActiveThread()?.currentThread;
+    if (!active) return [];
+    return selectCatalogNodesForWork(
+      this.catalogNodes,
+      active.pluginId,
+      active.workId,
+      this.getUnitListForActiveWork(),
+    );
+  }
+
   private getUnitListForActiveWork(): CatalogNodeRecord[] {
     const active = this.getActiveThread()?.currentThread;
     if (!active) return [];
@@ -1362,6 +1370,10 @@ export class LongMorseApp {
         n.kind === "unit" &&
         n.unitId,
     );
+    const activePlugin = this.plugins.find((p) => p.id === active.pluginId);
+    if (activePlugin?.capabilities?.workOutline && downloaded.length > 0) {
+      return downloaded.slice().sort((a, b) => a.orderIndex - b.orderIndex);
+    }
     const remoteOutline = this.remoteWorkUnits.get(
       `${active.pluginId}:${active.workId}`,
     );
@@ -1382,6 +1394,10 @@ export class LongMorseApp {
     parentId: string | undefined,
     nodes: readonly BrowseNode[],
   ): void {
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    if (plugin?.capabilities?.workOutline) {
+      return;
+    }
     const byWork = new Map<string, BrowseNode[]>();
     for (const node of nodes) {
       const workKey = `${pluginId}:${node.workId}`;
@@ -1505,11 +1521,7 @@ export class LongMorseApp {
   private renderPlayer(): void {
     const active = this.getActiveThread()?.currentThread;
     const activeWork = this.getActiveWork();
-    const workNodes = mergeCatalogNodesForWork(
-      this.catalogNodes,
-      active?.workId ?? null,
-      this.getUnitListForActiveWork(),
-    );
+    const workNodes = this.getCatalogNodesForActiveWork();
     const navModel = buildTopBarNavModel(
       activeWork,
       workNodes,

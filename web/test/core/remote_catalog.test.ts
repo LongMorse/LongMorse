@@ -15,6 +15,7 @@ import {
   namespaceCatalogNodeId,
   pickMatchingVariantUnit,
   resolveEffectiveTopBarNavDepth,
+  selectCatalogNodesForWork,
   selectNextPrefetchUnit,
 } from "../../src/core/remote_catalog.js";
 import {
@@ -454,4 +455,129 @@ test("remote_catalog: browse metadata helpers, WorkOutline flattening, topBarNav
   const fallback = findAlignedTargetUnit(flat, "missing-unit");
   assert.equal(fallback.matchedCanonical, false);
   assert.equal(fallback.unit?.unitId, "ed-a/ch-1");
+});
+
+test("selectCatalogNodesForWork and buildTopBarNavModel isolate aligned multi-book editions", () => {
+  const buildEditionOutline = (workId: string, editionLabel: string): WorkOutlineResponse => ({
+    workId,
+    workTitle: `Anthology (${editionLabel})`,
+    canonicalWorkId: "anthology",
+    editionLabel,
+    topBarNavDepth: 2,
+    nodes: [
+      {
+        nodeId: `${workId}/b1`,
+        kind: "group",
+        title: "Book 1",
+        children: [
+          {
+            nodeId: `${workId}/b1/1`,
+            kind: "unit",
+            title: "1",
+            unitId: `${workId}/b1/1`,
+            canonicalUnitKey: "b1/1",
+          },
+          {
+            nodeId: `${workId}/b1/2`,
+            kind: "unit",
+            title: "2",
+            unitId: `${workId}/b1/2`,
+            canonicalUnitKey: "b1/2",
+          },
+        ],
+      },
+      {
+        nodeId: `${workId}/b2`,
+        kind: "group",
+        title: "Book 2",
+        children: [
+          {
+            nodeId: `${workId}/b2/1`,
+            kind: "unit",
+            title: "1",
+            unitId: `${workId}/b2/1`,
+            canonicalUnitKey: "b2/1",
+          },
+          {
+            nodeId: `${workId}/b2/2`,
+            kind: "unit",
+            title: "2",
+            unitId: `${workId}/b2/2`,
+            canonicalUnitKey: "b2/2",
+          },
+        ],
+      },
+    ],
+  });
+
+  const edANodes = flattenWorkOutline("canon", buildEditionOutline("ed-a", "Ed A"), "remote");
+  const edBNodes = flattenWorkOutline("canon", buildEditionOutline("ed-b", "Ed B"), "remote");
+  const singlePoem: CatalogNodeRecord[] = [
+    {
+      pluginId: "text",
+      nodeId: "poem-1::poem-1/u1",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Poem 1",
+      workId: "poem-1",
+      workTitle: "Poem 1",
+      unitId: "poem-1/u1",
+      role: "bodymatter",
+      origin: "remote",
+      pluginRef: "poem-1/u1",
+    },
+  ];
+  const allCatalogNodes: CatalogNodeRecord[] = [...edANodes, ...edBNodes, ...singlePoem];
+
+  assert.deepEqual(selectCatalogNodesForWork(allCatalogNodes, null, null, []), []);
+
+  const edAUnits = edANodes.filter((n) => n.kind === "unit");
+  const selectedEdA = selectCatalogNodesForWork(allCatalogNodes, "canon", "ed-a", edAUnits);
+  assert.equal(selectedEdA.length, edANodes.length);
+  assert.ok(selectedEdA.every((n) => n.pluginId === "canon" && n.workId === "ed-a"));
+
+  const navA = buildTopBarNavModel(
+    { pluginId: "canon", workId: "ed-a", topBarNavDepth: 2 },
+    allCatalogNodes,
+    "ed-a/b1/1",
+  );
+  assert.equal(navA.depth, 2);
+  assert.deepEqual(
+    navA.groups.map((g) => g.title),
+    ["Book 1", "Book 2"],
+  );
+  assert.deepEqual(
+    navA.unitsInActiveGroup.map((u) => u.unitId),
+    ["ed-a/b1/1", "ed-a/b1/2"],
+  );
+  assert.equal(navA.canPrevUnit, false);
+  assert.equal(navA.canNextUnit, true);
+
+  const navB = buildTopBarNavModel(
+    { pluginId: "canon", workId: "ed-b", topBarNavDepth: 2 },
+    allCatalogNodes,
+    "ed-b/b2/2",
+  );
+  assert.equal(navB.depth, 2);
+  assert.deepEqual(
+    navB.groups.map((g) => g.title),
+    ["Book 1", "Book 2"],
+  );
+  assert.deepEqual(
+    navB.unitsInActiveGroup.map((u) => u.unitId),
+    ["ed-b/b2/1", "ed-b/b2/2"],
+  );
+  assert.equal(navB.canPrevUnit, true);
+  assert.equal(navB.canNextUnit, false);
+
+  const navPoem = buildTopBarNavModel(
+    { pluginId: "text", workId: "poem-1", topBarNavDepth: 0 },
+    allCatalogNodes,
+    "poem-1/u1",
+  );
+  assert.equal(navPoem.depth, 0);
+  assert.equal(navPoem.allUnits.length, 1);
+  assert.equal(navPoem.canPrevUnit, false);
+  assert.equal(navPoem.canNextUnit, false);
 });

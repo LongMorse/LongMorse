@@ -153,6 +153,25 @@ export function mergeCatalogNodesForWork(
 }
 
 /**
+ * Selects catalog nodes belonging exclusively to `(pluginId, workId)` and
+ * merges `mergedActiveUnits` for single-work navigation (top-bar pull-downs).
+ */
+export function selectCatalogNodesForWork(
+  allCatalogNodes: readonly CatalogNodeRecord[],
+  pluginId: string | null,
+  workId: string | null,
+  mergedActiveUnits: readonly CatalogNodeRecord[],
+): CatalogNodeRecord[] {
+  if (!pluginId || !workId) {
+    return [];
+  }
+  const workOnly = allCatalogNodes.filter(
+    (n) => n.pluginId === pluginId && n.workId === workId,
+  );
+  return mergeCatalogNodesForWork(workOnly, workId, mergedActiveUnits);
+}
+
+/**
  * Returns the immediate next undownloaded remote unit after `currentUnitId`
  * for 1-unit-ahead prefetching, or `null` if none qualifies.
  */
@@ -349,11 +368,22 @@ export interface TopBarNavModel {
  * (each unit's direct parent group and its child units).
  */
 export function buildTopBarNavModel(
-  work: Pick<LibraryWorkRecord, "topBarNavDepth"> | undefined,
+  work:
+    | (Pick<LibraryWorkRecord, "topBarNavDepth"> &
+        Partial<Pick<LibraryWorkRecord, "pluginId" | "workId">>)
+    | undefined,
   workNodes: readonly CatalogNodeRecord[],
   activeUnitId: string | null,
 ): TopBarNavModel {
-  const sorted = workNodes.slice().sort((a, b) => a.orderIndex - b.orderIndex);
+  const scoped =
+    work?.workId
+      ? workNodes.filter(
+          (n) =>
+            n.workId === work.workId &&
+            (!work.pluginId || n.pluginId === work.pluginId),
+        )
+      : workNodes;
+  const sorted = scoped.slice().sort((a, b) => a.orderIndex - b.orderIndex);
   const allUnits = sorted.filter((n) => n.kind === "unit" && Boolean(n.unitId));
   const depth = resolveEffectiveTopBarNavDepth(work?.topBarNavDepth, sorted);
 
