@@ -1,4 +1,4 @@
-.PHONY: build test lint test-integration hygiene
+.PHONY: build test lint container test-integration hygiene
 
 lint:
 	@unformatted=$$(gofmt -l .); \
@@ -29,6 +29,9 @@ build:
 	@if [ -d cmd/longmorse-tck ]; then \
 		CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck; \
 	fi
+
+container:
+	podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
 
 test-integration:
 	@if [ -d tests/integration ]; then \
