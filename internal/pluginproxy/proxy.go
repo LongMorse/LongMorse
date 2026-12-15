@@ -117,7 +117,7 @@ func (p *Proxy) proxyMetadataRoute(w http.ResponseWriter, r *http.Request, cfg c
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	resp, err := p.doUpstream(r.Context(), r, target, principal, requestID, p.metaClient)
+	resp, err := p.doUpstream(r.Context(), r, target, principal, requestID, p.metaClient, true)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func (p *Proxy) ProxyContent(w http.ResponseWriter, r *http.Request, cfg config.
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	resp, err := p.doUpstream(r.Context(), r, target, principal, requestID, p.contentClient)
+	resp, err := p.doUpstream(r.Context(), r, target, principal, requestID, p.contentClient, true)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func (p *Proxy) ProxyClientAsset(w http.ResponseWriter, r *http.Request, cfg con
 	}
 
 	target := cfg.Endpoint + "/v1/client/" + escapePathSegments(assetPath)
-	resp, err := p.doUpstream(r.Context(), r, target, principal, requestID, p.metaClient)
+	resp, err := p.doUpstream(r.Context(), r, target, principal, requestID, p.metaClient, false)
 	if err != nil {
 		return err
 	}
@@ -227,14 +227,14 @@ func (p *Proxy) ensureCompatible(ctx context.Context, cfg config.PluginConfig) e
 	return nil
 }
 
-func (p *Proxy) doUpstream(ctx context.Context, inbound *http.Request, target string, principal authz.Principal, requestID string, client *http.Client) (*http.Response, error) {
+func (p *Proxy) doUpstream(ctx context.Context, inbound *http.Request, target string, principal authz.Principal, requestID string, client *http.Client, allowNoCache bool) (*http.Response, error) {
 	lang := ResolveLanguage(inbound)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, apperr.InvalidInput("invalid_upstream_url", "invalid plugin target URL")
 	}
 
-	copySafeRequestHeaders(req.Header, inbound.Header)
+	copySafeRequestHeaders(req.Header, inbound.Header, allowNoCache)
 	injectCoreHeaders(req.Header, principal, lang, requestID)
 
 	resp, err := client.Do(req)
@@ -255,7 +255,7 @@ func (p *Proxy) doUpstream(ctx context.Context, inbound *http.Request, target st
 	return resp, nil
 }
 
-func copySafeRequestHeaders(dst, src http.Header) {
+func copySafeRequestHeaders(dst, src http.Header, allowNoCache bool) {
 	for k, vals := range src {
 		lower := strings.ToLower(k)
 		if strings.HasPrefix(lower, "x-longmorse-") || lower == "cookie" || lower == "authorization" {
@@ -267,8 +267,49 @@ func copySafeRequestHeaders(dst, src http.Header) {
 			}
 		}
 	}
+	if allowNoCache && hasNoCacheDirective(src.Values("Cache-Control")) {
+		dst.Set("Cache-Control", "no-cache")
+	}
 	// Forward client User-Agent verbatim, or explicitly set "" to suppress Go's default User-Agent.
 	dst.Set("User-Agent", strings.TrimSpace(src.Get("User-Agent")))
+}
+
+func hasNoCacheDirective(values []string) bool {
+	for _, raw := range values {
+		for _, directive := range splitCacheControlDirectives(raw) {
+			if strings.EqualFold(strings.TrimSpace(directive), "no-cache") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitCacheControlDirectives(raw string) []string {
+	var directives []string
+	start := 0
+	inQuotes := false
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuotes && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuotes = !inQuotes
+			continue
+		}
+		if !inQuotes && ch == ',' {
+			directives = append(directives, raw[start:i])
+			start = i + 1
+		}
+	}
+	return append(directives, raw[start:])
 }
 
 func injectCoreHeaders(h http.Header, principal authz.Principal, lang, requestID string) {

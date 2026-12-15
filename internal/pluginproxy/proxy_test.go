@@ -442,3 +442,160 @@ func TestProxyOutlineFlows(t *testing.T) {
 		t.Fatalf("expected ErrUpstreamBadGateway for >2MB outline response, got %v", err)
 	}
 }
+
+func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+
+	workerBody := "console.log('worker');"
+	workerHash := sha256Hex(workerBody)
+
+	type capturedCC struct {
+		vals []string
+	}
+	var lastCC atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/manifest":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, buildManifestJSON("cc-src", "/v1/client/worker.js", workerHash, 1, false))
+		case "/v1/browse":
+			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, []byte(`{"items":[]}`))
+		case "/v1/search":
+			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, []byte(`{"items":[]}`))
+		case "/v1/outline/work-1":
+			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, []byte(`{"workId":"work-1","workTitle":"Work 1","nodes":[]}`))
+		case "/v1/content/unit-1":
+			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
+			w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+			mustWriteTestResp(t, w, []byte(`{"ok":true}`))
+		case "/v1/client/worker.js":
+			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
+			w.Header().Set("Content-Type", "application/javascript")
+			mustWriteTestResp(t, w, []byte(workerBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "cc-src", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	assertUpstreamCC := func(t *testing.T, want []string) {
+		t.Helper()
+		got, ok := lastCC.Load().(capturedCC)
+		if !ok {
+			t.Fatalf("missing captured Cache-Control")
+		}
+		if len(got.vals) != len(want) {
+			t.Fatalf("upstream Cache-Control = %q, want %q", got.vals, want)
+		}
+		for i := range want {
+			if got.vals[i] != want[i] {
+				t.Fatalf("upstream Cache-Control[%d] = %q, want %q", i, got.vals[i], want[i])
+			}
+		}
+	}
+
+	// 1. All /plugins/{id}/api/* routes forward canonical Cache-Control: no-cache.
+	routes := []struct {
+		name string
+		call func(r *http.Request) error
+		path string
+	}{
+		{
+			name: "browse",
+			path: "/plugins/cc-src/api/browse",
+			call: func(r *http.Request) error {
+				return proxy.ProxyBrowse(httptest.NewRecorder(), r, cfg, user, "req-cc-b")
+			},
+		},
+		{
+			name: "search",
+			path: "/plugins/cc-src/api/search?q=test",
+			call: func(r *http.Request) error {
+				return proxy.ProxySearch(httptest.NewRecorder(), r, cfg, user, "req-cc-s")
+			},
+		},
+		{
+			name: "outline",
+			path: "/plugins/cc-src/api/outline/work-1",
+			call: func(r *http.Request) error {
+				return proxy.ProxyOutline(httptest.NewRecorder(), r, cfg, user, "req-cc-o", "work-1")
+			},
+		},
+		{
+			name: "content",
+			path: "/plugins/cc-src/api/content/unit-1",
+			call: func(r *http.Request) error {
+				return proxy.ProxyContent(httptest.NewRecorder(), r, cfg, user, "req-cc-c", "unit-1")
+			},
+		},
+	}
+	for _, rt := range routes {
+		t.Run("route_"+rt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, rt.path, nil)
+			req.Header.Set("Cache-Control", "no-cache")
+			if err := rt.call(req); err != nil {
+				t.Fatalf("proxy %s: %v", rt.name, err)
+			}
+			assertUpstreamCC(t, []string{"no-cache"})
+		})
+	}
+
+	// 2. Directive matching on /plugins/{id}/api/browse: whitelisted exact directive vs rejected tokens.
+	cases := []struct {
+		name    string
+		headers []string
+		want    []string
+	}{
+		{name: "exact_mixed_case", headers: []string{"NO-CACHE"}, want: []string{"no-cache"}},
+		{name: "multi_directive", headers: []string{"max-age=0, no-cache, no-store"}, want: []string{"no-cache"}},
+		{name: "multi_header", headers: []string{"max-age=0", " no-cache "}, want: []string{"no-cache"}},
+		{name: "quoted_escape_before_nocache", headers: []string{`foo="a\\", no-cache`}, want: []string{"no-cache"}},
+		{name: "omitted", headers: nil, want: nil},
+		{name: "no_store_rejected", headers: []string{"no-store"}, want: nil},
+		{name: "max_age_zero_rejected", headers: []string{"max-age=0"}, want: nil},
+		{name: "public_rejected", headers: []string{"public"}, want: nil},
+		{name: "field_qualified_nocache_rejected", headers: []string{`no-cache="Set-Cookie"`}, want: nil},
+		{name: "parameterized_nocache_rejected", headers: []string{"no-cache=1"}, want: nil},
+		{name: "quoted_smuggled_nocache_rejected", headers: []string{`foo="a, no-cache, b"`}, want: nil},
+		{name: "escaped_quote_smuggled_rejected", headers: []string{`foo="a\"b, no-cache"`}, want: nil},
+	}
+	for _, tc := range cases {
+		t.Run("header_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/plugins/cc-src/api/browse", nil)
+			for _, v := range tc.headers {
+				req.Header.Add("Cache-Control", v)
+			}
+			if err := proxy.ProxyBrowse(httptest.NewRecorder(), req, cfg, user, "req-cc-hdr"); err != nil {
+				t.Fatalf("ProxyBrowse: %v", err)
+			}
+			assertUpstreamCC(t, tc.want)
+		})
+	}
+
+	// 3. ProxyClientAsset must NOT forward Cache-Control: no-cache.
+	reqAsset := httptest.NewRequest(http.MethodGet, "/plugins/cc-src/client/"+workerHash[:16]+"/worker.js", nil)
+	reqAsset.Header.Set("Cache-Control", "no-cache")
+	recAsset := httptest.NewRecorder()
+	if err := proxy.ProxyClientAsset(recAsset, reqAsset, cfg, user, "req-cc-asset", workerHash[:16], "worker.js"); err != nil {
+		t.Fatalf("ProxyClientAsset: %v", err)
+	}
+	if recAsset.Code != http.StatusOK {
+		t.Fatalf("ProxyClientAsset status = %d, want 200", recAsset.Code)
+	}
+	assertUpstreamCC(t, nil)
+}
