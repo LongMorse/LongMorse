@@ -101,6 +101,14 @@ func (p *Proxy) ProxySearch(w http.ResponseWriter, r *http.Request, cfg config.P
 	return p.proxyMetadataRoute(w, r, cfg, principal, requestID, "/v1/search")
 }
 
+// ProxyOutline proxies GET /plugins/{id}/api/outline/{workRef...} -> GET /v1/outline/{workRef...}.
+func (p *Proxy) ProxyOutline(w http.ResponseWriter, r *http.Request, cfg config.PluginConfig, principal authz.Principal, requestID, workRef string) error {
+	if err := ValidateRelativePathSegment(workRef); err != nil {
+		return err
+	}
+	return p.proxyMetadataRoute(w, r, cfg, principal, requestID, "/v1/outline/"+escapePathSegments(workRef))
+}
+
 func (p *Proxy) proxyMetadataRoute(w http.ResponseWriter, r *http.Request, cfg config.PluginConfig, principal authz.Principal, requestID, upstreamPath string) error {
 	if err := p.ensureCompatible(r.Context(), cfg); err != nil {
 		return err

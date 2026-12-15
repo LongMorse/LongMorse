@@ -24,6 +24,7 @@ function createValidator(): Ajv2020 {
     "PluginManifest.schema.json",
     "BrowseResponse.schema.json",
     "LongMorseDocument.schema.json",
+    "WorkOutlineResponse.schema.json",
   ];
 
   for (const file of schemaFiles) {
@@ -37,6 +38,7 @@ const SCHEMA_IDS = {
   browse: "https://longmorse.net/schemas/v1/BrowseResponse.schema.json",
   settings: "https://longmorse.net/schemas/v1/SettingsSchema.schema.json",
   document: "https://longmorse.net/schemas/v1/LongMorseDocument.schema.json",
+  workOutline: "https://longmorse.net/schemas/v1/WorkOutlineResponse.schema.json",
 } as const;
 
 void test("offline-guard blocks unmocked network fetch", async () => {
@@ -58,6 +60,8 @@ void test("golden valid and invalid contract fixtures", () => {
     { name: "settings_schema.invalid.json", schemaId: SCHEMA_IDS.settings, fixture: "settings_schema.invalid.json", expected: false },
     { name: "document.valid.json", schemaId: SCHEMA_IDS.document, fixture: "document.valid.json", expected: true },
     { name: "document.invalid.json", schemaId: SCHEMA_IDS.document, fixture: "document.invalid.json", expected: false },
+    { name: "work_outline.valid.json", schemaId: SCHEMA_IDS.workOutline, fixture: "work_outline.valid.json", expected: true },
+    { name: "work_outline.invalid.json", schemaId: SCHEMA_IDS.workOutline, fixture: "work_outline.invalid.json", expected: false },
   ];
 
   for (const tc of cases) {
@@ -117,5 +121,78 @@ void test("targeted contract rejections match Go validation", () => {
     }),
     false,
     "reject nested object setting",
+  );
+
+  assert.equal(
+    validateBrowse({
+      nodes: [
+        {
+          id: "g1",
+          kind: "group",
+          title: "Group",
+          workId: "w1",
+          workTitle: "Work",
+          canonicalWorkId: "Bad Space",
+        },
+      ],
+    }),
+    false,
+    "reject invalid canonicalWorkId",
+  );
+
+  assert.equal(
+    validateBrowse({
+      nodes: [
+        {
+          id: "g1",
+          kind: "group",
+          title: "Group",
+          workId: "w1",
+          workTitle: "Work",
+          topBarNavDepth: 3,
+        },
+      ],
+    }),
+    false,
+    "reject topBarNavDepth=3",
+  );
+
+  const validateOutline = ajv.getSchema(SCHEMA_IDS.workOutline);
+  assert.ok(validateOutline);
+  assert.equal(
+    validateOutline({
+      workId: "ed-a",
+      workTitle: "Work A",
+      nodes: [{ nodeId: "u1", kind: "unit", title: "Ch 1" }],
+    }),
+    false,
+    "reject outline unit missing unitId",
+  );
+  assert.equal(
+    validateOutline({
+      workId: "ed-a",
+      workTitle: "Work A",
+      nodes: [{ nodeId: "u1", kind: "unit", title: "Ch 1", unitId: "u1", children: [] }],
+    }),
+    false,
+    "reject outline unit with children",
+  );
+  assert.equal(
+    validateOutline({
+      workId: "ed-a",
+      workTitle: "Work A",
+      nodes: [{ nodeId: "g1", kind: "group", title: "Part 1", unitId: "u1" }],
+    }),
+    false,
+    "reject outline group with unitId",
+  );
+  assert.equal(
+    validateOutline({
+      workId: "ed-a",
+      workTitle: "Work A",
+      nodes: [{ nodeId: "u1", kind: "unit", title: "Ch 1", unitId: "u1", canonicalUnitKey: "Bad Key" }],
+    }),
+    false,
+    "reject invalid canonicalUnitKey",
   );
 });

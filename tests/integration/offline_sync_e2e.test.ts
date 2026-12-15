@@ -261,8 +261,8 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
 
   await page.click('.nav-tab[data-nav-section="sources"]');
   await page.click('#nav-panel-sources button:has-text("Browse Source")');
-  await page.waitForSelector('#nav-panel-sources button:has-text("Download")');
-  await page.click('#nav-panel-sources button:has-text("Download")');
+  await page.waitForSelector('#nav-panel-sources button:has-text("Add")');
+  await page.click('#nav-panel-sources button:has-text("Add")');
 
   await page.waitForSelector('#location-label:has-text("Offline Classics — Chapter One")');
   await page.waitForSelector('#sentence-progress:has-text("Sentence 1 / 2")');

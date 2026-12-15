@@ -8,7 +8,7 @@ import {
   createDefaultListeningThread,
   createDefaultSyncedSettings,
 } from "../../src/core/storage.js";
-import type { ThreadRecord } from "../../src/core/types.js";
+import type { LibraryWorkRecord, ThreadRecord } from "../../src/core/types.js";
 import {
   bindGuardedNumericSlider,
   SettingsDrawerController,
@@ -196,7 +196,7 @@ test("wcag_controls: SettingsDrawerController renders scope headings and Clear-D
   assert.deepEqual(cleared, ["reload", "remote", "local", "all", "diag"]);
 });
 
-test("wcag_controls: ThreadsModalController displays conflict banner, Current work, >= 7 search threshold, and Download/Source unavailable", () => {
+test("wcag_controls: ThreadsModalController displays conflict banner, Current work, >= 7 search threshold, and Add/Source unavailable", () => {
   const { document } = loadShellDom();
 
   const modal = new ThreadsModalController({
@@ -263,7 +263,7 @@ test("wcag_controls: ThreadsModalController displays conflict banner, Current wo
       .textContent!.includes("Current: Odyssey"),
   );
   const otherHtml = document.getElementById("threads-other-list")!.innerHTML;
-  assert.ok(otherHtml.includes("Download Iliad"));
+  assert.ok(otherHtml.includes("Add Iliad"));
   assert.ok(otherHtml.includes("Source unavailable"));
   assert.ok(otherHtml.includes("Keep offline copy"));
 
@@ -504,4 +504,73 @@ test("wcag_controls: SettingsDrawerController switches labels, scope headings, a
   assert.ok(
     document.querySelectorAll("#cw-abbreviations-list input[type='checkbox']").length > 0,
   );
+});
+
+test("wcag_controls: SettingsDrawerController shows edition selector for >=2 aligned editions and keeps UI language separate from documentLanguage", () => {
+  const { document, controller } = createControllerHarness();
+  const device = createDefaultDeviceSettings("", "en");
+  const synced = createDefaultSyncedSettings();
+  const thread = createDefaultListeningThread({
+    id: "t1",
+    name: "Spanish Work",
+    pluginId: "src-a",
+    workId: "ed-es",
+    workTitle: "Spanish Edition",
+    pluginRef: "ed-es",
+    unitId: "u1",
+    language: "es",
+    lastUsedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const editions: LibraryWorkRecord[] = [
+    {
+      pluginId: "src-a",
+      workId: "ed-en",
+      workTitle: "English Edition",
+      workRef: "ed-en",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "canon-w",
+      editionLabel: "Edition EN",
+      topBarNavDepth: 2,
+      language: "en",
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      pluginId: "src-a",
+      workId: "ed-es",
+      workTitle: "Spanish Edition",
+      workRef: "ed-es",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "canon-w",
+      editionLabel: "Edition ES",
+      topBarNavDepth: 2,
+      language: "es",
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+
+  controller.open(
+    {
+      device,
+      synced,
+      thread,
+      activePlugin: null,
+      swStatusLabel: "Active",
+      alignedEditions: editions,
+      activeWorkKey: "src-a\u0000ed-es",
+      documentLanguage: "es",
+    },
+    "text",
+  );
+
+  // UI language stays English ("Language"), while edition selector is visible.
+  assert.equal(document.querySelector('label[for="set-language"]')?.textContent, "Language");
+  const edSelect = document.getElementById("set-edition") as HTMLSelectElement;
+  assert.equal(edSelect.parentElement!.hidden, false);
+  assert.equal(edSelect.options.length, 2);
+
+  // Abbreviations modal opens using documentLanguage ("es") count rather than UI locale ("en").
+  const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
+  assert.match(cfgBtn.textContent ?? "", /^Configure \(\d+\/\d+\)$/);
 });

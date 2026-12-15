@@ -10,6 +10,7 @@ import type {
   LongMorseDocument,
   ServerThreadPayload,
   SyncedSettings,
+  WorkOutlineResponse,
 } from "../core/types.js";
 
 export interface BootstrapPayload {
@@ -342,6 +343,26 @@ export class LongMorseHttpClient {
       signal,
     });
     return (await resp.json()) as BrowseResponse;
+  }
+
+  async fetchPluginOutline(
+    pluginId: string,
+    workRef: string,
+    language: string,
+    params: URLSearchParams,
+    signal?: AbortSignal,
+  ): Promise<WorkOutlineResponse> {
+    const qs = params.toString();
+    const encodedWorkRef = workRef
+      .split("/")
+      .map((s) => encodeURIComponent(s))
+      .join("/");
+    const path = `/plugins/${encodeURIComponent(pluginId)}/api/outline/${encodedWorkRef}${qs ? `?${qs}` : ""}`;
+    const resp = await this.request("GET", path, {
+      headers: { "X-LongMorse-Language": language },
+      signal,
+    });
+    return (await resp.json()) as WorkOutlineResponse;
   }
 
   async fetchPluginContent(

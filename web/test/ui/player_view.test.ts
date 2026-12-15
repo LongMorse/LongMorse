@@ -15,9 +15,13 @@ import {
   SCRUB_PX_PER_WORD,
   stepSentenceForward,
 } from "../../src/core/playback.js";
+import {
+  buildTopBarNavModel,
+} from "../../src/core/remote_catalog.js";
 import { compileUnitTimeline } from "../../src/core/timeline.js";
 import type {
   CatalogNodeRecord,
+  LibraryWorkRecord,
   LongMorseDocument,
   TimingParams,
   TranscriptRun,
@@ -32,6 +36,9 @@ import {
   shouldEndStepToNextUnit,
   shouldHomeStepToPreviousUnit,
 } from "../../src/ui/app.js";
+import {
+  LocationPickerController,
+} from "../../src/ui/location_picker.js";
 import {
   PlayerView,
   type PlayerViewCallbacks,
@@ -910,6 +917,13 @@ test("app: resolves desktop keyboard navigation actions, Home behavior, and cros
     { kind: "text", text: "First unit closing." },
   ]);
 
+  // While playing on the last word of unit 1 (with exposeWordBeforePlaying: false), ArrowRight crosses immediately.
+  const u1PlayingLast = play(loadTimeline(tl1, { startTokenIndex: tl1.wordTokenIndices.at(-1)! }));
+  const playingCross = planCrossUnitWordStep(1, u1PlayingLast, units, "u1");
+  assert.ok(playingCross);
+  assert.equal(playingCross.unit.unitId, "u2");
+  assert.equal(playingCross.startTarget, 0);
+
   // On ended unit 2 (last unit), ArrowRight returns null.
   assert.equal(planCrossUnitWordStep(1, endUnit(u2Mid), units, "u2"), null);
 });
@@ -924,4 +938,124 @@ test("index.html: undo banner includes both Undo and Dismiss controls", () => {
     banner.querySelector("#undo-dismiss-btn"),
     "Missing #undo-dismiss-btn inside #undo-banner",
   );
+});
+
+test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned edition switcher", () => {
+  const { document } = parseHTML(`
+    <div>
+      <div id="viewport"><div id="prev-wrap" hidden><div id="prev-text"></div></div><div id="empty" hidden></div><div id="transcript"></div></div>
+      <span id="time-progress"></span><span id="thread-progress"></span><span id="sentence-progress"></span><span id="mute-indicator" hidden></span>
+      <button id="play-pause-btn" type="button"><svg id="play-icon"></svg><svg id="pause-icon" hidden></svg></button>
+      <button id="prev-sentence-btn" type="button"></button><button id="next-sentence-btn" type="button"></button>
+      <button id="unit-start-btn" type="button"></button>
+      <button id="location-btn" type="button"><span id="location-label"></span></button>
+      <select id="top-group-select" hidden></select>
+      <div id="unit-step-group" hidden>
+        <button id="prev-unit-btn" type="button"></button>
+        <select id="top-unit-select" hidden></select>
+        <button id="next-unit-btn" type="button"></button>
+      </div>
+      <div id="wake-lock-badge" hidden></div><div id="auth-banner" hidden><span id="auth-msg"></span></div>
+      <div id="error-banner" hidden><span id="error-msg"></span></div><div id="undo-banner" hidden><span id="undo-msg"></span></div>
+      <div id="location-backdrop" hidden></div>
+      <div id="location-modal" hidden>
+        <button id="location-close-btn" type="button">Close</button>
+        <input id="location-search-input" type="search" />
+        <div id="location-breadcrumb"></div>
+        <div id="location-tree"></div>
+      </div>
+    </div>
+  `);
+  const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+  const locationBtn = byId<HTMLButtonElement>("location-btn");
+  const topGroupSelect = byId<HTMLSelectElement>("top-group-select");
+  const topUnitSelect = byId<HTMLSelectElement>("top-unit-select");
+  const unitStepGroup = byId<HTMLElement>("unit-step-group");
+
+  const view = new PlayerView(
+    {
+      viewport: byId("viewport"),
+      prevContextWrap: byId("prev-wrap"),
+      prevContextText: byId("prev-text"),
+      emptyState: byId("empty"),
+      transcriptContent: byId("transcript"),
+      timeProgress: byId("time-progress"),
+      threadProgress: byId("thread-progress"),
+      sentenceProgress: byId("sentence-progress"),
+      muteIndicator: byId("mute-indicator"),
+      playPauseBtn: byId("play-pause-btn"),
+      playIcon: byId("play-icon"),
+      pauseIcon: byId("pause-icon"),
+      prevSentenceBtn: byId("prev-sentence-btn"),
+      nextSentenceBtn: byId("next-sentence-btn"),
+      unitStartBtn: byId("unit-start-btn"),
+      prevUnitBtn: byId("prev-unit-btn"),
+      nextUnitBtn: byId("next-unit-btn"),
+      locationLabel: byId("location-label"),
+      locationBtn,
+      topGroupSelect,
+      topUnitSelect,
+      unitStepGroup,
+      wakeLockBadge: byId("wake-lock-badge"),
+      authBanner: byId("auth-banner"),
+      authBannerMessage: byId("auth-msg"),
+      errorBanner: byId("error-banner"),
+      errorMessage: byId("error-msg"),
+      undoBanner: byId("undo-banner"),
+      undoMessage: byId("undo-msg"),
+    },
+    { onTokenClick: () => {}, onScrubStart: () => {}, onScrubMoveDeltaY: () => {}, onScrubEnd: () => {} },
+  );
+
+  const flatNodes: CatalogNodeRecord[] = [
+    { pluginId: "p", nodeId: "w::u1", parentId: null, orderIndex: 0, kind: "unit", title: "Part 1", workId: "w", workTitle: "Flat", unitId: "u1", origin: "remote", pluginRef: "u1" },
+    { pluginId: "p", nodeId: "w::u2", parentId: null, orderIndex: 1, kind: "unit", title: "Part 2", workId: "w", workTitle: "Flat", unitId: "u2", origin: "remote", pluginRef: "u2" },
+  ];
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 0 }, flatNodes, "u1"), "Flat", "u1", "Part 1", "Thread");
+  assert.equal(locationBtn.hidden, false);
+  assert.equal(topGroupSelect.hidden, true);
+  assert.equal(topUnitSelect.hidden, true);
+  assert.equal(unitStepGroup.hidden, false);
+
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 1 }, flatNodes, "u2"), "Flat", "u2", "Part 2", "Thread");
+  assert.equal(locationBtn.hidden, true);
+  assert.equal(topGroupSelect.hidden, true);
+  assert.equal(topUnitSelect.hidden, false);
+  assert.equal(topUnitSelect.value, "u2");
+
+  const twoLevelNodes: CatalogNodeRecord[] = [
+    { pluginId: "p", nodeId: "w::g1", parentId: null, orderIndex: 0, kind: "group", title: "Gen", workId: "w", workTitle: "Bible", origin: "remote", pluginRef: "gen" },
+    { pluginId: "p", nodeId: "w::gen1", parentId: "w::g1", orderIndex: 1, kind: "unit", title: "1", workId: "w", workTitle: "Bible", unitId: "gen1", origin: "remote", pluginRef: "gen1" },
+    { pluginId: "p", nodeId: "w::g2", parentId: null, orderIndex: 2, kind: "group", title: "Exod", workId: "w", workTitle: "Bible", origin: "remote", pluginRef: "exod" },
+    { pluginId: "p", nodeId: "w::exod1", parentId: "w::g2", orderIndex: 3, kind: "unit", title: "1", workId: "w", workTitle: "Bible", unitId: "exod1", origin: "remote", pluginRef: "exod1" },
+  ];
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 2 }, twoLevelNodes, "exod1"), "Bible", "exod1", "1", "Thread");
+  assert.equal(locationBtn.hidden, true);
+  assert.equal(topGroupSelect.hidden, false);
+  assert.equal(topUnitSelect.hidden, false);
+  assert.equal(topGroupSelect.value, "w::g2");
+  assert.equal(topUnitSelect.options.length, 1);
+
+  const selectedEditions: Array<[string, string]> = [];
+  const picker = new LocationPickerController({
+    modal: byId("location-modal"),
+    backdrop: byId("location-backdrop"),
+    closeBtn: byId("location-close-btn"),
+    searchInput: byId("location-search-input"),
+    breadcrumbEl: byId("location-breadcrumb"),
+    treeEl: byId("location-tree"),
+    onSelectUnit: () => {},
+    onSelectEdition: (pid, wid) => selectedEditions.push([pid, wid]),
+  });
+  const editions: LibraryWorkRecord[] = [
+    { pluginId: "p", workId: "w1", workTitle: "W1", workRef: "w1", origin: "remote", acquisition: "on-demand", canonicalWorkId: "c1", editionLabel: "Ed1", topBarNavDepth: 2, addedAt: "2026-01-01T00:00:00Z" },
+    { pluginId: "p", workId: "w2", workTitle: "W2", workRef: "w2", origin: "remote", acquisition: "on-demand", canonicalWorkId: "c1", editionLabel: "Ed2", topBarNavDepth: 2, addedAt: "2026-01-01T00:00:00Z" },
+  ];
+  picker.open(twoLevelNodes, "w1", "gen1", { alignedEditions: editions, activeWorkKey: "p\u0000w1" });
+  const edSelect = byId("location-edition-select") as HTMLSelectElement;
+  assert.equal(edSelect.value, "p\u0000w1");
+  edSelect.options[0]!.selected = false;
+  edSelect.options[1]!.selected = true;
+  edSelect.dispatchEvent(new document.defaultView!.Event("change"));
+  assert.deepEqual(selectedEditions, [["p", "w2"]]);
 });

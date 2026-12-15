@@ -149,15 +149,48 @@ input[type="checkbox"] {
 
 .location-btn {
   flex: 1 1 10rem;
+  min-width: 0;
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.location-btn[hidden],
+.top-nav-select[hidden],
+.unit-step-group[hidden] {
+  display: none;
+}
+
+.top-nav-select {
+  flex: 1 1 8rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .unit-step-group {
   display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
   gap: 0.25rem;
+}
+
+.work-status-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.35rem;
+  font-size: 0.9em;
+  opacity: 0.85;
+}
+
+.location-edition-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
 }
 
 /* Banners */

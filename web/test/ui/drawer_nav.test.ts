@@ -6,6 +6,7 @@ import type {
   BootstrapPlugin,
   BrowseNode,
   CatalogNodeRecord,
+  LibraryWorkRecord,
 } from "../../src/core/types.js";
 import {
   NavDrawerController,
@@ -95,7 +96,7 @@ function makeReadyPlugin(): BootstrapPlugin {
   };
 }
 
-test("drawer_nav: Browse group shows Browse/Explorar and unit shows Download then Open after download", async () => {
+test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Open after add", async () => {
   const gettysburgNode: BrowseNode = {
     id: "en/gettysburg-address",
     kind: "unit",
@@ -189,14 +190,14 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Download the
   const gettysburgBtnBefore = rows.get(
     "Gettysburg Address — Abraham Lincoln (1863)",
   );
-  assert.equal(gettysburgBtnBefore?.textContent, "Download");
+  assert.equal(gettysburgBtnBefore?.textContent, "Add");
   assert.equal(gettysburgBtnBefore?.className, "");
 
   const poetryBtn = rows.get("Classic Poetry — 2 classic poems");
   assert.equal(poetryBtn?.textContent, "Browse");
   assert.equal(poetryBtn?.className, "");
 
-  // Clicking Download invokes onDownloadBrowseNode.
+  // Clicking Add invokes onDownloadBrowseNode.
   gettysburgBtnBefore?.click();
   assert.equal(downloadCalls.length, 1);
   assert.equal(downloadCalls[0]?.id, "en/gettysburg-address");
@@ -292,7 +293,92 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Download the
 
   rows = rowButtonMap();
   assert.equal(rows.get("Ozymandias")?.textContent, "Open");
-  assert.equal(rows.get("The Road Not Taken")?.textContent, "Download");
+  assert.equal(rows.get("The Road Not Taken")?.textContent, "Add");
+});
+
+test("drawer_nav: renders offline/online badges in Library and Add+Browse for on-demand libraryEntry group", async () => {
+  const { document, controller } = setupNavDrawer({
+    onBrowsePlugin: async () => [
+      {
+        id: "work-alpha",
+        kind: "group",
+        title: "Work Alpha",
+        workId: "work-alpha",
+        workTitle: "Work Alpha",
+        libraryEntry: true,
+        acquisition: "on-demand",
+        workRef: "work-alpha",
+      },
+      {
+        id: "ch-1",
+        kind: "unit",
+        title: "Chapter 1",
+        workId: "work-alpha",
+        workTitle: "Work Alpha",
+        libraryEntry: false,
+        acquisition: "on-demand",
+        workRef: "work-alpha",
+      },
+    ],
+  });
+  controller.setLocale(getLocale("en"));
+  const libraryWorks: LibraryWorkRecord[] = [
+    {
+      pluginId: "demo-src",
+      workId: "w-offline",
+      workTitle: "Offline Book",
+      workRef: "w-offline",
+      origin: "remote",
+      acquisition: "download",
+      topBarNavDepth: 0,
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      pluginId: "demo-src",
+      workId: "work-alpha",
+      workTitle: "Work Alpha",
+      workRef: "work-alpha",
+      origin: "remote",
+      acquisition: "on-demand",
+      topBarNavDepth: 2,
+      addedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const state: NavDrawerState = {
+    plugins: [makeReadyPlugin()],
+    catalogNodes: [],
+    libraryWorks,
+    principal: { userId: "u1", username: "alice", role: "user" },
+    online: true,
+    pendingOutboxCount: 0,
+  };
+
+  controller.open(state, "library");
+  const badges = [...document.querySelectorAll("#panel-library .work-status-icon")];
+  assert.equal(badges.length, 2);
+  assert.equal(badges[0]?.textContent, "✓");
+  assert.equal(badges[0]?.getAttribute("aria-label"), "Available offline");
+  assert.equal(badges[1]?.textContent, "☁");
+  assert.equal(
+    badges[1]?.getAttribute("aria-label"),
+    "Online — caches read sections",
+  );
+
+  controller.open({ ...state, libraryWorks: [] }, "sources");
+  const browseSourceBtn = [...document.querySelectorAll<HTMLButtonElement>("#panel-sources button")].find(
+    (b) => b.textContent === "Browse Source",
+  )!;
+  browseSourceBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  const browseRows = [...document.querySelectorAll("#panel-sources .card-item-row")];
+  const groupRow = browseRows.find((r) => r.textContent?.includes("Work Alpha"))!;
+  const groupBtns = [...groupRow.querySelectorAll("button")].map((b) => b.textContent);
+  assert.deepEqual(groupBtns, ["Add", "Browse"]);
+
+  const unitRow = browseRows.find((r) => r.textContent?.includes("Chapter 1"))!;
+  const unitBtns = [...unitRow.querySelectorAll("button")].map((b) => b.textContent);
+  assert.deepEqual(unitBtns, ["Open"]);
 });
 
 test("findDownloadedUnitForBrowseNode: handles downloadable groups preferring bodymatter", () => {

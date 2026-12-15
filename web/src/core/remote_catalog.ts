@@ -1,10 +1,17 @@
+import { selectDefaultUnitNode } from "./playback.js";
 import { encodeContentVariantQuery } from "./storage.js";
 import type {
+  AcquisitionMode,
   BrowseNode,
   CatalogNodeRecord,
+  CatalogTreeNode,
+  ContentOrigin,
+  LibraryWorkRecord,
   ListeningThread,
   SettingsSchema,
   SyncedSettings,
+  TopBarNavDepth,
+  WorkOutlineResponse,
 } from "./types.js";
 
 const TRAILING_INT_RE = /(?:^|\/|-)(\d+)$/;
@@ -86,7 +93,7 @@ export function mergeWorkUnitsForNavigation(
     }
     merged.push({
       pluginId,
-      nodeId: `${node.workId}:${node.id}`,
+      nodeId: namespaceCatalogNodeId(node.workId, node.id),
       parentId: null,
       orderIndex: idx,
       kind: "unit",
@@ -94,6 +101,7 @@ export function mergeWorkUnitsForNavigation(
       workId: node.workId,
       workTitle: node.workTitle,
       unitId: node.id,
+      ...(node.canonicalUnitKey ? { canonicalUnitKey: node.canonicalUnitKey } : {}),
       role: node.role ?? "bodymatter",
       ...(node.subtitle ? { subtitle: node.subtitle } : {}),
       ...(node.language ? { language: node.language } : {}),
@@ -213,4 +221,250 @@ export function pickMatchingVariantUnit(
     return units[0] ?? null;
   }
   return null;
+}
+
+/**
+ * Returns whether a `/v1/browse` or `/v1/search` node declares a Library-addable entry.
+ * Defaults to `true` for `kind === "unit"` or legacy `downloadable === true`, else `false`.
+ */
+export function isBrowseNodeLibraryEntry(node: BrowseNode): boolean {
+  return node.libraryEntry ?? (node.kind === "unit" || node.downloadable === true);
+}
+
+/**
+ * Returns the declared acquisition mode (`"download"` default).
+ */
+export function getBrowseNodeAcquisition(node: BrowseNode): AcquisitionMode {
+  return node.acquisition ?? "download";
+}
+
+/**
+ * Returns the parent `{workRef}` used for `GET /v1/outline/{workRef...}`.
+ */
+export function getBrowseNodeWorkRef(node: BrowseNode): string {
+  if (isBrowseNodeLibraryEntry(node)) {
+    return node.id || node.workId;
+  }
+  return node.workRef || node.workId;
+}
+
+/**
+ * Defensively namespaces `CatalogTreeNode` IDs under `workId::nodeId` in IndexedDB
+ * so distinct works/editions can never collide even across third-party plugins.
+ */
+export function namespaceCatalogNodeId(workId: string, rawNodeId: string): string {
+  const prefix = `${workId}::`;
+  return rawNodeId.startsWith(prefix) ? rawNodeId : `${prefix}${rawNodeId}`;
+}
+
+/**
+ * Flattens a `WorkOutlineResponse` tree into IndexedDB `CatalogNodeRecord` entries,
+ * inheriting root `workId`/`workTitle` when omitted on child nodes and defaulting
+ * omitted `role` values to `"bodymatter"`.
+ */
+export function flattenWorkOutline(
+  pluginId: string,
+  outline: WorkOutlineResponse,
+  origin: ContentOrigin = "remote",
+): CatalogNodeRecord[] {
+  const out: CatalogNodeRecord[] = [];
+  let order = 0;
+
+  const visit = (
+    nodes: readonly CatalogTreeNode[],
+    parentNamespacedId: string | null,
+  ): void => {
+    for (const node of nodes) {
+      const workId = node.workId ?? outline.workId;
+      const workTitle = node.workTitle ?? outline.workTitle;
+      const nodeId = namespaceCatalogNodeId(workId, node.nodeId);
+      out.push({
+        pluginId,
+        nodeId,
+        parentId: parentNamespacedId,
+        orderIndex: order++,
+        kind: node.kind,
+        title: node.title,
+        workId,
+        workTitle,
+        ...(node.unitId ? { unitId: node.unitId } : {}),
+        ...(node.canonicalUnitKey ? { canonicalUnitKey: node.canonicalUnitKey } : {}),
+        role: node.role ?? "bodymatter",
+        ...(node.subtitle ? { subtitle: node.subtitle } : {}),
+        ...(node.language ? { language: node.language } : {}),
+        ...(node.byteSizeEstimate !== undefined
+          ? { byteSizeEstimate: node.byteSizeEstimate }
+          : {}),
+        origin,
+        pluginRef: node.pluginRef ?? node.unitId ?? "",
+      });
+      if (node.kind === "group" && node.children && node.children.length > 0) {
+        visit(node.children, nodeId);
+      }
+    }
+  };
+
+  visit(outline.nodes, null);
+  return out;
+}
+
+/**
+ * Resolves effective top-bar navigation depth (`0 | 1 | 2`), clamping declared
+ * hints down cleanly when the active Work is single-unit or flat.
+ */
+export function resolveEffectiveTopBarNavDepth(
+  declared: TopBarNavDepth | undefined,
+  workNodes: readonly CatalogNodeRecord[],
+): TopBarNavDepth {
+  const units = workNodes.filter((n) => n.kind === "unit" && Boolean(n.unitId));
+  if (units.length <= 1 || declared === 0) {
+    return 0;
+  }
+  const groupIds = new Set<string>();
+  for (const unit of units) {
+    if (unit.parentId) {
+      groupIds.add(unit.parentId);
+    }
+  }
+  if (groupIds.size === 0 || declared === 1) {
+    return 1;
+  }
+  return 2;
+}
+
+export interface TopBarNavModel {
+  depth: TopBarNavDepth;
+  allUnits: CatalogNodeRecord[];
+  activeUnitIndex: number;
+  canPrevUnit: boolean;
+  canNextUnit: boolean;
+  groups: CatalogNodeRecord[];
+  activeGroupId: string | null;
+  unitsInActiveGroup: CatalogNodeRecord[];
+}
+
+/**
+ * Computes the adaptive top-bar native `<select>` navigation model for the active Work.
+ * For hierarchies deeper than 2 levels (`>= 3`), selects the bottom 2 levels
+ * (each unit's direct parent group and its child units).
+ */
+export function buildTopBarNavModel(
+  work: Pick<LibraryWorkRecord, "topBarNavDepth"> | undefined,
+  workNodes: readonly CatalogNodeRecord[],
+  activeUnitId: string | null,
+): TopBarNavModel {
+  const sorted = workNodes.slice().sort((a, b) => a.orderIndex - b.orderIndex);
+  const allUnits = sorted.filter((n) => n.kind === "unit" && Boolean(n.unitId));
+  const depth = resolveEffectiveTopBarNavDepth(work?.topBarNavDepth, sorted);
+
+  const activeUnitIndex = activeUnitId
+    ? allUnits.findIndex((u) => u.unitId === activeUnitId)
+    : -1;
+  const activeUnit = activeUnitIndex >= 0 ? allUnits[activeUnitIndex] : allUnits[0];
+  const canPrevUnit = activeUnitIndex > 0;
+  const canNextUnit = activeUnitIndex >= 0 && activeUnitIndex < allUnits.length - 1;
+
+  if (depth === 0) {
+    return {
+      depth: 0,
+      allUnits,
+      activeUnitIndex,
+      canPrevUnit,
+      canNextUnit,
+      groups: [],
+      activeGroupId: null,
+      unitsInActiveGroup: [],
+    };
+  }
+
+  if (depth === 1) {
+    return {
+      depth: 1,
+      allUnits,
+      activeUnitIndex,
+      canPrevUnit,
+      canNextUnit,
+      groups: [],
+      activeGroupId: null,
+      unitsInActiveGroup: allUnits,
+    };
+  }
+
+  const nodeById = new Map<string, CatalogNodeRecord>();
+  for (const n of sorted) {
+    nodeById.set(n.nodeId, n);
+  }
+  const seenGroupIds = new Set<string>();
+  const groups: CatalogNodeRecord[] = [];
+  for (const unit of allUnits) {
+    if (!unit.parentId || seenGroupIds.has(unit.parentId)) continue;
+    const grp = nodeById.get(unit.parentId);
+    if (grp) {
+      seenGroupIds.add(unit.parentId);
+      groups.push(grp);
+    }
+  }
+
+  const activeGroupId =
+    (activeUnit?.parentId && seenGroupIds.has(activeUnit.parentId)
+      ? activeUnit.parentId
+      : groups[0]?.nodeId) ?? null;
+  const unitsInActiveGroup = activeGroupId
+    ? allUnits.filter((u) => u.parentId === activeGroupId)
+    : allUnits;
+
+  return {
+    depth: 2,
+    allUnits,
+    activeUnitIndex,
+    canPrevUnit,
+    canNextUnit,
+    groups,
+    activeGroupId,
+    unitsInActiveGroup,
+  };
+}
+
+/**
+ * Returns Added Library Works sharing `activeWork.canonicalWorkId`, sorted stably
+ * by edition label (falling back to workTitle). Core promotes Edition Switcher when `length >= 2`.
+ */
+export function findAlignedEditions(
+  libraryWorks: readonly LibraryWorkRecord[],
+  activeWork: LibraryWorkRecord | undefined,
+): LibraryWorkRecord[] {
+  const canonicalId = activeWork?.canonicalWorkId;
+  if (!canonicalId) {
+    return [];
+  }
+  return libraryWorks
+    .filter((w) => w.canonicalWorkId === canonicalId)
+    .slice()
+    .sort((a, b) =>
+      (a.editionLabel ?? a.workTitle).localeCompare(b.editionLabel ?? b.workTitle),
+    );
+}
+
+/**
+ * Resolves the target unit inside an aligned target Work by `canonicalUnitKey`,
+ * falling back to the first `"bodymatter"` unit when unmatched.
+ */
+export function findAlignedTargetUnit(
+  targetWorkNodes: readonly CatalogNodeRecord[],
+  sourceCanonicalUnitKey: string | undefined,
+): { unit: CatalogNodeRecord | null; matchedCanonical: boolean } {
+  const units = targetWorkNodes
+    .filter((n) => n.kind === "unit" && Boolean(n.unitId))
+    .slice()
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  if (units.length === 0) {
+    return { unit: null, matchedCanonical: false };
+  }
+  if (sourceCanonicalUnitKey) {
+    const exact = units.find((u) => u.canonicalUnitKey === sourceCanonicalUnitKey);
+    if (exact) {
+      return { unit: exact, matchedCanonical: true };
+    }
+  }
+  return { unit: selectDefaultUnitNode(units), matchedCanonical: false };
 }

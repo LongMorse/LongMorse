@@ -47,6 +47,18 @@ func (s *Server) handlePluginSearch(w http.ResponseWriter, r *http.Request) erro
 	return s.proxy.ProxySearch(w, r, cfg, principal, reqID)
 }
 
+func (s *Server) handlePluginOutline(w http.ResponseWriter, r *http.Request) error {
+	cfg, principal, reqID, err := s.resolvePluginRequest(w, r)
+	if err != nil {
+		return err
+	}
+	workRef := r.PathValue("workRef")
+	if err := checkRawCatchAll(r, "/plugins/"+cfg.ID+"/api/outline/", workRef); err != nil {
+		return err
+	}
+	return s.proxy.ProxyOutline(w, r, cfg, principal, reqID, workRef)
+}
+
 func (s *Server) handlePluginContent(w http.ResponseWriter, r *http.Request) error {
 	cfg, principal, reqID, err := s.resolvePluginRequest(w, r)
 	if err != nil {

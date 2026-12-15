@@ -62,6 +62,34 @@
           "type": "integer",
           "minimum": 0
         },
+        "libraryEntry": {
+          "type": "boolean"
+        },
+        "acquisition": {
+          "type": "string",
+          "enum": ["download", "on-demand"]
+        },
+        "workRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "canonicalWorkId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9/_-]{0,127}$"
+        },
+        "canonicalUnitKey": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9/_-]{0,127}$"
+        },
+        "editionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "topBarNavDepth": {
+          "type": "integer",
+          "enum": [0, 1, 2]
+        },
         "downloadable": {
           "type": "boolean"
         }

@@ -20,6 +20,7 @@ import type {
   AudioBackend,
   BootstrapPlugin,
   DeviceSettings,
+  LibraryWorkRecord,
   ListeningThread,
   SettingScalar,
   SyncedSettings,
@@ -65,6 +66,7 @@ export interface SettingsDrawerCallbacks {
   onReloadApp: () => void;
   onExportDiagnostics: () => void;
   onResetDefaults: () => void;
+  onSwitchEdition?: (pluginId: string, workId: string) => void;
 }
 
 export interface SettingsDrawerState {
@@ -73,6 +75,9 @@ export interface SettingsDrawerState {
   thread: ListeningThread | null;
   activePlugin: BootstrapPlugin | null;
   swStatusLabel: string;
+  alignedEditions?: readonly LibraryWorkRecord[];
+  activeWorkKey?: string;
+  documentLanguage?: string;
 }
 
 export interface GuardedNumericSliderOptions {
@@ -316,6 +321,7 @@ export function bindGuardedNumericSlider(
 }
 
 interface SelectBinding {
+  rowEl: HTMLElement;
   labelEl: HTMLLabelElement;
   selectEl: HTMLSelectElement;
   setOptions(options: Array<{ value: string; label: string }>): void;
@@ -504,6 +510,7 @@ function createSelectRow(
   parent.appendChild(row);
 
   return {
+    rowEl: row,
     labelEl,
     selectEl,
     setOptions: populate,
@@ -579,6 +586,7 @@ export class SettingsDrawerController {
   private readonly wordExposeDelayControl: SliderControlRow;
   private readonly exposeBeforeControl: CheckboxControlRow;
   private readonly exposeLeadControl: SliderControlRow;
+  private readonly editionControl: SelectBinding;
   private readonly languageControl: SelectBinding;
   private readonly autoAdvanceRow: HTMLElement;
   private readonly autoAdvanceCheck: HTMLInputElement;
@@ -777,6 +785,19 @@ export class SettingsDrawerController {
       onChange: (wordExposeLeadMs) =>
         this.cb.onThreadChange({ wordExposeLeadMs }),
     });
+    this.editionControl = createSelectRow(
+      textDoc,
+      textPanel,
+      "set-edition",
+      [],
+      (val) => {
+        const parts = val.split("\u0000");
+        if (parts.length === 2 && parts[0] && parts[1]) {
+          this.cb.onSwitchEdition?.(parts[0], parts[1]);
+        }
+      },
+    );
+    this.editionControl.rowEl.hidden = true;
     this.languageControl = createSelectRow(
       textDoc,
       textPanel,
@@ -1149,7 +1170,15 @@ export class SettingsDrawerController {
   }
 
   private getActiveLanguage(st: SettingsDrawerState): string {
-    return st.thread?.language ?? st.device.defaultThreadPrefs.language;
+    return (
+      st.documentLanguage ??
+      st.thread?.language ??
+      st.device.defaultThreadPrefs.language
+    );
+  }
+
+  private getUiLanguage(st: SettingsDrawerState): string {
+    return st.device.defaultThreadPrefs.language;
   }
 
   open(state: SettingsDrawerState, tab: SettingsTabId = this.activeTab): void {
@@ -1201,8 +1230,9 @@ export class SettingsDrawerController {
 
   private syncControls(st: SettingsDrawerState): void {
     const prefs = st.thread ?? st.device.defaultThreadPrefs;
-    const lang = prefs.language;
-    const locale = getLocale(lang);
+    const lang = this.getActiveLanguage(st);
+    const uiLang = this.getUiLanguage(st);
+    const locale = getLocale(uiLang);
     this.currentLocale = locale;
     const t = locale.staticText;
 
@@ -1305,9 +1335,30 @@ export class SettingsDrawerController {
     this.exposeLeadControl.binding.setValue(prefs.wordExposeLeadMs);
     this.exposeLeadControl.setDisabled(!prefs.exposeWordBeforePlaying);
 
+    this.editionControl.labelEl.textContent =
+      t["text-edition-label"] ?? "Edition";
+    const editions = st.alignedEditions ?? [];
+    if (editions.length >= 2) {
+      const edDoc = this.editionControl.selectEl.ownerDocument;
+      this.editionControl.selectEl.replaceChildren(
+        ...editions.map((ed) => {
+          const opt = edDoc.createElement("option");
+          opt.value = `${ed.pluginId}\u0000${ed.workId}`;
+          opt.textContent = ed.editionLabel ?? ed.workTitle;
+          return opt;
+        }),
+      );
+      if (st.activeWorkKey) {
+        this.editionControl.setValue(st.activeWorkKey);
+      }
+      this.editionControl.rowEl.hidden = false;
+    } else {
+      this.editionControl.rowEl.hidden = true;
+    }
+
     this.languageControl.labelEl.textContent =
       t["text-language-label"] ?? "Language";
-    this.languageControl.setValue(prefs.language);
+    this.languageControl.setValue(st.device.defaultThreadPrefs.language);
 
     this.autoAdvanceLabel.textContent =
       t["text-auto-advance-label"] ?? "Auto-Advance";
@@ -1525,7 +1576,7 @@ export class SettingsDrawerController {
   ): void {
     const doc = panel.ownerDocument;
     panel.textContent = "";
-    const lang = this.getActiveLanguage(st);
+    const lang = this.getUiLanguage(st);
     const locale = getLocale(lang);
     if (!st.thread || !st.activePlugin) {
       const p = doc.createElement("p");
@@ -1544,7 +1595,7 @@ export class SettingsDrawerController {
       pluginDisplayName: st.activePlugin.displayName,
       schema: st.activePlugin.settingsSchema,
       coreLanguage: st.thread.language,
-      uiLanguage: st.thread.language,
+      uiLanguage: lang,
       threadValues: st.thread.pluginSettings,
       globalValues,
       onThreadSettingChange: (key, val) =>

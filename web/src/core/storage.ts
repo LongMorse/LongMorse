@@ -136,6 +136,7 @@ export function createDefaultListeningThread(
     pluginId: partial.pluginId,
     workId: partial.workId,
     workTitle: partial.workTitle,
+    ...(partial.workRef ? { workRef: partial.workRef } : {}),
     pluginRef: partial.pluginRef,
     unitId: partial.unitId,
     tokenIndex: partial.tokenIndex ?? 0,

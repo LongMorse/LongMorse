@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { IDB_NAME, IDB_VERSION } from "../../src/core/constants.js";
 import { LongMorseIDB, openLongMorseDB } from "../../src/adapters/idb.js";
 import { createDefaultListeningThread } from "../../src/core/storage.js";
 import type {
@@ -166,10 +167,55 @@ test("idb: System Clear-Data Matrix (clearRemoteContent, clearLocalImports, rese
   const idb = await createTestIDB();
 
   await idb.stageDocument("r1", makeDoc("u-rem"), "w-rem", "remote");
-  await idb.promoteImportStaging("r1", [makeCatalogNode("u-rem", "w-rem", "remote")]);
+  await idb.promoteImportStaging(
+    "r1",
+    [makeCatalogNode("u-rem", "w-rem", "remote")],
+    {
+      pluginId: "demo-src",
+      workId: "w-rem",
+      workTitle: "Remote Work",
+      workRef: "w-rem",
+      origin: "remote",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-12-15T00:00:00Z",
+    },
+  );
+
+  await idb.putWorkOutline(
+    {
+      pluginId: "demo-src",
+      workId: "w-od",
+      workTitle: "On-Demand Work",
+      workRef: "w-od",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "anthology",
+      editionLabel: "Ed A",
+      topBarNavDepth: 2,
+      addedAt: "2026-12-15T00:00:00Z",
+    },
+    [makeCatalogNode("u-od-1", "w-od", "remote")],
+  );
 
   await idb.stageDocument("l1", makeDoc("u-loc"), "w-loc", "local");
-  await idb.promoteImportStaging("l1", [makeCatalogNode("u-loc", "w-loc", "local")]);
+  await idb.promoteImportStaging(
+    "l1",
+    [makeCatalogNode("u-loc", "w-loc", "local")],
+    {
+      pluginId: "demo-src",
+      workId: "w-loc",
+      workTitle: "Local Work",
+      workRef: "w-loc",
+      origin: "local",
+      acquisition: "download",
+      topBarNavDepth: 0,
+      addedAt: "2026-12-15T00:00:00Z",
+    },
+  );
+
+  assert.equal((await idb.listLibraryWorks()).length, 3);
+  assert.equal((await idb.getLibraryWork("demo-src", "w-od"))?.canonicalWorkId, "anthology");
 
   const remoteThread: ThreadRecord = {
     id: "t-rem",
@@ -207,22 +253,38 @@ test("idb: System Clear-Data Matrix (clearRemoteContent, clearLocalImports, rese
   };
   await idb.applyThreadBatch([remoteThread, localThread], []);
 
-  // 1. Clear remote content keeps threads and local imports
+  // 1. Clear remote content deletes remote library_works, docs, and catalog_nodes while keeping threads & local imports
   await idb.clearRemoteContent();
   assert.equal(await idb.getLatestDocumentByUnit("demo-src", "u-rem"), null);
+  assert.equal(await idb.getLibraryWork("demo-src", "w-rem"), null);
+  assert.equal(await idb.getLibraryWork("demo-src", "w-od"), null);
+  assert.ok((await idb.getLibraryWork("demo-src", "w-loc")) !== null);
   assert.ok((await idb.getLatestDocumentByUnit("demo-src", "u-loc")) !== null);
   assert.equal((await idb.listThreads()).length, 2);
 
-  // 2. Clear local imports removes local docs, catalog nodes, and local threads
+  // 2. Clear local imports removes local library_works, docs, catalog nodes, and local threads
   await idb.clearLocalImports();
   assert.equal(await idb.getLatestDocumentByUnit("demo-src", "u-loc"), null);
+  assert.equal(await idb.getLibraryWork("demo-src", "w-loc"), null);
   const remainingThreads = await idb.listThreads();
   assert.deepEqual(
     remainingThreads.map((t) => t.id),
     ["t-rem"],
   );
 
-  // 3. Reset all local data wipes IDB and longmorse-workers cache
+  // 3. Re-add a work and verify deleteWork removes library_works + catalog_nodes + documents cleanly, then resetAllLocalData wipes all 9 stores
+  await idb.putLibraryWork({
+    pluginId: "demo-src",
+    workId: "w-del",
+    workTitle: "Delete Me",
+    workRef: "w-del",
+    origin: "remote",
+    acquisition: "on-demand",
+    topBarNavDepth: 1,
+    addedAt: "2026-12-15T00:00:00Z",
+  });
+  await idb.deleteWork("demo-src", "w-del");
+  assert.equal(await idb.getLibraryWork("demo-src", "w-del"), null);
   const deletedCaches: string[] = [];
   const mockCacheStorage = {
     delete: async (name: string) => {
@@ -232,7 +294,49 @@ test("idb: System Clear-Data Matrix (clearRemoteContent, clearLocalImports, rese
   } as unknown as CacheStorage;
   await idb.resetAllLocalData(mockCacheStorage);
   assert.equal((await idb.listThreads()).length, 0);
+  assert.equal((await idb.listLibraryWorks()).length, 0);
   assert.deepEqual(deletedCaches, ["longmorse-workers"]);
 
   idb.close();
+});
+
+test("idb: openLongMorseDB rebuilds incomplete or empty v1 databases automatically", async () => {
+  // Case 1: Empty v1 DB (0 object stores)
+  const factoryEmpty = new IDBFactory();
+  await new Promise<void>((resolve, reject) => {
+    const req = factoryEmpty.open(IDB_NAME, IDB_VERSION);
+    req.onsuccess = () => {
+      req.result.close();
+      resolve();
+    };
+    req.onerror = () => reject(req.error);
+  });
+  const recoveredEmpty = await openLongMorseDB(factoryEmpty);
+  assert.equal(recoveredEmpty.objectStoreNames.contains("import_staging"), true);
+  assert.equal(recoveredEmpty.objectStoreNames.contains("library_works"), true);
+  const idbEmpty = new LongMorseIDB(recoveredEmpty);
+  assert.equal(await idbEmpty.sweepOrphanedStaging(undefined), 0);
+  idbEmpty.close();
+
+  // Case 2: Incomplete v1 DB missing only library_works (pre-Works schema)
+  const factoryPartial = new IDBFactory();
+  await new Promise<void>((resolve, reject) => {
+    const req = factoryPartial.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("import_staging", {
+        keyPath: ["importId", "unitId"],
+      });
+    };
+    req.onsuccess = () => {
+      req.result.close();
+      resolve();
+    };
+    req.onerror = () => reject(req.error);
+  });
+  const recoveredPartial = await openLongMorseDB(factoryPartial);
+  assert.equal(recoveredPartial.objectStoreNames.contains("library_works"), true);
+  assert.equal(recoveredPartial.objectStoreNames.contains("synced_settings"), true);
+  const idbPartial = new LongMorseIDB(recoveredPartial);
+  assert.deepEqual(await idbPartial.listLibraryWorks(), []);
+  idbPartial.close();
 });

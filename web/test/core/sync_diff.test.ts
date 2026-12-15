@@ -13,6 +13,7 @@ import {
   cloneThreadFromActive,
   groupThreadsByWork,
   isSyncableThread,
+  resolveThreadNameForWorkChange,
   stripOfflineCopySuffix,
 } from "../../src/core/threads.js";
 import type { ListeningThread, ServerThreadPayload, ThreadRecord } from "../../src/core/types.js";
@@ -64,6 +65,15 @@ test("threads: naming, cloning, grouping, and sync eligibility", () => {
   );
   assert.equal(cloned.id, "t2");
   assert.equal(cloned.name, "Cloned");
+
+  assert.equal(
+    resolveThreadNameForWorkChange("Work One", "Work One", "Work Two"),
+    "Work Two",
+  );
+  assert.equal(
+    resolveThreadNameForWorkChange("My Bookmark", "Work One", "Work Two"),
+    "My Bookmark",
+  );
 
   const recW2: ThreadRecord = {
     id: "t3",

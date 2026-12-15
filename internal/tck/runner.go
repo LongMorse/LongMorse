@@ -147,26 +147,34 @@ func (r *Runner) Run(ctx context.Context) Report {
 		report.Passed = false
 	}
 
-	var discoveredUnitID string
+	var browseResValue browseResult
 	browseRes, _ := r.runTimed("browse", func() (string, error) {
-		unitID, detail, err := r.checkBrowse(ctx)
-		discoveredUnitID = unitID
-		return detail, err
+		br, err := r.checkBrowse(ctx, manifest)
+		browseResValue = br
+		return br.detail, err
 	})
 	report.Checks = append(report.Checks, browseRes)
 	if browseRes.Status == StatusFail {
 		report.Passed = false
 	}
 
-	r.runRemainingChecks(ctx, &report, manifest, discoveredUnitID)
+	r.runRemainingChecks(ctx, &report, manifest, browseResValue)
 	return report
 }
 
-func (r *Runner) runRemainingChecks(ctx context.Context, report *Report, manifest *contracts.PluginManifest, unitID string) {
+func (r *Runner) runRemainingChecks(ctx context.Context, report *Report, manifest *contracts.PluginManifest, br browseResult) {
+	unitID := br.unitID
+	r.runOptionalCheck(report, "outline", manifest != nil && manifest.Capabilities.WorkOutline, "capabilities.workOutline is false or manifest failed", func() (string, error) {
+		outlineUnit, detail, err := r.checkOutline(ctx, br.workRefs)
+		if unitID == "" && outlineUnit != "" {
+			unitID = outlineUnit
+		}
+		return detail, err
+	})
 	r.runOptionalCheck(report, "search", manifest != nil && manifest.Capabilities.Search, "capabilities.search is false or manifest failed", func() (string, error) {
 		return r.checkSearch(ctx)
 	})
-	r.runOptionalCheck(report, "content", manifest != nil && unitID != "", "no playable unit discovered from /v1/browse", func() (string, error) {
+	r.runOptionalCheck(report, "content", manifest != nil && unitID != "", "no playable unit discovered from /v1/browse or /v1/outline", func() (string, error) {
 		return r.checkContent(ctx, manifest, unitID)
 	})
 	r.runOptionalCheck(report, "client_assets", manifest != nil && manifest.ClientPlugin != nil, "no clientPlugin declared", func() (string, error) {

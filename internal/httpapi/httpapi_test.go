@@ -176,6 +176,9 @@ func TestAuthBootstrapAndStaticCSP(t *testing.T) {
 		case "/v1/content/book/ch-1":
 			w.Header().Set("Content-Type", "text/plain")
 			mustWriteHTTP(t, w, []byte("hello"))
+		case "/v1/outline/ed-a", "/v1/outline/canon/ed-a":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteHTTP(t, w, []byte(`{"workId":"ed-a","workTitle":"Edition A","nodes":[{"nodeId":"ed-a/u1","kind":"unit","title":"Ch 1","unitId":"ed-a/u1"}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -247,13 +250,28 @@ func TestAuthBootstrapAndStaticCSP(t *testing.T) {
 	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/secret-src/api/browse", "", sessCookies, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("unauthorized plugin probe = %d, want 404", rec.Code)
 	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/secret-src/api/outline/ed-a", "", sessCookies, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized plugin outline probe = %d, want 404", rec.Code)
+	}
 
-	// Authorized plugin browse, search, content, and traversal rejection.
+	// Authorized plugin browse, search, outline, content, and traversal rejection.
 	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/browse", "", sessCookies, nil); rec.Code != http.StatusOK {
 		t.Fatalf("plugin browse = %d", rec.Code)
 	}
 	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/search?q=hi", "", sessCookies, nil); rec.Code != http.StatusOK {
 		t.Fatalf("plugin search = %d", rec.Code)
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/outline/ed-a?sample-text.v=1", "", sessCookies, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"workId":"ed-a"`) {
+		t.Fatalf("plugin single outline = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/outline/canon/ed-a", "", sessCookies, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"workId":"ed-a"`) {
+		t.Fatalf("plugin multi outline = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/outline/canon%5Ced-a", "", sessCookies, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("backslash in outline path = %d, want 400", rec.Code)
+	}
+	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/outline/%2e%2e/ed-a", "", sessCookies, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("encoded traversal in outline path = %d, want 400", rec.Code)
 	}
 	if rec := doReq(t, h.handler, http.MethodGet, "/plugins/sample-text/api/content/book/ch-1", "", sessCookies, nil); rec.Code != http.StatusOK || rec.Body.String() != "hello" {
 		t.Fatalf("plugin content = %d %q", rec.Code, rec.Body.String())

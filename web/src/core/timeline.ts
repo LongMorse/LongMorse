@@ -12,6 +12,7 @@ import {
 } from "./morse.js";
 import { RawTokenInput, assignSentences } from "./sentences.js";
 import {
+  AnnotationAnchor,
   DocumentRun,
   LongMorseDocument,
   PresentationRule,
@@ -28,6 +29,7 @@ interface PendingRawToken {
   encodeText?: string;
   allowProsigns?: boolean;
   annotationLabel?: string;
+  annotationAnchors?: AnnotationAnchor[];
   headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   blockId?: string;
   dividerBefore?: boolean;
@@ -242,6 +244,7 @@ export function compileUnitTimeline(
     word: string,
     bypassAbbreviations: boolean,
     annotationLabel: string | undefined,
+    annotationAnchors: AnnotationAnchor[] | undefined,
     headingLevel: 1 | 2 | 3 | 4 | 5 | 6 | undefined,
     blockId: string,
   ): void => {
@@ -260,6 +263,7 @@ export function compileUnitTimeline(
         text: transformed.displayText,
         encodeText: transformed.encodeText,
         ...(annotationLabel ? { annotationLabel } : {}),
+        ...(annotationAnchors ? { annotationAnchors } : {}),
         ...(headingLevel ? { headingLevel } : {}),
         blockId,
         trailingNewline: false,
@@ -273,6 +277,7 @@ export function compileUnitTimeline(
       kind: "word",
       text: word,
       ...(annotationLabel ? { annotationLabel } : {}),
+      ...(annotationAnchors ? { annotationAnchors } : {}),
       ...(headingLevel ? { headingLevel } : {}),
       blockId,
       trailingNewline: false,
@@ -288,6 +293,13 @@ export function compileUnitTimeline(
   ): number => {
     const startLen = rawTokens.length;
     let pendingAnnotationLabel: string | undefined;
+    let pendingAnchors: AnnotationAnchor[] = [];
+    const consumeAnchors = (): AnnotationAnchor[] | undefined => {
+      if (pendingAnchors.length === 0) return undefined;
+      const out = pendingAnchors;
+      pendingAnchors = [];
+      return out;
+    };
 
     for (const run of runs) {
       if (run.kind === "text") {
@@ -298,6 +310,7 @@ export function compileUnitTimeline(
             word,
             headingLevel !== undefined,
             pendingAnnotationLabel,
+            consumeAnchors(),
             headingLevel,
             blockId,
           );
@@ -312,12 +325,14 @@ export function compileUnitTimeline(
           continue;
         }
         const upperProsign = prosign.toUpperCase();
+        const anchors = consumeAnchors();
         pushToken({
           kind: "word",
           text: run.display?.trim() || `<${upperProsign}>`,
           encodeText: `<${upperProsign}>`,
           allowProsigns: true,
           ...(pendingAnnotationLabel ? { annotationLabel: pendingAnnotationLabel } : {}),
+          ...(anchors ? { annotationAnchors: anchors } : {}),
           ...(headingLevel ? { headingLevel } : {}),
           blockId,
           trailingNewline: false,
@@ -327,6 +342,12 @@ export function compileUnitTimeline(
         pendingAnnotationLabel = undefined;
         continue;
       }
+
+      // Preserve inline annotation anchors on compiled tokens even when visually hidden.
+      pendingAnchors.push({
+        annotationType: run.annotationType,
+        label: run.label,
+      });
 
       const pres = presentationStates[run.annotationType];
       if (pres && !pres.enabled && pres.rule.whenFalse === "hide") {
@@ -345,24 +366,42 @@ export function compileUnitTimeline(
         const normalized = normalizeMorseText(run.label);
         const words = splitWords(normalized.text);
         for (const word of words) {
-          emitWord(word, true, pendingAnnotationLabel, headingLevel, blockId);
+          emitWord(
+            word,
+            true,
+            pendingAnnotationLabel,
+            consumeAnchors(),
+            headingLevel,
+            blockId,
+          );
           pendingAnnotationLabel = undefined;
         }
       }
     }
 
     if (pendingAnnotationLabel) {
+      const anchors = consumeAnchors();
       pushToken({
         kind: "word",
         text: "",
         encodeText: "",
         annotationLabel: pendingAnnotationLabel,
+        ...(anchors ? { annotationAnchors: anchors } : {}),
         ...(headingLevel ? { headingLevel } : {}),
         blockId,
         trailingNewline: false,
         trailingPauseDits: 0,
         blockBoundaryAfter: false,
       });
+    } else if (pendingAnchors.length > 0 && rawTokens.length > startLen) {
+      const last = rawTokens[rawTokens.length - 1];
+      if (last) {
+        last.annotationAnchors = [
+          ...(last.annotationAnchors ?? []),
+          ...pendingAnchors,
+        ];
+      }
+      pendingAnchors = [];
     }
 
     return rawTokens.length - startLen;
@@ -511,6 +550,9 @@ export function compileUnitTimeline(
       kind: raw.kind,
       text: raw.text,
       ...(raw.annotationLabel ? { annotationLabel: raw.annotationLabel } : {}),
+      ...(raw.annotationAnchors
+        ? { annotationAnchors: raw.annotationAnchors }
+        : {}),
       ...(raw.headingLevel ? { headingLevel: raw.headingLevel } : {}),
       ...(raw.blockId ? { blockId: raw.blockId } : {}),
       ...(raw.dividerBefore ? { dividerBefore: true } : {}),
@@ -547,4 +589,76 @@ export function compileUnitTimeline(
     totalSpaceDits: lastToken ? lastToken.endSpaceDits : 0,
     totalWordSpaces: lastToken ? lastToken.endWordSpaces : 0,
   };
+}
+
+const STRUCTURAL_ANNOTATION_TYPES = new Set([
+  "verse",
+  "marker",
+  "line",
+  "section",
+]);
+
+function annotationAnchorKey(a: AnnotationAnchor): string {
+  return `${a.annotationType}\u0000${a.label}`;
+}
+
+/**
+ * Resolves the best matching tokenIndex inside `targetTimeline` for an inline
+ * position `anchorTokenIndex` inside `sourceTimeline` by walking backward to find
+ * the nearest prior structural location annotation (prioritizing `verse`, `marker`,
+ * `line`, and `section` over secondary annotations), falling back to `0`.
+ */
+export function findAlignedTokenIndex(
+  sourceTimeline: UnitTimeline,
+  anchorTokenIndex: number,
+  targetTimeline: UnitTimeline,
+): number {
+  if (
+    sourceTimeline.tokens.length === 0 ||
+    targetTimeline.tokens.length === 0
+  ) {
+    return 0;
+  }
+
+  const targetByAnchor = new Map<string, number>();
+  for (const tok of targetTimeline.tokens) {
+    if (!tok.annotationAnchors) continue;
+    for (const anchor of tok.annotationAnchors) {
+      const key = annotationAnchorKey(anchor);
+      if (!targetByAnchor.has(key)) {
+        targetByAnchor.set(key, tok.tokenIndex);
+      }
+    }
+  }
+  if (targetByAnchor.size === 0) {
+    return 0;
+  }
+
+  const clampedStart = Math.max(
+    0,
+    Math.min(anchorTokenIndex, sourceTimeline.tokens.length - 1),
+  );
+
+  for (const structuralOnly of [true, false]) {
+    for (let i = clampedStart; i >= 0; i--) {
+      const anchors = sourceTimeline.tokens[i]?.annotationAnchors;
+      if (!anchors || anchors.length === 0) continue;
+      for (let k = anchors.length - 1; k >= 0; k--) {
+        const anchor = anchors[k];
+        if (!anchor) continue;
+        if (
+          structuralOnly &&
+          !STRUCTURAL_ANNOTATION_TYPES.has(anchor.annotationType)
+        ) {
+          continue;
+        }
+        const match = targetByAnchor.get(annotationAnchorKey(anchor));
+        if (match !== undefined) {
+          return match;
+        }
+      }
+    }
+  }
+
+  return 0;
 }

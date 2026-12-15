@@ -5,6 +5,7 @@ import {
   PlaybackState,
   SCRUB_PX_PER_WORD,
 } from "../core/playback.js";
+import type { TopBarNavModel } from "../core/remote_catalog.js";
 import type {
   TimelineToken,
   TimingParams,
@@ -31,6 +32,10 @@ export interface PlayerViewElements {
   prevUnitBtn: HTMLButtonElement;
   nextUnitBtn: HTMLButtonElement;
   locationLabel: HTMLElement;
+  locationBtn?: HTMLButtonElement;
+  topGroupSelect?: HTMLSelectElement;
+  topUnitSelect?: HTMLSelectElement;
+  unitStepGroup?: HTMLElement;
   wakeLockBadge: HTMLElement;
   authBanner: HTMLElement;
   authBannerMessage: HTMLElement;
@@ -220,6 +225,76 @@ export class PlayerView {
     this.el.threadProgress.hidden = !threadName;
     this.el.prevUnitBtn.disabled = !hasPrevUnit;
     this.el.nextUnitBtn.disabled = !hasNextUnit;
+  }
+
+  setTopBarNavigation(
+    model: TopBarNavModel,
+    workTitle: string,
+    activeUnitId: string | null,
+    activeUnitTitle: string,
+    threadName: string,
+  ): void {
+    this.setLocationAndThreadLabels(
+      workTitle,
+      activeUnitTitle,
+      threadName,
+      model.canPrevUnit,
+      model.canNextUnit,
+    );
+
+    const groupSel = this.el.topGroupSelect;
+    const unitSel = this.el.topUnitSelect;
+    const locBtn = this.el.locationBtn;
+    const stepGroup = this.el.unitStepGroup;
+    if (!groupSel || !unitSel || !locBtn || !stepGroup) {
+      return;
+    }
+
+    if (model.depth === 0 || model.allUnits.length === 0) {
+      locBtn.hidden = false;
+      groupSel.hidden = true;
+      unitSel.hidden = true;
+      stepGroup.hidden = model.allUnits.length <= 1;
+      return;
+    }
+
+    locBtn.hidden = true;
+    stepGroup.hidden = false;
+
+    if (model.depth === 2 && model.groups.length > 0) {
+      groupSel.hidden = false;
+      const doc = groupSel.ownerDocument;
+      groupSel.replaceChildren(
+        ...model.groups.map((g) => {
+          const opt = doc.createElement("option");
+          opt.value = g.nodeId;
+          opt.textContent = g.title;
+          if (model.activeGroupId && g.nodeId === model.activeGroupId) {
+            opt.selected = true;
+          }
+          return opt;
+        }),
+      );
+    } else {
+      groupSel.hidden = true;
+    }
+
+    const unitList = model.depth === 2 ? model.unitsInActiveGroup : model.allUnits;
+    unitSel.hidden = unitList.length === 0;
+    if (unitList.length > 0) {
+      const doc = unitSel.ownerDocument;
+      unitSel.replaceChildren(
+        ...unitList.map((u) => {
+          const opt = doc.createElement("option");
+          opt.value = u.unitId ?? "";
+          opt.textContent = u.title;
+          if (activeUnitId && u.unitId === activeUnitId) {
+            opt.selected = true;
+          }
+          return opt;
+        }),
+      );
+    }
   }
 
   setEmptyState(empty: boolean): void {

@@ -52,6 +52,8 @@ func TestGoldenFixtures(t *testing.T) {
 		{name: "settings schema invalid", fixture: "settings_schema.invalid.json", wantErr: true, validate: v.ValidateSettingsSchema},
 		{name: "document valid", fixture: "document.valid.json", wantErr: false, validate: v.ValidateLongMorseDocument},
 		{name: "document invalid", fixture: "document.invalid.json", wantErr: true, validate: v.ValidateLongMorseDocument},
+		{name: "work outline valid", fixture: "work_outline.valid.json", wantErr: false, validate: v.ValidateWorkOutlineResponse},
+		{name: "work outline invalid", fixture: "work_outline.invalid.json", wantErr: true, validate: v.ValidateWorkOutlineResponse},
 	}
 
 	for _, tc := range cases {
@@ -210,5 +212,73 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 
 	if err := v.ValidateJSON("NonExistent.schema.json", validManifest); err == nil {
 		t.Fatal("expected error for unknown schema name")
+	}
+
+	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["nodes"] = []any{
+			map[string]any{
+				"id":              "g1",
+				"kind":            "group",
+				"title":           "Group",
+				"workId":          "w1",
+				"workTitle":       "Work",
+				"libraryEntry":    true,
+				"acquisition":     "on-demand",
+				"canonicalWorkId": "Bad UpperCase!",
+			},
+		}
+	})); err == nil {
+		t.Fatal("expected error for invalid canonicalWorkId in BrowseNode")
+	}
+
+	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["nodes"] = []any{
+			map[string]any{
+				"id":             "g1",
+				"kind":           "group",
+				"title":          "Group",
+				"workId":         "w1",
+				"workTitle":      "Work",
+				"topBarNavDepth": 3,
+			},
+		}
+	})); err == nil {
+		t.Fatal("expected error for out-of-range topBarNavDepth=3 in BrowseNode")
+	}
+
+	validOutline := readFixture(t, "work_outline.valid.json")
+	outlineRejections := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{
+			name: "unit missing unitId",
+			mutate: func(m map[string]any) {
+				m["nodes"] = []any{map[string]any{"nodeId": "n1", "kind": "unit", "title": "Ch 1"}}
+			},
+		},
+		{
+			name: "unit with children",
+			mutate: func(m map[string]any) {
+				m["nodes"] = []any{map[string]any{"nodeId": "n1", "kind": "unit", "title": "Ch 1", "unitId": "u1", "children": []any{}}}
+			},
+		},
+		{
+			name: "group with unitId",
+			mutate: func(m map[string]any) {
+				m["nodes"] = []any{map[string]any{"nodeId": "n1", "kind": "group", "title": "Part 1", "unitId": "u1"}}
+			},
+		},
+		{
+			name: "invalid canonicalUnitKey",
+			mutate: func(m map[string]any) {
+				m["nodes"] = []any{map[string]any{"nodeId": "n1", "kind": "unit", "title": "Ch 1", "unitId": "u1", "canonicalUnitKey": "Part 1"}}
+			},
+		},
+	}
+	for _, tc := range outlineRejections {
+		if err := v.ValidateWorkOutlineResponse(mutateJSON(t, validOutline, tc.mutate)); err == nil {
+			t.Fatalf("expected work outline error for %s", tc.name)
+		}
 	}
 }

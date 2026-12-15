@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildTopBarNavModel,
   computeUnitOrderIndex,
+  findAlignedEditions,
+  findAlignedTargetUnit,
+  flattenWorkOutline,
+  getBrowseNodeAcquisition,
+  getBrowseNodeWorkRef,
+  isBrowseNodeLibraryEntry,
   isContentVariantChange,
   mergeCatalogNodesForWork,
   mergeWorkUnitsForNavigation,
+  namespaceCatalogNodeId,
   pickMatchingVariantUnit,
+  resolveEffectiveTopBarNavDepth,
   selectNextPrefetchUnit,
 } from "../../src/core/remote_catalog.js";
 import {
@@ -15,7 +24,9 @@ import {
 import type {
   BrowseNode,
   CatalogNodeRecord,
+  LibraryWorkRecord,
   SettingsSchema,
+  WorkOutlineResponse,
 } from "../../src/core/types.js";
 
 function makeUnitNode(
@@ -280,4 +291,167 @@ test("remote_catalog: isContentVariantChange and pickMatchingVariantUnit handle 
     },
   ];
   assert.equal(pickMatchingVariantUnit(rootGroups, 0), null);
+});
+
+test("remote_catalog: browse metadata helpers, WorkOutline flattening, topBarNavDepth, and aligned editions", () => {
+  const onDemandGroup: BrowseNode = {
+    id: "ed-a",
+    kind: "group",
+    title: "Anthology (Ed A)",
+    workId: "ed-a",
+    workTitle: "Anthology (Ed A)",
+    libraryEntry: true,
+    acquisition: "on-demand",
+    canonicalWorkId: "anthology",
+    editionLabel: "Ed A",
+    topBarNavDepth: 2,
+  };
+  const drillUnit: BrowseNode = {
+    id: "ed-a/part-1/ch-1",
+    kind: "unit",
+    title: "Ch 1",
+    workId: "ed-a",
+    workTitle: "Anthology (Ed A)",
+    workRef: "ed-a",
+    libraryEntry: false,
+    acquisition: "on-demand",
+    canonicalUnitKey: "part-1/ch-1",
+  };
+  const legacyUnit: BrowseNode = {
+    id: "poem-1",
+    kind: "unit",
+    title: "Poem 1",
+    workId: "poem-1",
+    workTitle: "Poem 1",
+  };
+
+  assert.equal(isBrowseNodeLibraryEntry(onDemandGroup), true);
+  assert.equal(isBrowseNodeLibraryEntry(drillUnit), false);
+  assert.equal(isBrowseNodeLibraryEntry(legacyUnit), true);
+  assert.equal(getBrowseNodeAcquisition(onDemandGroup), "on-demand");
+  assert.equal(getBrowseNodeAcquisition(legacyUnit), "download");
+  assert.equal(getBrowseNodeWorkRef(onDemandGroup), "ed-a");
+  assert.equal(getBrowseNodeWorkRef(drillUnit), "ed-a");
+  assert.equal(namespaceCatalogNodeId("ed-a", "part-1"), "ed-a::part-1");
+  assert.equal(namespaceCatalogNodeId("ed-a", "ed-a::part-1"), "ed-a::part-1");
+
+  // 3-level WorkOutline flattens cleanly, inheriting workId/workTitle & defaulting role="bodymatter",
+  // and buildTopBarNavModel promotes bottom 2 levels ([Book, Chapter]).
+  const deepOutline: WorkOutlineResponse = {
+    workId: "ed-a",
+    workTitle: "Anthology (Ed A)",
+    canonicalWorkId: "anthology",
+    editionLabel: "Ed A",
+    topBarNavDepth: 2,
+    nodes: [
+      {
+        nodeId: "vol-1",
+        kind: "group",
+        title: "Volume I",
+        children: [
+          {
+            nodeId: "part-1",
+            kind: "group",
+            title: "Part I",
+            children: [
+              {
+                nodeId: "ch-1",
+                kind: "unit",
+                title: "Chapter 1",
+                unitId: "ed-a/ch-1",
+                canonicalUnitKey: "part-1/ch-1",
+              },
+              {
+                nodeId: "ch-2",
+                kind: "unit",
+                title: "Chapter 2",
+                unitId: "ed-a/ch-2",
+                canonicalUnitKey: "part-1/ch-2",
+              },
+            ],
+          },
+          {
+            nodeId: "part-2",
+            kind: "group",
+            title: "Part II",
+            children: [
+              {
+                nodeId: "ch-3",
+                kind: "unit",
+                title: "Chapter 3",
+                unitId: "ed-a/ch-3",
+                canonicalUnitKey: "part-2/ch-1",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const flat = flattenWorkOutline("canon", deepOutline, "remote");
+  assert.equal(flat.length, 6);
+  const ch1 = flat.find((n) => n.unitId === "ed-a/ch-1");
+  assert.equal(ch1?.workId, "ed-a");
+  assert.equal(ch1?.role, "bodymatter");
+  assert.equal(ch1?.nodeId, "ed-a::ch-1");
+  assert.equal(ch1?.parentId, "ed-a::part-1");
+
+  const nav2 = buildTopBarNavModel({ topBarNavDepth: 2 }, flat, "ed-a/ch-2");
+  assert.equal(nav2.depth, 2);
+  assert.deepEqual(
+    nav2.groups.map((g) => g.title),
+    ["Part I", "Part II"],
+  );
+  assert.equal(nav2.activeGroupId, "ed-a::part-1");
+  assert.equal(nav2.unitsInActiveGroup.length, 2);
+  assert.equal(nav2.canPrevUnit, true);
+  assert.equal(nav2.canNextUnit, true);
+
+  // Clamps depth=2 down to 1 when units are flat, and 0 for single-unit works.
+  const flatMulti = [makeUnitNode("w-flat", "u1", 0), makeUnitNode("w-flat", "u2", 1)];
+  assert.equal(resolveEffectiveTopBarNavDepth(2, flatMulti), 1);
+  assert.equal(resolveEffectiveTopBarNavDepth(2, [flatMulti[0]!]), 0);
+  const nav1 = buildTopBarNavModel({ topBarNavDepth: 1 }, flatMulti, "u1");
+  assert.equal(nav1.depth, 1);
+  assert.equal(nav1.unitsInActiveGroup.length, 2);
+  const nav0 = buildTopBarNavModel({ topBarNavDepth: 0 }, flatMulti, "u1");
+  assert.equal(nav0.depth, 0);
+
+  // Aligned editions and target unit fallback.
+  const works: LibraryWorkRecord[] = [
+    {
+      pluginId: "canon",
+      workId: "ed-b",
+      workTitle: "Edition B",
+      workRef: "ed-b",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "anthology",
+      editionLabel: "Edition B",
+      topBarNavDepth: 2,
+      addedAt: "2026-12-15T00:00:00Z",
+    },
+    {
+      pluginId: "canon",
+      workId: "ed-a",
+      workTitle: "Edition A",
+      workRef: "ed-a",
+      origin: "remote",
+      acquisition: "on-demand",
+      canonicalWorkId: "anthology",
+      editionLabel: "Edition A",
+      topBarNavDepth: 2,
+      addedAt: "2026-12-15T00:00:00Z",
+    },
+  ];
+  const editions = findAlignedEditions(works, works[0]);
+  assert.deepEqual(
+    editions.map((e) => e.workId),
+    ["ed-a", "ed-b"],
+  );
+  assert.equal(findAlignedTargetUnit(flat, "part-1/ch-2").matchedCanonical, true);
+  const fallback = findAlignedTargetUnit(flat, "missing-unit");
+  assert.equal(fallback.matchedCanonical, false);
+  assert.equal(fallback.unit?.unitId, "ed-a/ch-1");
 });

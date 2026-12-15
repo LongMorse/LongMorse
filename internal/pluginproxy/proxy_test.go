@@ -369,3 +369,76 @@ func TestProxyForwardsUserAgentAndRetryAfter(t *testing.T) {
 			recNoUA.Code, recNoUA.Header().Get("Retry-After"), recNoUA.Header().Get("Set-Cookie"))
 	}
 }
+
+func TestProxyOutlineFlows(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+
+	var seenPath atomic.Value
+	var seenQuery atomic.Value
+	var seenLang atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath.Store(r.URL.Path)
+		seenQuery.Store(r.URL.RawQuery)
+		seenLang.Store(r.Header.Get("X-LongMorse-Language"))
+		switch r.URL.Path {
+		case "/v1/manifest":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, buildManifestJSON("outline-src", "", "", 1, false))
+		case "/v1/outline/ed-a", "/v1/outline/canon/ed-a":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, []byte(`{"workId":"ed-a","workTitle":"Edition A","nodes":[{"nodeId":"ed-a/u1","kind":"unit","title":"Ch 1","unitId":"ed-a/u1"}]}`))
+		case "/v1/outline/too-big":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			mustWriteTestResp(t, w, bytes.Repeat([]byte("a"), config.ProxyMetadataMaxBytes+10))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			mustWriteTestResp(t, w, []byte(`{"error":{"code":"not_found","message":"unknown workRef"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "outline-src", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	// Single-segment workRef + query forwarding + X-LongMorse-Language.
+	reqSingle := httptest.NewRequest(http.MethodGet, "/plugins/outline-src/api/outline/ed-a?outline-src.edition=ed-a", nil)
+	reqSingle.Header.Set("X-LongMorse-Language", "es-MX")
+	recSingle := httptest.NewRecorder()
+	if err := proxy.ProxyOutline(recSingle, reqSingle, cfg, user, "req-o1", "ed-a"); err != nil {
+		t.Fatalf("ProxyOutline single: %v", err)
+	}
+	if recSingle.Code != http.StatusOK || mustLoadAtomicString(t, &seenPath) != "/v1/outline/ed-a" ||
+		mustLoadAtomicString(t, &seenQuery) != "outline-src.edition=ed-a" ||
+		mustLoadAtomicString(t, &seenLang) != "es-MX" {
+		t.Fatalf("unexpected single outline result: code=%d path=%q query=%q lang=%q",
+			recSingle.Code, mustLoadAtomicString(t, &seenPath), mustLoadAtomicString(t, &seenQuery), mustLoadAtomicString(t, &seenLang))
+	}
+
+	// Multi-segment workRef.
+	reqMulti := httptest.NewRequest(http.MethodGet, "/plugins/outline-src/api/outline/canon/ed-a", nil)
+	recMulti := httptest.NewRecorder()
+	if err := proxy.ProxyOutline(recMulti, reqMulti, cfg, user, "req-o2", "canon/ed-a"); err != nil {
+		t.Fatalf("ProxyOutline multi: %v", err)
+	}
+	if recMulti.Code != http.StatusOK || mustLoadAtomicString(t, &seenPath) != "/v1/outline/canon/ed-a" {
+		t.Fatalf("unexpected multi outline result: code=%d path=%q", recMulti.Code, mustLoadAtomicString(t, &seenPath))
+	}
+
+	// Invalid traversal rejected with ErrInvalidInput (400).
+	if err := proxy.ProxyOutline(httptest.NewRecorder(), reqSingle, cfg, user, "req-obad", "../secret"); !errors.Is(err, apperr.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for traversal workRef, got %v", err)
+	}
+
+	// Exceeding ProxyMetadataMaxBytes rejected with ErrUpstreamBadGateway (502).
+	reqBig := httptest.NewRequest(http.MethodGet, "/plugins/outline-src/api/outline/too-big", nil)
+	if err := proxy.ProxyOutline(httptest.NewRecorder(), reqBig, cfg, user, "req-obig", "too-big"); !errors.Is(err, apperr.ErrUpstreamBadGateway) {
+		t.Fatalf("expected ErrUpstreamBadGateway for >2MB outline response, got %v", err)
+	}
+}

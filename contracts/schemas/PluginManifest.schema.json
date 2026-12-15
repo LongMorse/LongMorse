@@ -63,6 +63,9 @@
         "userCleanup": {
           "type": "boolean"
         },
+        "workOutline": {
+          "type": "boolean"
+        },
         "upstreamOAuth": {
           "type": "boolean"
         }

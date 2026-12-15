@@ -1,0 +1,12 @@
+{
+  "workId": "ed-a",
+  "workTitle": "Classic Anthology (Edition A)",
+  "topBarNavDepth": 3,
+  "nodes": [
+    {
+      "nodeId": "ed-a/part-1/ch-1",
+      "kind": "unit",
+      "title": "Chapter 1"
+    }
+  ]
+}

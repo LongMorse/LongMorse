@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longmorse.net/schemas/v1/WorkOutlineResponse.schema.json",
+  "title": "LongMorse WorkOutlineResponse v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["workId", "workTitle", "nodes"],
+  "properties": {
+    "workId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workTitle": {
+      "type": "string",
+      "minLength": 1
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+    },
+    "canonicalWorkId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9/_-]{0,127}$"
+    },
+    "editionLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "topBarNavDepth": {
+      "type": "integer",
+      "enum": [0, 1, 2]
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/CatalogTreeNode"
+      }
+    }
+  },
+  "$defs": {
+    "CatalogTreeNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nodeId", "kind", "title"],
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "group"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role": {
+              "type": "string",
+              "enum": ["frontmatter", "bodymatter", "backmatter"]
+            },
+            "subtitle": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string",
+              "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+            },
+            "byteSizeEstimate": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CatalogTreeNode"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nodeId", "kind", "title", "unitId"],
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "unit"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "unitId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pluginRef": {
+              "type": "string",
+              "minLength": 1
+            },
+            "canonicalUnitKey": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9/_-]{0,127}$"
+            },
+            "role": {
+              "type": "string",
+              "enum": ["frontmatter", "bodymatter", "backmatter"]
+            },
+            "subtitle": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string",
+              "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+            },
+            "byteSizeEstimate": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    }
+  }
+}

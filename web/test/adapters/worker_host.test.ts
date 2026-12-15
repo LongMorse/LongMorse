@@ -361,6 +361,46 @@ test("http_client: CSRF/Language headers, diagnostics ring buffer, and 410 Gone 
   assert.equal(principal.username, "bob");
 });
 
+test("http_client: fetchPluginOutline forwards multi-segment workRef, query params, and X-LongMorse-Language", async () => {
+  let seenUrl = "";
+  let seenLang = "";
+  const client = new LongMorseHttpClient({
+    fetchFn: async (input, init) => {
+      seenUrl = String(input);
+      seenLang = new Headers(init?.headers).get("X-LongMorse-Language") ?? "";
+      return new Response(
+        JSON.stringify({
+          workId: "ed-a",
+          workTitle: "Edition A",
+          nodes: [
+            {
+              nodeId: "ed-a/part-1/ch-1",
+              kind: "unit",
+              title: "Chapter 1",
+              unitId: "ed-a/part-1/ch-1",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+
+  const outline = await client.fetchPluginOutline(
+    "canon",
+    "series/ed-a",
+    "es-MX",
+    new URLSearchParams({ "canon.notes": "false" }),
+  );
+  assert.equal(
+    seenUrl,
+    "/plugins/canon/api/outline/series/ed-a?canon.notes=false",
+  );
+  assert.equal(seenLang, "es-MX");
+  assert.equal(outline.workId, "ed-a");
+  assert.equal(outline.nodes.length, 1);
+});
+
 test("local_import: dynamic extension aggregation and collision lookup", () => {
   const plugins: PluginMetadataRecord[] = [
     {

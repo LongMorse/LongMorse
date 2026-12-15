@@ -35,11 +35,18 @@ import {
   updateScrubByDeltaY,
 } from "../core/playback.js";
 import {
+  buildTopBarNavModel,
   computeUnitOrderIndex,
+  findAlignedEditions,
+  findAlignedTargetUnit,
+  flattenWorkOutline,
+  getBrowseNodeAcquisition,
+  getBrowseNodeWorkRef,
   isContentVariantChange,
   mergeCatalogNodesForWork,
   mergeWorkUnitsForNavigation,
   pickMatchingVariantUnit,
+  resolveEffectiveTopBarNavDepth,
   selectNextPrefetchUnit,
 } from "../core/remote_catalog.js";
 import {
@@ -59,11 +66,13 @@ import {
 import {
   cloneThreadFromActive,
   isSyncableThread,
+  resolveThreadNameForWorkChange,
   stripOfflineCopySuffix,
 } from "../core/threads.js";
 import {
   buildUnitTransitionPrefix,
   compileUnitTimeline,
+  findAlignedTokenIndex,
 } from "../core/timeline.js";
 import type {
   BootstrapPlugin,
@@ -71,6 +80,7 @@ import type {
   CatalogNodeRecord,
   ContentOrigin,
   DeviceSettings,
+  LibraryWorkRecord,
   ListeningThread,
   LongMorseDocument,
   ServerThreadPayload,
@@ -367,6 +377,7 @@ export class LongMorseApp {
   private sessionMeta: SessionMeta = { lastSignedInUser: null };
   private plugins: BootstrapPlugin[] = [];
   private threads: ThreadRecord[] = [];
+  private libraryWorks: LibraryWorkRecord[] = [];
   private catalogNodes: CatalogNodeRecord[] = [];
   private activeDocument: LongMorseDocument | null = null;
   private timeline: UnitTimeline | null = null;
@@ -382,6 +393,7 @@ export class LongMorseApp {
   private remoteWorkGroupId = new Map<string, string>();
   private remoteOutlinePending = new Set<string>();
   private prefetchInFlight = new Set<string>();
+  private unitNavigationPending = false;
   private swStatusLabel = "Checking";
   private principal: { userId: string; username: string; role: string } | null =
     null;
@@ -413,6 +425,10 @@ export class LongMorseApp {
         prevUnitBtn: byId(doc, "prev-unit-btn"),
         nextUnitBtn: byId(doc, "next-unit-btn"),
         locationLabel: byId(doc, "location-label"),
+        locationBtn: byId(doc, "location-btn") as HTMLButtonElement,
+        topGroupSelect: byId(doc, "top-group-select") as HTMLSelectElement,
+        topUnitSelect: byId(doc, "top-unit-select") as HTMLSelectElement,
+        unitStepGroup: byId(doc, "unit-step-group"),
         wakeLockBadge: byId(doc, "wake-lock-badge"),
         authBanner: byId(doc, "auth-banner"),
         authBannerMessage: byId(doc, "auth-banner-message"),
@@ -473,7 +489,8 @@ export class LongMorseApp {
             pluginRef,
             origin,
           ),
-        onDeleteWork: (workId) => void this.handleDeleteWork(workId),
+        onDeleteWork: (workId, pluginId) =>
+          void this.handleDeleteWork(workId, pluginId),
         onBrowsePlugin: (pluginId, parentId, query) =>
           this.handleBrowsePlugin(pluginId, parentId, query),
         onDownloadBrowseNode: (pluginId, node) =>
@@ -527,6 +544,8 @@ export class LongMorseApp {
         onReloadApp: () => this.handleReloadApp(),
         onExportDiagnostics: () => this.handleExportDiagnostics(),
         onResetDefaults: () => void this.handleResetDefaults(),
+        onSwitchEdition: (pid, wid) =>
+          void this.switchToAlignedEdition(pid, wid),
       },
     );
 
@@ -544,8 +563,8 @@ export class LongMorseApp {
       onCreateThread: () => void this.handleCreateThread(),
       onRenameThread: (id, name) => void this.handleRenameThread(id, name),
       onDeleteThread: (id) => void this.handleDeleteThread(id),
-      onDownloadWork: (pid, wid, pref) =>
-        void this.downloadWorkById(pid, wid, pref),
+      onDownloadWork: (pid, wid, pref, wref, uid) =>
+        void this.hydrateThreadWork(pid, wid, pref, wref, uid),
       onResolveKeepOffline: (cid) => void this.resolveConflictKeepOffline(cid),
       onResolveUseServer: (cid) => void this.resolveConflictUseServer(cid),
       onResolveKeepBoth: (cid) => void this.resolveConflictKeepBoth(cid),
@@ -558,8 +577,16 @@ export class LongMorseApp {
       searchInput: byId(doc, "location-search-input"),
       breadcrumbEl: byId(doc, "location-breadcrumb"),
       treeEl: byId(doc, "location-tree"),
-      onSelectUnit: (pid, wid, wt, uid, pref, orig) =>
-        void this.navigateToUnit(pid, wid, wt, uid, pref, orig),
+      onSelectUnit: (pid, wid, wt, uid, pref, orig) => {
+        const active = this.getActiveThread()?.currentThread;
+        if (!active || active.pluginId !== pid || active.workId !== wid) {
+          void this.openWorkUnit(pid, wid, wt, uid, pref, orig);
+          return;
+        }
+        void this.navigateToUnit(pid, wid, wt, uid, pref, orig);
+      },
+      onSelectEdition: (pid, wid) =>
+        void this.switchToAlignedEdition(pid, wid),
     });
 
     this.bindStaticControls();
@@ -589,7 +616,60 @@ export class LongMorseApp {
         mergedNodes,
         t?.workId ?? null,
         t?.unitId ?? null,
+        {
+          alignedEditions: this.getAlignedEditionsForActive(),
+          activeWorkKey: this.getActiveWorkKey() ?? null,
+        },
       );
+    });
+    const topGroupSelect = byId(this.doc, "top-group-select") as HTMLSelectElement;
+    topGroupSelect.addEventListener("change", () => {
+      const t = this.getActiveThread()?.currentThread;
+      if (!t) return;
+      const groupId = topGroupSelect.value;
+      const workNodes = mergeCatalogNodesForWork(
+        this.catalogNodes,
+        t.workId,
+        this.getUnitListForActiveWork(),
+      );
+      const groupUnits = workNodes
+        .filter((n) => n.kind === "unit" && n.unitId && n.parentId === groupId)
+        .sort((a, b) => a.orderIndex - b.orderIndex);
+      const first = selectDefaultUnitNode(groupUnits) ?? groupUnits[0];
+      if (first && first.unitId) {
+        void this.navigateToUnit(
+          first.pluginId,
+          first.workId,
+          first.workTitle,
+          first.unitId,
+          first.pluginRef,
+          first.origin,
+          { startTarget: 0 },
+        );
+      } else {
+        this.renderPlayer();
+      }
+    });
+    const topUnitSelect = byId(this.doc, "top-unit-select") as HTMLSelectElement;
+    topUnitSelect.addEventListener("change", () => {
+      const t = this.getActiveThread()?.currentThread;
+      if (!t) return;
+      const targetUnitId = topUnitSelect.value;
+      const units = this.getUnitListForActiveWork();
+      const target = units.find((u) => u.unitId === targetUnitId);
+      if (target && target.unitId) {
+        void this.navigateToUnit(
+          target.pluginId,
+          target.workId,
+          target.workTitle,
+          target.unitId,
+          target.pluginRef,
+          target.origin,
+          { startTarget: 0 },
+        );
+      } else {
+        this.renderPlayer();
+      }
     });
     byId(this.doc, "play-pause-btn").addEventListener("click", () => {
       if (this.playback.status === "playing") {
@@ -733,6 +813,7 @@ export class LongMorseApp {
       lastSignedInUser: null,
     };
     this.threads = await this.idb.listThreads();
+    this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     const metaList = await this.idb.listPluginMetadata();
     this.plugins = metaList.map((m) => ({
@@ -743,6 +824,27 @@ export class LongMorseApp {
       ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
       ...(m.clientPlugin ? { clientPlugin: m.clientPlugin } : {}),
     }));
+  }
+
+  private getUiLanguage(): string {
+    return this.deviceSettings?.defaultThreadPrefs.language || "en";
+  }
+
+  private getActiveWork(): LibraryWorkRecord | undefined {
+    const active = this.getActiveThread()?.currentThread;
+    if (!active) return undefined;
+    return this.libraryWorks.find(
+      (w) => w.pluginId === active.pluginId && w.workId === active.workId,
+    );
+  }
+
+  private getActiveWorkKey(): string | undefined {
+    const active = this.getActiveThread()?.currentThread;
+    return active ? `${active.pluginId}\u0000${active.workId}` : undefined;
+  }
+
+  private getAlignedEditionsForActive(): LibraryWorkRecord[] {
+    return findAlignedEditions(this.libraryWorks, this.getActiveWork());
   }
 
   private getActiveThread(): ThreadRecord | null {
@@ -792,7 +894,6 @@ export class LongMorseApp {
   private applyLocale(language?: string): void {
     const lang =
       language ??
-      this.getActiveThread()?.currentThread.language ??
       this.deviceSettings.defaultThreadPrefs.language;
     const locale = getLocale(lang);
     this.doc.documentElement.lang = locale.langCode;
@@ -1116,16 +1217,17 @@ export class LongMorseApp {
       this.syncedSettingsRec.settings,
       active,
     );
+    const abbrLang = doc.language || active.language || this.getUiLanguage();
     const langCfg =
-      this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[active.language];
+      this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[abbrLang];
     const abbrEnabled = langCfg
       ? langCfg.enabled
-      : defaultAbbreviationSettingsForLanguage(active.language).enabled;
+      : defaultAbbreviationSettingsForLanguage(abbrLang).enabled;
     const sessionMap = abbrEnabled
       ? resolveSessionAbbreviations(
           langCfg?.disabledIds ?? [],
           Math.random,
-          active.language,
+          abbrLang,
         )
       : new Map<string, string>();
 
@@ -1225,7 +1327,14 @@ export class LongMorseApp {
   ): Promise<void> {
     if (!this.isOnline()) return;
     const plugin = this.plugins.find((p) => p.id === pluginId);
-    if (!plugin || plugin.status !== "ready" || !plugin.capabilities?.browse) {
+    if (!plugin || plugin.status !== "ready") {
+      return;
+    }
+    if (plugin.capabilities?.workOutline) {
+      void this.prefetchNextUnitForActiveWork();
+      return;
+    }
+    if (!plugin.capabilities?.browse) {
       return;
     }
     const workKey = `${pluginId}:${workId}`;
@@ -1264,14 +1373,17 @@ export class LongMorseApp {
     if (!active || !this.activeDocument) return;
 
     const units = this.getUnitListForActiveWork();
-    const downloadedUnitIds = new Set<string>();
-    for (const n of this.catalogNodes) {
-      if (n.pluginId === active.pluginId && n.kind === "unit" && n.unitId) {
-        downloadedUnitIds.add(n.unitId);
-      }
+    const curIdx = units.findIndex((u) => u.unitId === active.unitId);
+    const cur = curIdx >= 0 ? units[curIdx] : undefined;
+    const next = selectNextPrefetchUnit(units, active.unitId, new Set());
+    if (
+      !next ||
+      !next.unitId ||
+      (cur && cur.parentId !== next.parentId) ||
+      (next.role ?? "bodymatter") === "backmatter"
+    ) {
+      return;
     }
-    const next = selectNextPrefetchUnit(units, active.unitId, downloadedUnitIds);
-    if (!next || !next.unitId) return;
 
     const flightKey = `${next.pluginId}:${next.unitId}`;
     if (this.prefetchInFlight.has(flightKey)) return;
@@ -1297,6 +1409,7 @@ export class LongMorseApp {
         next.orderIndex,
       );
       this.catalogNodes = await this.idb.listCatalogNodes();
+      this.libraryWorks = await this.idb.listLibraryWorks();
       this.renderPlayer();
     } catch {
       // Background prefetch failures are silent; foreground navigation handles errors.
@@ -1307,27 +1420,37 @@ export class LongMorseApp {
 
   private renderPlayer(): void {
     const active = this.getActiveThread()?.currentThread;
-    const units = this.getUnitListForActiveWork();
-    const curUnitIdx = active
-      ? units.findIndex((u) => u.unitId === active.unitId)
-      : -1;
-    const curUnit = curUnitIdx >= 0 ? units[curUnitIdx] : undefined;
+    const activeWork = this.getActiveWork();
+    const workNodes = mergeCatalogNodesForWork(
+      this.catalogNodes,
+      active?.workId ?? null,
+      this.getUnitListForActiveWork(),
+    );
+    const navModel = buildTopBarNavModel(
+      activeWork,
+      workNodes,
+      active?.unitId ?? null,
+    );
+    const curUnit =
+      navModel.activeUnitIndex >= 0
+        ? navModel.allUnits[navModel.activeUnitIndex]
+        : undefined;
 
-    this.playerView.setLocationAndThreadLabels(
+    this.playerView.setTopBarNavigation(
+      navModel,
       active?.workTitle ?? "",
+      active?.unitId ?? null,
       curUnit?.title ?? active?.unitId ?? "",
       active?.name ?? "Threads",
-      curUnitIdx > 0,
-      curUnitIdx >= 0 && curUnitIdx < units.length - 1,
     );
     this.playerView.setCarryoverContext(this.carryoverContext);
     const activeUndo =
       this.playback.undoState !== null &&
       Date.now() <= this.playback.undoState.expiresAtMs;
-    const activeLang =
-      active?.language ?? this.deviceSettings.defaultThreadPrefs.language;
     this.playerView.showUndoBanner(
-      activeUndo ? getLocale(activeLang).player.undoUnitStartDefault : null,
+      activeUndo
+        ? getLocale(this.getUiLanguage()).player.undoUnitStartDefault
+        : null,
     );
 
     if (this.timeline) {
@@ -1463,6 +1586,7 @@ export class LongMorseApp {
     if (active) {
       const units = this.getUnitListForActiveWork();
       const curIdx = units.findIndex((u) => u.unitId === active.unitId);
+      const currentUnit = curIdx >= 0 ? units[curIdx] : undefined;
       const next = curIdx >= 0 ? units[curIdx + 1] : undefined;
       if (
         next &&
@@ -1472,6 +1596,7 @@ export class LongMorseApp {
           active.autoAdvanceMaxUnits,
           this.autoAdvancedCount,
           next,
+          currentUnit,
         )
       ) {
         this.autoAdvancedCount += 1;
@@ -1544,9 +1669,10 @@ export class LongMorseApp {
   }
 
   private async stepWordBy(dir: -1 | 1): Promise<void> {
-    if (!this.timeline || this.timeline.tokens.length === 0) return;
+    if (this.unitNavigationPending || !this.timeline || this.timeline.tokens.length === 0) {
+      return;
+    }
     const wasPlaying = this.playback.status === "playing";
-    this.stopPlaybackAudio();
     const active = this.getActiveThread()?.currentThread;
     if (
       active &&
@@ -1563,6 +1689,7 @@ export class LongMorseApp {
     ) {
       return;
     }
+    this.stopPlaybackAudio();
     this.playback = commitPendingSeek(stepWord(this.playback, dir));
     void this.persistActivePosition(this.playback.targetTokenIndex);
     if (wasPlaying && this.playback.status !== "ended") {
@@ -1573,8 +1700,10 @@ export class LongMorseApp {
   }
 
   private async stepSentence(dir: -1 | 1): Promise<void> {
+    if (this.unitNavigationPending) {
+      return;
+    }
     const wasPlaying = this.playback.status === "playing";
-    this.stopPlaybackAudio();
     const active = this.getActiveThread()?.currentThread;
     if (
       active &&
@@ -1591,6 +1720,7 @@ export class LongMorseApp {
     ) {
       return;
     }
+    this.stopPlaybackAudio();
     const stepped =
       dir < 0
         ? stepSentenceBackward(
@@ -1600,8 +1730,12 @@ export class LongMorseApp {
           )
         : stepSentenceForward(this.playback);
     this.playback = commitPendingSeek(stepped);
-    void this.persistActivePosition(this.playback.targetTokenIndex);
-    if (wasPlaying) {
+    const persistToken =
+      this.playback.status === "ended" && this.timeline
+        ? resolveUnitStartTokenIndex(this.timeline, "last-word")
+        : this.playback.targetTokenIndex;
+    void this.persistActivePosition(persistToken);
+    if (wasPlaying && this.playback.status !== "ended") {
       void this.startPlaying({ includeIdleLeadIn: false });
     } else {
       this.renderPlayer();
@@ -1726,81 +1860,99 @@ export class LongMorseApp {
     const autoAdvanceTransition = options?.autoAdvanceTransition;
     const carryoverContext = options?.carryoverContext ?? null;
 
-    this.clearUndoTimer();
-    this.stopPlaybackAudio();
-    const existingDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
-    if (!existingDoc && origin === "remote") {
-      const knownUnit = this.getUnitListForActiveWork().find(
-        (u) => u.unitId === unitId,
-      );
-      try {
-        await this.downloadWorkById(
+    this.unitNavigationPending = true;
+    try {
+      const existingDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
+      if (!existingDoc && origin === "remote") {
+        const knownUnit = this.getUnitListForActiveWork().find(
+          (u) => u.unitId === unitId,
+        );
+        try {
+          await this.downloadWorkById(
+            pluginId,
+            workId,
+            pluginRef,
+            {
+              id: pluginRef,
+              kind: "unit",
+              title: knownUnit?.title ?? unitId,
+              workId,
+              workTitle,
+              downloadable: true,
+            },
+            knownUnit?.orderIndex,
+          );
+          this.catalogNodes = await this.idb.listCatalogNodes();
+          this.libraryWorks = await this.idb.listLibraryWorks();
+        } catch (err) {
+          this.playerView.showErrorBanner(
+            err instanceof Error
+              ? err.message
+              : "Failed to load requested section.",
+          );
+          this.renderPlayer();
+          return;
+        }
+      }
+      this.clearUndoTimer();
+      this.stopPlaybackAudio();
+      this.playerView.showErrorBanner(null);
+
+      const active = this.getActiveThread();
+      if (active) {
+        const libWork = this.libraryWorks.find(
+          (w) => w.pluginId === pluginId && w.workId === workId,
+        );
+        const updated: ListeningThread = {
+          ...active.currentThread,
+          name: resolveThreadNameForWorkChange(
+            active.currentThread.name,
+            active.currentThread.workTitle,
+            workTitle,
+          ),
           pluginId,
           workId,
+          workTitle,
+          ...(libWork?.workRef
+            ? { workRef: libWork.workRef }
+            : active.currentThread.workRef
+              ? { workRef: active.currentThread.workRef }
+              : {}),
           pluginRef,
-          {
-            id: pluginRef,
-            kind: "unit",
-            title: knownUnit?.title ?? unitId,
-            workId,
-            workTitle,
-            downloadable: true,
-          },
-          knownUnit?.orderIndex,
-        );
-        this.catalogNodes = await this.idb.listCatalogNodes();
-      } catch (err) {
-        this.clearCarryoverContext();
-        this.playerView.showErrorBanner(
-          err instanceof Error
-            ? err.message
-            : "Failed to load requested section.",
-        );
-        this.renderPlayer();
-        return;
+          unitId,
+          tokenIndex: typeof startTarget === "number" ? startTarget : 0,
+          lastUsedAt: new Date().toISOString(),
+        };
+        await this.saveThreadAndEnqueue(active, updated);
       }
-    }
-    this.playerView.showErrorBanner(null);
-
-    const active = this.getActiveThread();
-    if (active) {
-      const updated: ListeningThread = {
-        ...active.currentThread,
-        pluginId,
-        workId,
-        workTitle,
-        pluginRef,
-        unitId,
-        tokenIndex: typeof startTarget === "number" ? startTarget : 0,
-        lastUsedAt: new Date().toISOString(),
-      };
-      await this.saveThreadAndEnqueue(active, updated);
-    }
-    await this.loadActiveThreadDocument(carryoverContext, startTarget);
-    if (typeof startTarget !== "number") {
-      const persistedIndex =
-        startTarget === "end" && this.timeline
-          ? resolveUnitStartTokenIndex(this.timeline, "last-word")
-          : this.playback.targetTokenIndex;
-      if (persistedIndex > 0) {
-        await this.persistActivePosition(persistedIndex);
+      await this.loadActiveThreadDocument(carryoverContext, startTarget);
+      if (typeof startTarget !== "number") {
+        const persistedIndex =
+          startTarget === "end" && this.timeline
+            ? resolveUnitStartTokenIndex(this.timeline, "last-word")
+            : this.playback.targetTokenIndex;
+        if (persistedIndex > 0) {
+          await this.persistActivePosition(persistedIndex);
+        }
       }
-    }
-    if (autoplay) {
-      if (autoAdvanceTransition) {
-        const alreadyElapsedSilenceSec =
-          autoAdvanceTransition.baseElapsedSilenceSec +
-          Math.max(
-            0,
-            (performance.now() - autoAdvanceTransition.startedAtWallMs) / 1000,
-          );
-        await this.startPlaying({
-          includeIdleLeadIn: false,
-          autoAdvanceTransition: { alreadyElapsedSilenceSec },
-        });
-      } else {
-        await this.startPlaying({ includeIdleLeadIn });
+      if (autoplay) {
+        if (autoAdvanceTransition) {
+          const alreadyElapsedSilenceSec =
+            autoAdvanceTransition.baseElapsedSilenceSec +
+            Math.max(
+              0,
+              (performance.now() - autoAdvanceTransition.startedAtWallMs) / 1000,
+            );
+          await this.startPlaying({
+            includeIdleLeadIn: false,
+            autoAdvanceTransition: { alreadyElapsedSilenceSec },
+          });
+        } else {
+          await this.startPlaying({ includeIdleLeadIn });
+        }
       }
+    } finally {
+      this.unitNavigationPending = false;
     }
   }
 
@@ -1813,9 +1965,37 @@ export class LongMorseApp {
     origin: ContentOrigin,
   ): Promise<void> {
     const existingForWork = this.threads.find(
-      (r) => r.currentThread.workId === workId && r.conflictOfThreadId === null,
+      (r) =>
+        r.currentThread.pluginId === pluginId &&
+        r.currentThread.workId === workId &&
+        r.conflictOfThreadId === null,
     );
     if (existingForWork) {
+      if (origin === "remote") {
+        const cachedDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
+        if (!cachedDoc) {
+          try {
+            await this.downloadWorkById(pluginId, workId, pluginRef, {
+              id: pluginRef,
+              kind: "unit",
+              title: unitId,
+              workId,
+              workTitle,
+              downloadable: true,
+            });
+            this.catalogNodes = await this.idb.listCatalogNodes();
+            this.libraryWorks = await this.idb.listLibraryWorks();
+          } catch (err) {
+            this.playerView.showErrorBanner(
+              err instanceof Error
+                ? err.message
+                : "Failed to load requested section.",
+            );
+            this.renderPlayer();
+            return;
+          }
+        }
+      }
       this.deviceSettings = {
         ...this.deviceSettings,
         activeThreadId: existingForWork.id,
@@ -1832,9 +2012,38 @@ export class LongMorseApp {
       return;
     }
 
+    if (origin === "remote") {
+      const cachedDoc = await this.idb.getLatestDocumentByUnit(pluginId, unitId);
+      if (!cachedDoc) {
+        try {
+          await this.downloadWorkById(pluginId, workId, pluginRef, {
+            id: pluginRef,
+            kind: "unit",
+            title: unitId,
+            workId,
+            workTitle,
+            downloadable: true,
+          });
+          this.catalogNodes = await this.idb.listCatalogNodes();
+          this.libraryWorks = await this.idb.listLibraryWorks();
+        } catch (err) {
+          this.playerView.showErrorBanner(
+            err instanceof Error
+              ? err.message
+              : "Failed to load requested section.",
+          );
+          this.renderPlayer();
+          return;
+        }
+      }
+    }
+
     const seed =
       this.getActiveThread()?.currentThread ??
       this.deviceSettings.defaultThreadPrefs;
+    const libWork = this.libraryWorks.find(
+      (w) => w.pluginId === pluginId && w.workId === workId,
+    );
     const threadId = generateId("thread");
     const newThread = createDefaultListeningThread({
       id: threadId,
@@ -1842,9 +2051,10 @@ export class LongMorseApp {
       pluginId,
       workId,
       workTitle,
+      ...(libWork?.workRef ? { workRef: libWork.workRef } : {}),
       pluginRef,
       unitId,
-      language: seed.language,
+      language: this.getUiLanguage(),
       wpm: seed.wpm,
       trainingSpaceEnabled: seed.trainingSpaceEnabled,
       effectiveWpm: seed.effectiveWpm,
@@ -2221,6 +2431,7 @@ export class LongMorseApp {
       {
         plugins: this.plugins,
         catalogNodes: this.catalogNodes,
+        libraryWorks: this.libraryWorks,
         principal: this.principal,
         online: typeof navigator === "undefined" ? true : navigator.onLine,
         pendingOutboxCount: outbox.length,
@@ -2236,13 +2447,19 @@ export class LongMorseApp {
       thread: this.getActiveThread()?.currentThread ?? null,
       activePlugin: this.getActivePlugin(),
       swStatusLabel: this.swStatusLabel,
+      alignedEditions: this.getAlignedEditionsForActive(),
+      ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
+      ...(this.activeDocument?.language
+        ? { documentLanguage: this.activeDocument.language }
+        : {}),
     });
   }
 
   private openThreadsModal(): void {
-    const downloadedWorkIds = new Set<string>(
-      this.catalogNodes.map((n) => n.workId),
-    );
+    const downloadedWorkIds = new Set<string>([
+      ...this.libraryWorks.map((w) => w.workId),
+      ...this.catalogNodes.map((n) => n.workId),
+    ]);
     const sourceNames: Record<string, string> = {};
     for (const p of this.plugins) {
       sourceNames[p.id] = p.displayName;
@@ -2257,16 +2474,32 @@ export class LongMorseApp {
   }
 
   private refreshOpenDrawers(): void {
+    if (this.navDrawer.isOpen()) {
+      this.navDrawer.update({
+        plugins: this.plugins,
+        catalogNodes: this.catalogNodes,
+        libraryWorks: this.libraryWorks,
+        principal: this.principal,
+        online: this.isOnline(),
+        pendingOutboxCount: 0,
+      });
+    }
     this.settingsDrawer.update({
       device: this.deviceSettings,
       synced: this.syncedSettingsRec.settings,
       thread: this.getActiveThread()?.currentThread ?? null,
       activePlugin: this.getActivePlugin(),
       swStatusLabel: this.swStatusLabel,
+      alignedEditions: this.getAlignedEditionsForActive(),
+      ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
+      ...(this.activeDocument?.language
+        ? { documentLanguage: this.activeDocument.language }
+        : {}),
     });
-    const downloadedWorkIds = new Set<string>(
-      this.catalogNodes.map((n) => n.workId),
-    );
+    const downloadedWorkIds = new Set<string>([
+      ...this.libraryWorks.map((w) => w.workId),
+      ...this.catalogNodes.map((n) => n.workId),
+    ]);
     const sourceNames: Record<string, string> = {};
     for (const p of this.plugins) sourceNames[p.id] = p.displayName;
     this.threadsModal.update({
@@ -2278,11 +2511,17 @@ export class LongMorseApp {
     });
   }
 
-  private async handleDeleteWork(workId: string): Promise<void> {
-    const match = this.catalogNodes.find((n) => n.workId === workId);
-    if (match) {
-      await this.idb.deleteWork(match.pluginId, workId);
+  private async handleDeleteWork(workId: string, pluginId?: string): Promise<void> {
+    const targetPluginId =
+      pluginId ??
+      this.libraryWorks.find((w) => w.workId === workId)?.pluginId ??
+      this.catalogNodes.find((n) => n.workId === workId)?.pluginId;
+    if (targetPluginId) {
+      await this.idb.deleteWork(targetPluginId, workId);
+      this.remoteWorkUnits.delete(`${targetPluginId}:${workId}`);
+      this.remoteWorkGroupId.delete(`${targetPluginId}:${workId}`);
     }
+    this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     this.threads = await this.idb.listThreads();
     await this.loadActiveThreadDocument();
@@ -2296,8 +2535,7 @@ export class LongMorseApp {
   ): Promise<BrowseNode[]> {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     const active = this.getActiveThread()?.currentThread ?? null;
-    const activeLang =
-      active?.language ?? this.deviceSettings.defaultThreadPrefs.language ?? "en";
+    const activeLang = this.getUiLanguage();
     const threadContext = active ?? {
       language: activeLang,
       pluginSettings: {},
@@ -2319,11 +2557,114 @@ export class LongMorseApp {
     return res.nodes;
   }
 
+  private async addOnDemandWork(
+    pluginId: string,
+    workRef: string,
+    nodeHint?: BrowseNode,
+  ): Promise<LibraryWorkRecord> {
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    if (!plugin?.capabilities?.workOutline) {
+      throw new Error("Source does not support on-demand work outlines.");
+    }
+    const active = this.getActiveThread()?.currentThread ?? null;
+    const uiLang = this.getUiLanguage();
+    const params = buildPluginBrowseParams(
+      pluginId,
+      plugin.settingsSchema,
+      this.syncedSettingsRec.settings,
+      active ?? { language: uiLang, pluginSettings: {} },
+    );
+    const outline = await this.http.withStaleBundleRetry(
+      () => this.http.fetchPluginOutline(pluginId, workRef, uiLang, params),
+      () => this.refreshBootstrapAndSync(),
+    );
+    const flatNodes = flattenWorkOutline(pluginId, outline, "remote");
+    const libWork: LibraryWorkRecord = {
+      pluginId,
+      workId: outline.workId,
+      workTitle: outline.workTitle,
+      workRef,
+      origin: "remote",
+      acquisition: "on-demand",
+      ...(outline.canonicalWorkId
+        ? { canonicalWorkId: outline.canonicalWorkId }
+        : nodeHint?.canonicalWorkId
+          ? { canonicalWorkId: nodeHint.canonicalWorkId }
+          : {}),
+      ...(outline.editionLabel
+        ? { editionLabel: outline.editionLabel }
+        : nodeHint?.editionLabel
+          ? { editionLabel: nodeHint.editionLabel }
+          : {}),
+      topBarNavDepth: resolveEffectiveTopBarNavDepth(
+        outline.topBarNavDepth ?? nodeHint?.topBarNavDepth,
+        flatNodes,
+      ),
+      ...(outline.language
+        ? { language: outline.language }
+        : nodeHint?.language
+          ? { language: nodeHint.language }
+          : {}),
+      addedAt: new Date().toISOString(),
+    };
+    await this.idb.putWorkOutline(libWork, flatNodes);
+    this.libraryWorks = await this.idb.listLibraryWorks();
+    this.catalogNodes = await this.idb.listCatalogNodes();
+    return libWork;
+  }
+
+  private async hydrateThreadWork(
+    pluginId: string,
+    workId: string,
+    pluginRef: string,
+    workRef?: string,
+    unitId?: string,
+  ): Promise<void> {
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    try {
+      if (plugin?.capabilities?.workOutline) {
+        await this.addOnDemandWork(pluginId, workRef || workId);
+        if (unitId && !(await this.idb.getLatestDocumentByUnit(pluginId, unitId))) {
+          await this.downloadWorkById(pluginId, workId, pluginRef || unitId);
+        }
+      } else {
+        await this.downloadWorkById(pluginId, workId, workRef || pluginRef);
+      }
+      this.libraryWorks = await this.idb.listLibraryWorks();
+      this.catalogNodes = await this.idb.listCatalogNodes();
+      this.refreshOpenDrawers();
+      const active = this.getActiveThread()?.currentThread;
+      if (
+        active &&
+        active.pluginId === pluginId &&
+        active.workId === workId &&
+        !this.activeDocument
+      ) {
+        await this.loadActiveThreadDocument();
+      }
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error ? err.message : "Failed to add work from source.",
+      );
+    }
+  }
+
   private async handleDownloadBrowseNode(
     pluginId: string,
     node: BrowseNode,
   ): Promise<void> {
-    await this.downloadWorkById(pluginId, node.workId, node.id, node);
+    const acq = getBrowseNodeAcquisition(node);
+    if (acq === "on-demand") {
+      const alreadyAdded = this.libraryWorks.some(
+        (w) => w.pluginId === pluginId && w.workId === node.workId,
+      );
+      if (!alreadyAdded) {
+        await this.addOnDemandWork(pluginId, getBrowseNodeWorkRef(node), node);
+      }
+    } else {
+      await this.downloadWorkById(pluginId, node.workId, node.id, node);
+    }
+    this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     this.refreshOpenDrawers();
     const units = this.catalogNodes
@@ -2363,7 +2704,7 @@ export class LongMorseApp {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     if (!plugin) return;
     const active = this.getActiveThread()?.currentThread;
-    const lang = active?.language ?? "en";
+    const lang = this.getUiLanguage();
     const qs = encodeContentVariantQuery(
       pluginId,
       plugin.settingsSchema,
@@ -2396,23 +2737,31 @@ export class LongMorseApp {
           n.workId === workId &&
           n.kind === "unit",
       );
-      const flat = flattenCatalogTree(
-        pluginId,
-        [
-          {
-            nodeId: `${workId}:${fetched.document.unitId}`,
-            kind: "unit",
-            title: fetched.document.title,
-            workId,
-            workTitle: nodeHint?.workTitle ?? fetched.document.title,
-            unitId: fetched.document.unitId,
-            role: fetched.document.role,
-          },
-        ],
-        "remote",
-        targetRef,
+      const existingNode = existingWorkUnits.find(
+        (n) => n.unitId === fetched.document.unitId || n.pluginRef === targetRef,
       );
-      if (flat[0]) {
+      const flat = existingNode
+        ? [{ ...existingNode, pluginRef: targetRef }]
+        : flattenCatalogTree(
+            pluginId,
+            [
+              {
+                nodeId: `${workId}:${fetched.document.unitId}`,
+                kind: "unit",
+                title: fetched.document.title,
+                workId,
+                workTitle: nodeHint?.workTitle ?? fetched.document.title,
+                unitId: fetched.document.unitId,
+                ...(nodeHint?.canonicalUnitKey
+                  ? { canonicalUnitKey: nodeHint.canonicalUnitKey }
+                  : {}),
+                role: fetched.document.role,
+              },
+            ],
+            "remote",
+            targetRef,
+          );
+      if (!existingNode && flat[0]) {
         flat[0].orderIndex =
           orderIndexOverride ??
           computeUnitOrderIndex(
@@ -2421,7 +2770,32 @@ export class LongMorseApp {
             existingWorkUnits,
           );
       }
-      await this.idb.promoteImportStaging(importId, flat);
+      const existingLibWork = await this.idb.getLibraryWork(pluginId, workId);
+      const libWork: LibraryWorkRecord | undefined = existingLibWork
+        ? undefined
+        : {
+            pluginId,
+            workId,
+            workTitle: nodeHint?.workTitle ?? fetched.document.title,
+            workRef: (nodeHint && getBrowseNodeWorkRef(nodeHint)) || targetRef,
+            origin: "remote",
+            acquisition: nodeHint ? getBrowseNodeAcquisition(nodeHint) : "download",
+            ...(nodeHint?.canonicalWorkId
+              ? { canonicalWorkId: nodeHint.canonicalWorkId }
+              : {}),
+            ...(nodeHint?.editionLabel
+              ? { editionLabel: nodeHint.editionLabel }
+              : {}),
+            topBarNavDepth: resolveEffectiveTopBarNavDepth(
+              nodeHint?.topBarNavDepth,
+              flat,
+            ),
+            ...(fetched.document.language
+              ? { language: fetched.document.language }
+              : {}),
+            addedAt: new Date().toISOString(),
+          };
+      await this.idb.promoteImportStaging(importId, flat, libWork);
       return;
     }
 
@@ -2429,7 +2803,7 @@ export class LongMorseApp {
       throw new Error("Source missing worker parser bundle.");
     }
     const importId = generateId("imp");
-    await runWorkerImport({
+    const streamRes = await runWorkerImport({
       importId,
       pluginId,
       workerEntryUrl: plugin.clientPlugin.entry,
@@ -2452,6 +2826,31 @@ export class LongMorseApp {
       },
       transfer: [fetched.buffer],
     });
+    if (!(await this.idb.getLibraryWork(pluginId, workId))) {
+      await this.idb.putLibraryWork({
+        pluginId,
+        workId,
+        workTitle:
+          nodeHint?.workTitle ??
+          streamRes.catalogNodes[0]?.workTitle ??
+          workId,
+        workRef: (nodeHint && getBrowseNodeWorkRef(nodeHint)) || targetRef,
+        origin: "remote",
+        acquisition: nodeHint ? getBrowseNodeAcquisition(nodeHint) : "download",
+        ...(nodeHint?.canonicalWorkId
+          ? { canonicalWorkId: nodeHint.canonicalWorkId }
+          : {}),
+        ...(nodeHint?.editionLabel
+          ? { editionLabel: nodeHint.editionLabel }
+          : {}),
+        topBarNavDepth: resolveEffectiveTopBarNavDepth(
+          nodeHint?.topBarNavDepth,
+          streamRes.catalogNodes,
+        ),
+        language: lang,
+        addedAt: new Date().toISOString(),
+      });
+    }
   }
 
   private async handleImportLocalFile(
@@ -2478,10 +2877,25 @@ export class LongMorseApp {
         file,
         extension: ext,
         metadata: {
-          language: this.getActiveThread()?.currentThread.language ?? "en",
+          language: this.getUiLanguage(),
         },
       },
     });
+    const firstNode = res.catalogNodes[0];
+    const resolvedWorkId = firstNode?.workId ?? workId;
+    if (!(await this.idb.getLibraryWork(pluginId, resolvedWorkId))) {
+      await this.idb.putLibraryWork({
+        pluginId,
+        workId: resolvedWorkId,
+        workTitle: firstNode?.workTitle ?? file.name,
+        workRef: file.name,
+        origin: "local",
+        acquisition: "download",
+        topBarNavDepth: resolveEffectiveTopBarNavDepth(undefined, res.catalogNodes),
+        addedAt: new Date().toISOString(),
+      });
+    }
+    this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     const first = selectDefaultUnitNode(res.catalogNodes);
     if (first && first.unitId) {
@@ -2495,6 +2909,161 @@ export class LongMorseApp {
         "local",
       );
     }
+  }
+
+  private async switchToAlignedEdition(
+    targetPluginId: string,
+    targetWorkId: string,
+  ): Promise<void> {
+    const active = this.getActiveThread();
+    if (!active) return;
+    const prevThread = active.currentThread;
+    if (
+      prevThread.pluginId === targetPluginId &&
+      prevThread.workId === targetWorkId
+    ) {
+      return;
+    }
+    const targetWork = this.libraryWorks.find(
+      (w) => w.pluginId === targetPluginId && w.workId === targetWorkId,
+    );
+    if (!targetWork) return;
+
+    const sourceWorkNodes = this.catalogNodes.filter(
+      (n) =>
+        n.pluginId === prevThread.pluginId && n.workId === prevThread.workId,
+    );
+    const sourceUnitNode = sourceWorkNodes.find(
+      (n) => n.unitId === prevThread.unitId,
+    );
+    const targetWorkNodes = this.catalogNodes.filter(
+      (n) => n.pluginId === targetPluginId && n.workId === targetWorkId,
+    );
+    const { unit: targetUnit, matchedCanonical } = findAlignedTargetUnit(
+      targetWorkNodes,
+      sourceUnitNode?.canonicalUnitKey,
+    );
+    if (!targetUnit || !targetUnit.unitId) {
+      this.playerView.showErrorBanner(
+        "Target edition has no readable sections.",
+      );
+      this.refreshOpenDrawers();
+      return;
+    }
+
+    let targetDoc = await this.idb.getLatestDocumentByUnit(
+      targetPluginId,
+      targetUnit.unitId,
+    );
+    if (!targetDoc && targetWork.origin === "remote") {
+      try {
+        await this.downloadWorkById(
+          targetPluginId,
+          targetWorkId,
+          targetUnit.pluginRef,
+          {
+            id: targetUnit.pluginRef,
+            kind: "unit",
+            title: targetUnit.title,
+            workId: targetWorkId,
+            workTitle: targetWork.workTitle,
+            downloadable: true,
+          },
+          targetUnit.orderIndex,
+        );
+        this.libraryWorks = await this.idb.listLibraryWorks();
+        this.catalogNodes = await this.idb.listCatalogNodes();
+        targetDoc = await this.idb.getLatestDocumentByUnit(
+          targetPluginId,
+          targetUnit.unitId,
+        );
+      } catch (err) {
+        this.playerView.showErrorBanner(
+          err instanceof Error
+            ? err.message
+            : "Failed to load aligned edition section.",
+        );
+        this.refreshOpenDrawers();
+        return;
+      }
+    }
+
+    let nextTokenIndex = 0;
+    if (matchedCanonical && this.timeline && targetDoc) {
+      const targetPlugin = this.plugins.find((p) => p.id === targetPluginId);
+      const nextPluginSettings =
+        targetPluginId === prevThread.pluginId ? prevThread.pluginSettings : {};
+      const abbrLang =
+        targetDoc.language || targetWork.language || this.getUiLanguage();
+      const presentationStates = resolvePresentationStates(
+        targetPluginId,
+        targetPlugin?.settingsSchema,
+        this.syncedSettingsRec.settings,
+        { language: abbrLang, pluginSettings: nextPluginSettings },
+      );
+      const langCfg =
+        this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[abbrLang];
+      const abbrEnabled = langCfg
+        ? langCfg.enabled
+        : defaultAbbreviationSettingsForLanguage(abbrLang).enabled;
+      const sessionMap = abbrEnabled
+        ? resolveSessionAbbreviations(
+            langCfg?.disabledIds ?? [],
+            Math.random,
+            abbrLang,
+          )
+        : new Map<string, string>();
+      const targetTimeline = compileUnitTimeline(targetDoc, {
+        paragraphSeparator: this.syncedSettingsRec.settings.paragraphSeparator,
+        poetryLineSeparator: this.syncedSettingsRec.settings.poetryLineSeparator,
+        spacingParams: this.getCurrentTiming(),
+        abbreviationOptions: {
+          enabled: abbrEnabled,
+          showInTranscript:
+            this.syncedSettingsRec.settings.cwAbbreviationsShowInTranscript,
+          sessionMap,
+        },
+        presentationStates,
+      });
+      nextTokenIndex = findAlignedTokenIndex(
+        this.timeline,
+        getAnchorTokenIndex(this.playback),
+        targetTimeline,
+      );
+    }
+
+    this.clearUndoTimer();
+    this.stopPlaybackAudio();
+    const updatedThread: ListeningThread = {
+      ...prevThread,
+      name: resolveThreadNameForWorkChange(
+        prevThread.name,
+        prevThread.workTitle,
+        targetWork.workTitle,
+      ),
+      pluginId: targetPluginId,
+      workId: targetWorkId,
+      workTitle: targetWork.workTitle,
+      workRef: targetWork.workRef,
+      pluginRef: targetUnit.pluginRef,
+      unitId: targetUnit.unitId,
+      tokenIndex: nextTokenIndex,
+      pluginSettings:
+        targetPluginId === prevThread.pluginId ? prevThread.pluginSettings : {},
+      lastUsedAt: new Date().toISOString(),
+    };
+    await this.saveThreadAndEnqueue(active, updatedThread);
+    await this.loadActiveThreadDocument(null, nextTokenIndex);
+    if (!matchedCanonical) {
+      this.playerView.showErrorBanner(
+        this.getUiLanguage().startsWith("es")
+          ? "Esa edición no contiene esa sección; se abrió el inicio de la obra."
+          : "That edition does not include that section; opened the start of the work.",
+      );
+    } else {
+      this.playerView.showErrorBanner(null);
+    }
+    this.refreshOpenDrawers();
   }
 
   private async handleLogin(
@@ -2650,6 +3219,8 @@ export class LongMorseApp {
 
   private async handleClearRemoteContent(): Promise<void> {
     this.stopPlaybackAudio();
+    this.remoteWorkUnits.clear();
+    this.remoteWorkGroupId.clear();
     await this.idb.clearRemoteContent();
     await this.reloadFromIDB();
     await this.loadActiveThreadDocument();
@@ -2666,6 +3237,8 @@ export class LongMorseApp {
 
   private async handleResetAllLocalData(): Promise<void> {
     this.stopPlaybackAudio();
+    this.remoteWorkUnits.clear();
+    this.remoteWorkGroupId.clear();
     await this.idb.resetAllLocalData();
     await this.reloadFromIDB();
     await this.loadActiveThreadDocument();

@@ -1,5 +1,9 @@
 import { getLocale, type AppLocale } from "../core/i18n.js";
-import type { CatalogNodeRecord, ContentOrigin } from "../core/types.js";
+import type {
+  CatalogNodeRecord,
+  ContentOrigin,
+  LibraryWorkRecord,
+} from "../core/types.js";
 
 export interface LocationPickerOptions {
   modal: HTMLElement;
@@ -16,12 +20,15 @@ export interface LocationPickerOptions {
     pluginRef: string,
     origin: ContentOrigin,
   ) => void;
+  onSelectEdition?: (pluginId: string, workId: string) => void;
 }
 
 export class LocationPickerController {
   private nodes: CatalogNodeRecord[] = [];
   private selectedWorkId: string | null = null;
   private activeUnitId: string | null = null;
+  private alignedEditions: readonly LibraryWorkRecord[] = [];
+  private activeWorkKey: string | null = null;
   private locale: AppLocale = getLocale("en");
 
   constructor(private readonly opts: LocationPickerOptions) {
@@ -30,10 +37,20 @@ export class LocationPickerController {
     this.opts.searchInput.addEventListener("input", () => this.render());
   }
 
-  open(nodes: CatalogNodeRecord[], currentWorkId: string | null, currentUnitId: string | null): void {
+  open(
+    nodes: CatalogNodeRecord[],
+    currentWorkId: string | null,
+    currentUnitId: string | null,
+    editionCtx?: {
+      alignedEditions?: readonly LibraryWorkRecord[];
+      activeWorkKey?: string | null;
+    },
+  ): void {
     this.nodes = nodes;
     this.selectedWorkId = currentWorkId;
     this.activeUnitId = currentUnitId;
+    this.alignedEditions = editionCtx?.alignedEditions ?? [];
+    this.activeWorkKey = editionCtx?.activeWorkKey ?? null;
     this.opts.searchInput.value = "";
     this.opts.modal.hidden = false;
     this.opts.backdrop.hidden = false;
@@ -63,6 +80,38 @@ export class LocationPickerController {
     this.opts.breadcrumbEl.textContent = "";
     this.opts.treeEl.textContent = "";
 
+    const isEs = this.locale.langCode === "es";
+
+    if (this.alignedEditions.length >= 2 && this.opts.onSelectEdition) {
+      const bar = doc.createElement("div");
+      bar.className = "location-edition-bar";
+      const edLbl = doc.createElement("label");
+      edLbl.htmlFor = "location-edition-select";
+      edLbl.textContent =
+        this.locale.staticText["text-edition-label"] ??
+        (isEs ? "Edición" : "Edition");
+      const edSel = doc.createElement("select");
+      edSel.id = "location-edition-select";
+      for (const ed of this.alignedEditions) {
+        const opt = doc.createElement("option");
+        opt.value = `${ed.pluginId}\u0000${ed.workId}`;
+        opt.textContent = ed.editionLabel ?? ed.workTitle;
+        if (this.activeWorkKey && opt.value === this.activeWorkKey) {
+          opt.selected = true;
+        }
+        edSel.appendChild(opt);
+      }
+      bar.append(edLbl, edSel);
+      edSel.addEventListener("change", () => {
+        const parts = edSel.value.split("\u0000");
+        if (parts.length === 2 && parts[0] && parts[1]) {
+          this.close();
+          this.opts.onSelectEdition?.(parts[0], parts[1]);
+        }
+      });
+      this.opts.treeEl.appendChild(bar);
+    }
+
     // Build distinct works sorted by first occurrence / title.
     const worksMap = new Map<
       string,
@@ -72,6 +121,7 @@ export class LocationPickerController {
         pluginId: string;
         origin: ContentOrigin;
         units: CatalogNodeRecord[];
+        groupsById: Map<string, CatalogNodeRecord>;
       }
     >();
 
@@ -84,10 +134,13 @@ export class LocationPickerController {
           pluginId: node.pluginId,
           origin: node.origin,
           units: [],
+          groupsById: new Map(),
         };
         worksMap.set(node.workId, w);
       }
-      if (node.kind === "unit" && node.unitId) {
+      if (node.kind === "group") {
+        w.groupsById.set(node.nodeId, node);
+      } else if (node.kind === "unit" && node.unitId) {
         w.units.push(node);
       }
     }
@@ -98,7 +151,6 @@ export class LocationPickerController {
       this.selectedWorkId = works[0].workId;
     }
 
-    const isEs = this.locale.langCode === "es";
     if (this.selectedWorkId && worksMap.has(this.selectedWorkId)) {
       const activeWork = worksMap.get(this.selectedWorkId)!;
       const allBtn = doc.createElement("button");
@@ -117,7 +169,16 @@ export class LocationPickerController {
       const units = activeWork.units
         .slice()
         .sort((a, b) => a.orderIndex - b.orderIndex)
-        .filter((u) => !q || u.title.toLowerCase().includes(q));
+        .filter((u) => {
+          if (!q) return true;
+          const groupTitle = u.parentId
+            ? activeWork.groupsById.get(u.parentId)?.title ?? ""
+            : "";
+          return (
+            u.title.toLowerCase().includes(q) ||
+            groupTitle.toLowerCase().includes(q)
+          );
+        });
 
       if (units.length === 0) {
         const p = doc.createElement("p");
@@ -138,7 +199,14 @@ export class LocationPickerController {
         }
         const rolePrefix =
           unit.role && unit.role !== "bodymatter" ? `[${unit.role}] ` : "";
-        btn.textContent = `${rolePrefix}${unit.title}`;
+        const parentGroup = unit.parentId
+          ? activeWork.groupsById.get(unit.parentId)
+          : undefined;
+        const groupPrefix =
+          parentGroup && activeWork.groupsById.size > 1
+            ? `${parentGroup.title} — `
+            : "";
+        btn.textContent = `${rolePrefix}${groupPrefix}${unit.title}`;
         btn.addEventListener("click", () => {
           this.close();
           this.opts.onSelectUnit(
@@ -162,8 +230,8 @@ export class LocationPickerController {
       const p = doc.createElement("p");
       p.className = "field-help";
       p.textContent = isEs
-        ? "Aún no hay obras descargadas o importadas."
-        : "No downloaded or imported works yet.";
+        ? "Aún no hay obras añadidas o importadas."
+        : "No added or imported works yet.";
       this.opts.treeEl.appendChild(p);
       return;
     }

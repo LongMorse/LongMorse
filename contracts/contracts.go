@@ -1,4 +1,4 @@
-// Package contracts embeds the canonical JSON Schemas for LongMorse's four
+// Package contracts embeds the canonical JSON Schemas for LongMorse's five
 // external plugin boundaries and provides offline Draft 2020-12 validation.
 package contracts
 
@@ -20,10 +20,11 @@ var SchemaFS embed.FS
 
 // Canonical schema file names inside SchemaFS under schemas/.
 const (
-	SchemaPluginManifest    = "PluginManifest.schema.json"
-	SchemaBrowseResponse    = "BrowseResponse.schema.json"
-	SchemaSettingsSchema    = "SettingsSchema.schema.json"
-	SchemaLongMorseDocument = "LongMorseDocument.schema.json"
+	SchemaPluginManifest      = "PluginManifest.schema.json"
+	SchemaBrowseResponse      = "BrowseResponse.schema.json"
+	SchemaSettingsSchema      = "SettingsSchema.schema.json"
+	SchemaLongMorseDocument   = "LongMorseDocument.schema.json"
+	SchemaWorkOutlineResponse = "WorkOutlineResponse.schema.json"
 )
 
 var allSchemaNames = []string{
@@ -31,6 +32,7 @@ var allSchemaNames = []string{
 	SchemaPluginManifest,
 	SchemaBrowseResponse,
 	SchemaLongMorseDocument,
+	SchemaWorkOutlineResponse,
 }
 
 // PluginManifest mirrors the /v1/manifest payload defined in plugin-contract.md.
@@ -53,6 +55,7 @@ type PluginCapabilities struct {
 	Search          bool     `json:"search"`
 	LocalExtensions []string `json:"localExtensions"`
 	UserCleanup     bool     `json:"userCleanup"`
+	WorkOutline     bool     `json:"workOutline,omitempty"`
 	UpstreamOAuth   bool     `json:"upstreamOAuth,omitempty"`
 }
 
@@ -81,7 +84,42 @@ type BrowseNode struct {
 	Role             string `json:"role,omitempty"`
 	ContentType      string `json:"contentType,omitempty"`
 	ByteSizeEstimate *int64 `json:"byteSizeEstimate,omitempty"`
+	LibraryEntry     *bool  `json:"libraryEntry,omitempty"`
+	Acquisition      string `json:"acquisition,omitempty"`
+	WorkRef          string `json:"workRef,omitempty"`
+	CanonicalWorkID  string `json:"canonicalWorkId,omitempty"`
+	CanonicalUnitKey string `json:"canonicalUnitKey,omitempty"`
+	EditionLabel     string `json:"editionLabel,omitempty"`
+	TopBarNavDepth   *int   `json:"topBarNavDepth,omitempty"`
 	Downloadable     *bool  `json:"downloadable,omitempty"`
+}
+
+// CatalogTreeNode represents a group or playable unit inside WorkOutlineResponse.
+type CatalogTreeNode struct {
+	NodeID           string            `json:"nodeId"`
+	Kind             string            `json:"kind"`
+	Title            string            `json:"title"`
+	WorkID           string            `json:"workId,omitempty"`
+	WorkTitle        string            `json:"workTitle,omitempty"`
+	UnitID           string            `json:"unitId,omitempty"`
+	PluginRef        string            `json:"pluginRef,omitempty"`
+	CanonicalUnitKey string            `json:"canonicalUnitKey,omitempty"`
+	Role             string            `json:"role,omitempty"`
+	Subtitle         string            `json:"subtitle,omitempty"`
+	Language         string            `json:"language,omitempty"`
+	ByteSizeEstimate *int64            `json:"byteSizeEstimate,omitempty"`
+	Children         []CatalogTreeNode `json:"children,omitempty"`
+}
+
+// WorkOutlineResponse mirrors the /v1/outline/{workRef...} response envelope.
+type WorkOutlineResponse struct {
+	WorkID          string            `json:"workId"`
+	WorkTitle       string            `json:"workTitle"`
+	Language        string            `json:"language,omitempty"`
+	CanonicalWorkID string            `json:"canonicalWorkId,omitempty"`
+	EditionLabel    string            `json:"editionLabel,omitempty"`
+	TopBarNavDepth  *int              `json:"topBarNavDepth,omitempty"`
+	Nodes           []CatalogTreeNode `json:"nodes"`
 }
 
 // LongMorseDocument mirrors the top-level fields of LongMorseDocument v1.
@@ -208,4 +246,9 @@ func (v *Validator) ValidateSettingsSchema(raw []byte) error {
 // ValidateLongMorseDocument validates a LongMorseDocument JSON payload.
 func (v *Validator) ValidateLongMorseDocument(raw []byte) error {
 	return v.ValidateJSON(SchemaLongMorseDocument, raw)
+}
+
+// ValidateWorkOutlineResponse validates a WorkOutlineResponse JSON payload.
+func (v *Validator) ValidateWorkOutlineResponse(raw []byte) error {
+	return v.ValidateJSON(SchemaWorkOutlineResponse, raw)
 }

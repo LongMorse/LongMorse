@@ -52,6 +52,7 @@ import { assignSentences } from "../../src/core/sentences.js";
 import {
   buildUnitTransitionPrefix,
   compileUnitTimeline,
+  findAlignedTokenIndex,
 } from "../../src/core/timeline.js";
 import { isAppError, type LongMorseDocument } from "../../src/core/types.js";
 
@@ -473,6 +474,15 @@ test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcr
   assert.equal(commitPendingSeek(state), state);
   assert.equal(shouldStepToNextUnit(state), true);
 
+  // Stepping forward from the last sentence ends the unit (all tokens revealed), never jumping backwards.
+  const endedByForward = stepSentenceForward(state);
+  assert.equal(endedByForward.status, "ended");
+  assert.equal(endedByForward.revealedThroughIndex, timeline.tokens.length - 1);
+  // Stepping forward while already ended remains ended at unit end without jumping backwards.
+  const stillEndedByForward = stepSentenceForward(endedByForward);
+  assert.equal(stillEndedByForward.status, "ended");
+  assert.equal(stillEndedByForward.revealedThroughIndex, timeline.tokens.length - 1);
+
   state = stepSentenceBackward(state, 1000, { charWpm: 20 });
   state = stepSentenceBackward(state, 1200, { charWpm: 20 });
   assert.ok(state.targetTokenIndex >= 0);
@@ -627,6 +637,8 @@ test("playback: stepWord skips separators, reveals final word, and tracks word-l
   assert.equal(state.targetTokenIndex, 4);
   assert.equal(state.revealedThroughIndex, 3);
   assert.equal(shouldStepWordToNextUnit(state), false);
+  // While actively playing on the last word, crossing to the next unit happens immediately instead of ending first.
+  assert.equal(shouldStepWordToNextUnit(play(state)), true);
 
   state = commitPendingSeek(stepWord(state, 1)); // reveals word 4 -> ended
   assert.equal(state.status, "ended");
@@ -660,4 +672,180 @@ test("playback: stepWord skips separators, reveals final word, and tracks word-l
   assert.equal(shouldStepWordToPreviousUnit(emptyState), false);
   assert.equal(shouldStepWordToNextUnit(emptyState), false);
   assert.equal(stepWord(emptyState, 1).undoState, null);
+});
+
+test("timeline: preserves hidden annotation anchors and aligns editions backward by structural priority", () => {
+  const docA: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "canon",
+    unitId: "ed-a/ch-1",
+    parserVersion: 1,
+    language: "en",
+    title: "Chapter 1",
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "verse", label: "1", playability: "visual-only" },
+          { kind: "text", text: "First sentence words." },
+          { kind: "annotation", annotationType: "verse", label: "2", playability: "visual-only" },
+          { kind: "text", text: "Second part" },
+          { kind: "annotation", annotationType: "footnote", label: "fn-a", playability: "visual-only" },
+          { kind: "text", text: "continues here" },
+        ],
+      },
+    ],
+    warnings: [],
+  };
+  const docB: LongMorseDocument = {
+    ...docA,
+    unitId: "ed-b/ch-1",
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "verse", label: "1", playability: "visual-only" },
+          { kind: "text", text: "Different opening words here" },
+          { kind: "annotation", annotationType: "verse", label: "2", playability: "visual-only" },
+          { kind: "text", text: "Translated second" },
+          { kind: "annotation", annotationType: "footnote", label: "fn-a", playability: "visual-only" },
+          { kind: "text", text: "tail words" },
+        ],
+      },
+    ],
+  };
+
+  // Even when verse numbers are hidden via presentation toggle, anchors persist on compiled tokens.
+  const hiddenPres = {
+    verse: { rule: { annotationType: "verse", whenFalse: "hide" as const }, enabled: false },
+    footnote: { rule: { annotationType: "footnote", whenFalse: "hide" as const }, enabled: false },
+  };
+  const tlA = compileUnitTimeline(docA, { presentationStates: hiddenPres });
+  const tlB = compileUnitTimeline(docB, { presentationStates: hiddenPres });
+
+  assert.equal(tlA.tokens[0]?.annotationLabel, undefined);
+  assert.deepEqual(tlA.tokens[0]?.annotationAnchors, [
+    { annotationType: "verse", label: "1" },
+  ]);
+
+  // Cursor on "here" (after footnote fn-a, which follows verse 2) prioritizes structural "verse 2" over fn-a.
+  const hereIdx = tlA.tokens.findIndex((t) => t.text === "here");
+  const verse2InB = tlB.tokens.findIndex((t) =>
+    t.annotationAnchors?.some((a) => a.annotationType === "verse" && a.label === "2"),
+  );
+  assert.ok(hereIdx > 0 && verse2InB > 0);
+  assert.equal(findAlignedTokenIndex(tlA, hereIdx, tlB), verse2InB);
+
+  // If verse 3 is missing in target edition, walks backward to verse 2 (nearest prior).
+  const docExtraVerse: LongMorseDocument = {
+    ...docA,
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "verse", label: "2", playability: "visual-only" },
+          { kind: "text", text: "Two" },
+          { kind: "annotation", annotationType: "verse", label: "3", playability: "visual-only" },
+          { kind: "text", text: "Three" },
+        ],
+      },
+    ],
+  };
+  const tlExtra = compileUnitTimeline(docExtraVerse);
+  assert.equal(findAlignedTokenIndex(tlExtra, 1, tlB), verse2InB);
+
+  // If no prior annotation matches, falls back cleanly to tokenIndex 0.
+  const docUnmatched: LongMorseDocument = {
+    ...docA,
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "verse", label: "99", playability: "visual-only" },
+          { kind: "text", text: "Orphan verse" },
+        ],
+      },
+    ],
+  };
+  assert.equal(findAlignedTokenIndex(compileUnitTimeline(docUnmatched), 1, tlB), 0);
+  assert.equal(findAlignedTokenIndex(tlA, 0, compileUnitTimeline({ ...docB, blocks: [] })), 0);
+
+  // Target with tokens but zero annotationAnchors falls back to 0.
+  const docNoAnchors: LongMorseDocument = {
+    ...docB,
+    blocks: [{ blockId: "b1", kind: "prose", runs: [{ kind: "text", text: "Plain only" }] }],
+  };
+  assert.equal(findAlignedTokenIndex(tlA, hereIdx, compileUnitTimeline(docNoAnchors)), 0);
+
+  // Secondary pass matches non-structural annotation when no structural anchor matches.
+  const docFnOnly: LongMorseDocument = {
+    ...docB,
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "verse", label: "99", playability: "visual-only" },
+          { kind: "text", text: "Skip" },
+          { kind: "annotation", annotationType: "fn", label: "a", playability: "visual-only" },
+          { kind: "text", text: "Note target" },
+        ],
+      },
+    ],
+  };
+  const tlFnTarget = compileUnitTimeline(docFnOnly, { presentationStates: hiddenPres });
+  const noteTargetIdx = tlFnTarget.tokens.findIndex((t) => t.text === "Note");
+  const docSrcMixed: LongMorseDocument = {
+    ...docA,
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [
+          { kind: "annotation", annotationType: "verse", label: "77", playability: "visual-only" },
+          { kind: "annotation", annotationType: "fn", label: "a", playability: "visual-only" },
+          { kind: "text", text: "Word" },
+        ],
+      },
+    ],
+  };
+  assert.equal(findAlignedTokenIndex(compileUnitTimeline(docSrcMixed), 0, tlFnTarget), noteTargetIdx);
+
+  // Two consecutive blocks with empty first block hit rawTokens.length === 0 guard in applyParagraphSeparator.
+  const tlLeadingEmpty = compileUnitTimeline({
+    ...docA,
+    blocks: [
+      { blockId: "e0", kind: "prose", runs: [{ kind: "text", text: "   " }] },
+      { blockId: "p1", kind: "prose", runs: [{ kind: "text", text: "Start" }] },
+    ],
+  });
+  assert.equal(tlLeadingEmpty.tokens[0]?.text, "Start");
+});
+
+test("playback: shouldAutoAdvanceAfterUnit stops at parent group boundaries and allows intra-group advance", () => {
+  assert.equal(
+    shouldAutoAdvanceAfterUnit(
+      true,
+      5,
+      0,
+      { role: "bodymatter", parentId: "ed-a::g1" },
+      { parentId: "ed-a::g1" },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldAutoAdvanceAfterUnit(
+      true,
+      5,
+      0,
+      { role: "bodymatter", parentId: "ed-a::g2" },
+      { parentId: "ed-a::g1" },
+    ),
+    false,
+  );
 });

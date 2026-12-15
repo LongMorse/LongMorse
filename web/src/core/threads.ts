@@ -145,3 +145,15 @@ export function groupThreadsByWork(
     totalCount: records.length,
   };
 }
+
+/**
+ * Updates an auto-named thread's `name` when switching Works/Editions while
+ * preserving any custom user-chosen thread name.
+ */
+export function resolveThreadNameForWorkChange(
+  currentName: string,
+  previousWorkTitle: string,
+  nextWorkTitle: string,
+): string {
+  return currentName === previousWorkTitle ? nextWorkTitle : currentName;
+}

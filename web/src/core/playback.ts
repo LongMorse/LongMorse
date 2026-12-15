@@ -541,7 +541,8 @@ export function shouldStepWordToNextUnit(state: PlaybackState): boolean {
   const lastWordIdx = wordTokenIndices[lastPos] ?? 0;
   return (
     findNearestWordPos(wordTokenIndices, getAnchorTokenIndex(state)) >=
-      lastPos && state.revealedThroughIndex >= lastWordIdx
+      lastPos &&
+    (state.status === "playing" || state.revealedThroughIndex >= lastWordIdx)
   );
 }
 
@@ -623,17 +624,19 @@ export function stepSentenceForward(state: PlaybackState): PlaybackState {
   if (tokens.length === 0 || sentences.length === 0) {
     return { ...state, undoState: null };
   }
+  if (state.status === "ended") {
+    return { ...state, undoState: null };
+  }
 
-  const currentSentence =
-    state.status === "ended"
-      ? sentences.length - 1
-      : (tokens[getAnchorTokenIndex(state)]?.sentenceIndex ?? 0);
-  const nextSentence = Math.min(sentences.length - 1, currentSentence + 1);
+  const currentSentence = tokens[getAnchorTokenIndex(state)]?.sentenceIndex ?? 0;
+  if (currentSentence >= sentences.length - 1) {
+    return endUnit(state);
+  }
+  const nextSentence = currentSentence + 1;
   const target = sentences[nextSentence]?.startTokenIndex ?? 0;
 
   return {
     ...state,
-    status: state.status === "ended" ? "paused" : state.status,
     pendingTargetTokenIndex: target,
     targetTokenIndex: target,
     heardThroughIndex: target - 1,
@@ -1217,24 +1220,32 @@ export function selectDefaultUnitNode(
   if (unitNodes.length === 0) {
     return null;
   }
-  const body = unitNodes.find((n) => n.role === "bodymatter");
+  const body = unitNodes.find((n) => (n.role ?? "bodymatter") === "bodymatter");
   return body ?? unitNodes[0] ?? null;
 }
 
 /**
  * Returns whether playback should auto-advance after completing `unitsCompletedInRun`
- * units, stopping before `"backmatter"` units.
+ * units, stopping at parent `group` boundaries and before `"backmatter"` units.
  */
 export function shouldAutoAdvanceAfterUnit(
   autoAdvance: boolean,
   autoAdvanceMaxUnits: number,
   unitsCompletedInRun: number,
-  nextUnit?: Pick<CatalogNodeRecord, "role"> | null,
+  nextUnit?: (Pick<CatalogNodeRecord, "role"> & { parentId?: string | null }) | null,
+  currentUnit?: { parentId?: string | null } | null,
 ): boolean {
   if (!autoAdvance) {
     return false;
   }
   if (nextUnit?.role === "backmatter") {
+    return false;
+  }
+  if (
+    currentUnit &&
+    nextUnit &&
+    (currentUnit.parentId ?? null) !== (nextUnit.parentId ?? null)
+  ) {
     return false;
   }
   if (autoAdvanceMaxUnits <= 0) {

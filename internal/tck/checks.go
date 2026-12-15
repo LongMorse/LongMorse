@@ -69,48 +69,214 @@ func (r *Runner) checkManifest(ctx context.Context) (*contracts.PluginManifest, 
 	return &manifest, fmt.Sprintf("plugin %s v%s (ETag/304 verified)", manifest.ID, manifest.Version), nil
 }
 
-func (r *Runner) checkBrowse(ctx context.Context) (string, string, error) {
-	return r.browseNode(ctx, "", 0)
+type browseResult struct {
+	unitID      string
+	detail      string
+	sawOnDemand bool
+	workRefs    []string
 }
 
-func (r *Runner) browseNode(ctx context.Context, nodeID string, depth int) (string, string, error) {
+func (r *Runner) checkBrowse(ctx context.Context, manifest *contracts.PluginManifest) (browseResult, error) {
+	seenRefs := make(map[string]bool)
+	res, err := r.browseNode(ctx, "", 0, seenRefs)
+	if err != nil {
+		return browseResult{}, err
+	}
+	if res.sawOnDemand && (manifest == nil || !manifest.Capabilities.WorkOutline) {
+		return browseResult{}, fmt.Errorf("/v1/browse emitted acquisition=\"on-demand\" node without capabilities.workOutline=true in manifest")
+	}
+	return res, nil
+}
+
+func (r *Runner) browseNode(ctx context.Context, nodeID string, depth int, seenRefs map[string]bool) (browseResult, error) {
+	br, pathAndQuery, err := r.fetchBrowsePage(ctx, nodeID)
+	if err != nil {
+		return browseResult{}, err
+	}
+	out := collectBrowsePage(br.Nodes, depth, seenRefs)
+	if out.unitID != "" {
+		return out, nil
+	}
+	return r.descendBrowseGroup(ctx, br.Nodes, pathAndQuery, depth, seenRefs, out)
+}
+
+func (r *Runner) fetchBrowsePage(ctx context.Context, nodeID string) (contracts.BrowseResponse, string, error) {
 	pathAndQuery := "/v1/browse"
 	if nodeID != "" {
 		pathAndQuery += "?node=" + url.QueryEscape(nodeID)
 	}
 	resp, err := r.doRequest(ctx, http.MethodGet, pathAndQuery, nil, config.ProxyMetadataMaxBytes)
 	if err != nil {
-		return "", "", err
+		return contracts.BrowseResponse{}, "", err
 	}
 	if resp.statusCode != http.StatusOK {
-		return "", "", fmt.Errorf("GET %s returned HTTP %d, want 200", pathAndQuery, resp.statusCode)
+		return contracts.BrowseResponse{}, "", fmt.Errorf("GET %s returned HTTP %d, want 200", pathAndQuery, resp.statusCode)
 	}
 	if err := r.validator.ValidateBrowseResponse(resp.body); err != nil {
-		return "", "", fmt.Errorf("%s schema validation failed: %w", pathAndQuery, err)
+		return contracts.BrowseResponse{}, "", fmt.Errorf("%s schema validation failed: %w", pathAndQuery, err)
 	}
-
 	var br contracts.BrowseResponse
 	if err := json.Unmarshal(resp.body, &br); err != nil {
-		return "", "", fmt.Errorf("decode BrowseResponse: %w", err)
+		return contracts.BrowseResponse{}, "", fmt.Errorf("decode BrowseResponse: %w", err)
 	}
 	if len(br.Nodes) == 0 {
-		return "", "", fmt.Errorf("%s returned empty nodes list", pathAndQuery)
+		return contracts.BrowseResponse{}, "", fmt.Errorf("%s returned empty nodes list", pathAndQuery)
+	}
+	return br, pathAndQuery, nil
+}
+
+func collectBrowsePage(nodes []contracts.BrowseNode, depth int, seenRefs map[string]bool) browseResult {
+	var out browseResult
+	for _, n := range nodes {
+		if n.Acquisition == "on-demand" {
+			out.sawOnDemand = true
+		}
+		if ref := browseOutlineRef(n); ref != "" && !seenRefs[ref] && len(out.workRefs) < 2 {
+			seenRefs[ref] = true
+			out.workRefs = append(out.workRefs, ref)
+		}
+		if out.unitID == "" && n.Kind == "unit" {
+			out.unitID = n.ID
+			out.detail = fmt.Sprintf("discovered unit %q at depth %d", n.ID, depth)
+		}
+	}
+	return out
+}
+
+func (r *Runner) descendBrowseGroup(ctx context.Context, nodes []contracts.BrowseNode, pathAndQuery string, depth int, seenRefs map[string]bool, parent browseResult) (browseResult, error) {
+	if depth >= maxBrowseDepth {
+		return browseResult{}, fmt.Errorf("no playable unit node found within browse depth %d", maxBrowseDepth)
+	}
+	for _, n := range nodes {
+		if n.Kind != "group" {
+			continue
+		}
+		child, err := r.browseNode(ctx, n.ID, depth+1, seenRefs)
+		if err != nil {
+			return browseResult{}, err
+		}
+		return mergeBrowseResults(parent, child), nil
+	}
+	return browseResult{}, fmt.Errorf("no unit or group nodes found at %s", pathAndQuery)
+}
+
+func mergeBrowseResults(parent, child browseResult) browseResult {
+	child.sawOnDemand = child.sawOnDemand || parent.sawOnDemand
+	for _, ref := range parent.workRefs {
+		if len(child.workRefs) >= 2 {
+			break
+		}
+		child.workRefs = appendUniqueRef(child.workRefs, ref)
+	}
+	return child
+}
+
+func browseOutlineRef(n contracts.BrowseNode) string {
+	isLib := n.LibraryEntry != nil && *n.LibraryEntry
+	if !isLib && n.Acquisition != "on-demand" {
+		return ""
+	}
+	if isLib {
+		return n.ID
+	}
+	if n.WorkRef != "" {
+		return n.WorkRef
+	}
+	return n.WorkID
+}
+
+func appendUniqueRef(refs []string, candidate string) []string {
+	for _, existing := range refs {
+		if existing == candidate {
+			return refs
+		}
+	}
+	return append(refs, candidate)
+}
+
+func (r *Runner) checkOutline(ctx context.Context, workRefs []string) (string, string, error) {
+	if len(workRefs) == 0 {
+		return "", "", fmt.Errorf("capabilities.workOutline is true but no on-demand or libraryEntry workRef was discovered in /v1/browse")
 	}
 
-	for _, n := range br.Nodes {
-		if n.Kind == "unit" {
-			return n.ID, fmt.Sprintf("discovered unit %q at depth %d", n.ID, depth), nil
+	seenNodeIDs := make(map[string]string)
+	var firstUnitID string
+	checked := 0
+	for i := 0; i < len(workRefs) && checked < 2; i++ {
+		unitFromOutline, err := r.verifySingleOutline(ctx, workRefs[i], seenNodeIDs)
+		if err != nil {
+			return "", "", err
+		}
+		if firstUnitID == "" {
+			firstUnitID = unitFromOutline
+		}
+		checked++
+	}
+
+	probeResp, err := r.doRequest(ctx, http.MethodGet, "/v1/outline/nonexistent-tck-probe-404", nil, config.ProxyMetadataMaxBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if probeResp.statusCode != http.StatusNotFound {
+		return "", "", fmt.Errorf("unknown /v1/outline/* workRef returned HTTP %d, want 404", probeResp.statusCode)
+	}
+	return firstUnitID, fmt.Sprintf("validated %d work outline(s) (%d unique nodeIds) + 404 probe", checked, len(seenNodeIDs)), nil
+}
+
+func (r *Runner) verifySingleOutline(ctx context.Context, ref string, seenNodeIDs map[string]string) (string, error) {
+	if err := pluginproxy.ValidateRelativePathSegment(ref); err != nil {
+		return "", fmt.Errorf("outline workRef %q invalid: %w", ref, err)
+	}
+	pathAndQuery := "/v1/outline/" + escapeSegments(ref)
+	resp, err := r.doRequest(ctx, http.MethodGet, pathAndQuery, nil, config.ProxyMetadataMaxBytes)
+	if err != nil {
+		return "", err
+	}
+	if resp.statusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s returned HTTP %d, want 200", pathAndQuery, resp.statusCode)
+	}
+	if err := r.validator.ValidateWorkOutlineResponse(resp.body); err != nil {
+		return "", fmt.Errorf("%s schema validation failed: %w", pathAndQuery, err)
+	}
+	var outline contracts.WorkOutlineResponse
+	if err := json.Unmarshal(resp.body, &outline); err != nil {
+		return "", fmt.Errorf("decode WorkOutlineResponse %s: %w", pathAndQuery, err)
+	}
+	return collectOutlineNodeIDs(ref, outline.Nodes, seenNodeIDs)
+}
+
+func unitFetchRef(n contracts.CatalogTreeNode) string {
+	if n.Kind != "unit" {
+		return ""
+	}
+	if n.PluginRef != "" {
+		return n.PluginRef
+	}
+	return n.UnitID
+}
+
+func collectOutlineNodeIDs(workRef string, nodes []contracts.CatalogTreeNode, seen map[string]string) (string, error) {
+	var firstUnit string
+	for _, n := range nodes {
+		if prevWork, exists := seen[n.NodeID]; exists {
+			return "", fmt.Errorf("duplicate CatalogTreeNode.nodeId %q (seen in %q and %q); nodeId must be unique across all works", n.NodeID, prevWork, workRef)
+		}
+		seen[n.NodeID] = workRef
+		if firstUnit == "" {
+			firstUnit = unitFetchRef(n)
+		}
+		if len(n.Children) == 0 {
+			continue
+		}
+		childUnit, err := collectOutlineNodeIDs(workRef, n.Children, seen)
+		if err != nil {
+			return "", err
+		}
+		if firstUnit == "" {
+			firstUnit = childUnit
 		}
 	}
-	if depth >= maxBrowseDepth {
-		return "", "", fmt.Errorf("no playable unit node found within browse depth %d", maxBrowseDepth)
-	}
-	for _, n := range br.Nodes {
-		if n.Kind == "group" {
-			return r.browseNode(ctx, n.ID, depth+1)
-		}
-	}
-	return "", "", fmt.Errorf("no unit or group nodes found at %s", pathAndQuery)
+	return firstUnit, nil
 }
 
 func (r *Runner) checkSearch(ctx context.Context) (string, error) {

@@ -116,10 +116,14 @@ export interface SettingsSchema {
 export interface PluginCapabilities {
   browse: boolean;
   search: boolean;
+  workOutline?: boolean;
   localExtensions: string[];
   userCleanup: boolean;
   upstreamOAuth?: boolean;
 }
+
+export type AcquisitionMode = "download" | "on-demand";
+export type TopBarNavDepth = 0 | 1 | 2;
 
 export interface ClientPluginBundle {
   entry: string;
@@ -158,6 +162,13 @@ export interface BrowseNode {
   role?: DocumentRole;
   contentType?: string;
   byteSizeEstimate?: number;
+  libraryEntry?: boolean;
+  acquisition?: AcquisitionMode;
+  workRef?: string;
+  canonicalWorkId?: string;
+  canonicalUnitKey?: string;
+  editionLabel?: string;
+  topBarNavDepth?: TopBarNavDepth;
   downloadable?: boolean;
 }
 
@@ -170,9 +181,11 @@ export interface CatalogTreeNode {
   nodeId: string;
   kind: "group" | "unit";
   title: string;
-  workId: string;
-  workTitle: string;
+  workId?: string;
+  workTitle?: string;
   unitId?: string;
+  pluginRef?: string;
+  canonicalUnitKey?: string;
   role?: DocumentRole;
   subtitle?: string;
   language?: string;
@@ -180,7 +193,31 @@ export interface CatalogTreeNode {
   children?: CatalogTreeNode[];
 }
 
+export interface WorkOutlineResponse {
+  workId: string;
+  workTitle: string;
+  language?: string;
+  canonicalWorkId?: string;
+  editionLabel?: string;
+  topBarNavDepth?: TopBarNavDepth;
+  nodes: CatalogTreeNode[];
+}
+
 export type ContentOrigin = "local" | "remote";
+
+export interface LibraryWorkRecord {
+  pluginId: string;
+  workId: string;
+  workTitle: string;
+  workRef: string;
+  origin: ContentOrigin;
+  acquisition: AcquisitionMode;
+  canonicalWorkId?: string;
+  editionLabel?: string;
+  topBarNavDepth: TopBarNavDepth;
+  language?: string;
+  addedAt: string;
+}
 
 export interface CatalogNodeRecord {
   pluginId: string;
@@ -192,6 +229,7 @@ export interface CatalogNodeRecord {
   workId: string;
   workTitle: string;
   unitId?: string;
+  canonicalUnitKey?: string;
   role?: DocumentRole;
   subtitle?: string;
   language?: string;
@@ -243,12 +281,18 @@ export interface UnitTransitionPrefix {
   items: TransitionPrefixItem[];
 }
 
+export interface AnnotationAnchor {
+  annotationType: string;
+  label: string;
+}
+
 export interface TimelineToken {
   tokenIndex: number;
   sentenceIndex: number;
   kind: "header" | "word" | "separator";
   text: string;
   annotationLabel?: string;
+  annotationAnchors?: AnnotationAnchor[];
   headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   blockId?: string;
   dividerBefore?: boolean;
@@ -360,6 +404,7 @@ export interface ListeningThread {
   pluginId: string;
   workId: string;
   workTitle: string;
+  workRef?: string;
   pluginRef: string;
   unitId: string;
   tokenIndex: number;

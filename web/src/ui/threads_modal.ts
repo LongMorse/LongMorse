@@ -17,7 +17,13 @@ export interface ThreadsModalOptions {
   onCreateThread: () => void;
   onRenameThread: (threadId: string, newName: string) => void;
   onDeleteThread: (threadId: string) => void;
-  onDownloadWork: (pluginId: string, workId: string, pluginRef: string) => void;
+  onDownloadWork: (
+    pluginId: string,
+    workId: string,
+    pluginRef: string,
+    workRef?: string,
+    unitId?: string,
+  ) => void;
   onResolveKeepOffline: (conflictThreadId: string) => void;
   onResolveUseServer: (conflictThreadId: string) => void;
   onResolveKeepBoth: (conflictThreadId: string) => void;
@@ -135,7 +141,7 @@ export class ThreadsModalController {
       dlBtn.type = "button";
       dlBtn.textContent = this.locale.threads.downloadWorkAction(t.workTitle);
       dlBtn.addEventListener("click", () => {
-        this.opts.onDownloadWork(t.pluginId, t.workId, t.pluginRef);
+        this.opts.onDownloadWork(t.pluginId, t.workId, t.pluginRef, t.workRef, t.unitId);
       });
       actions.appendChild(dlBtn);
     } else {

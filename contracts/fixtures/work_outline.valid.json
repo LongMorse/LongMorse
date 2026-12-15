@@ -1,0 +1,37 @@
+{
+  "workId": "ed-a",
+  "workTitle": "Classic Anthology (Edition A)",
+  "language": "en",
+  "canonicalWorkId": "classic-anthology",
+  "editionLabel": "Edition A",
+  "topBarNavDepth": 2,
+  "nodes": [
+    {
+      "nodeId": "ed-a/part-1",
+      "kind": "group",
+      "title": "Part I",
+      "subtitle": "2 chapters",
+      "children": [
+        {
+          "nodeId": "ed-a/part-1/ch-1",
+          "kind": "unit",
+          "title": "Chapter 1",
+          "unitId": "ed-a/part-1/ch-1",
+          "pluginRef": "ed-a/part-1/ch-1",
+          "canonicalUnitKey": "part-1/ch-1",
+          "role": "bodymatter",
+          "language": "en"
+        },
+        {
+          "nodeId": "ed-a/part-1/ch-2",
+          "kind": "unit",
+          "title": "Chapter 2",
+          "unitId": "ed-a/part-1/ch-2",
+          "pluginRef": "ed-a/part-1/ch-2",
+          "canonicalUnitKey": "part-1/ch-2",
+          "language": "en"
+        }
+      ]
+    }
+  ]
+}
