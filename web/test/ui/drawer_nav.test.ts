@@ -533,3 +533,114 @@ test("drawer_nav: Sync now shows busy state and updates pending outbox count in 
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(accountPanel.textContent!.includes("Pending sync operations: 0"));
 });
+
+test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for unpacked archives", async () => {
+  const archiveBrowseNode: BrowseNode = {
+    id: "samples/book",
+    kind: "unit",
+    title: "Sample Book",
+    workId: "sample-book",
+    workTitle: "Sample Book",
+    downloadable: true,
+    libraryEntry: true,
+  };
+  const unpackedCatalogNodes: CatalogNodeRecord[] = [
+    {
+      pluginId: "longmorse-text",
+      nodeId: "sample-book:titlepage",
+      parentId: null,
+      orderIndex: 0,
+      kind: "unit",
+      title: "Titlepage",
+      workId: "sample-book",
+      workTitle: "Sample Book",
+      unitId: "samples/book#titlepage.xhtml",
+      role: "frontmatter",
+      origin: "remote",
+      pluginRef: "samples/book",
+    },
+    {
+      pluginId: "longmorse-text",
+      nodeId: "sample-book:ch1",
+      parentId: null,
+      orderIndex: 1,
+      kind: "unit",
+      title: "Chapter 1",
+      workId: "sample-book",
+      workTitle: "Sample Book",
+      unitId: "samples/book#chapter-1.xhtml",
+      role: "bodymatter",
+      origin: "remote",
+      pluginRef: "samples/book",
+    },
+  ];
+
+  const resolvedArchive = findDownloadedUnitForBrowseNode(
+    "longmorse-text",
+    archiveBrowseNode,
+    unpackedCatalogNodes,
+  );
+  assert.equal(resolvedArchive?.unitId, "samples/book#chapter-1.xhtml");
+
+  const exactUnitNode: BrowseNode = {
+    id: "samples/book#titlepage.xhtml",
+    kind: "unit",
+    title: "Titlepage",
+    workId: "sample-book",
+    workTitle: "Sample Book",
+    downloadable: true,
+  };
+  const resolvedExact = findDownloadedUnitForBrowseNode(
+    "longmorse-text",
+    exactUnitNode,
+    unpackedCatalogNodes,
+  );
+  assert.equal(resolvedExact?.unitId, "samples/book#titlepage.xhtml");
+
+  const openCalls: Array<{
+    unitId: string;
+    preserveThreadPosition: boolean | undefined;
+  }> = [];
+  const { sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async () => [archiveBrowseNode],
+    onOpenWork: (
+      _pluginId,
+      _workId,
+      _workTitle,
+      unitId,
+      _pluginRef,
+      _origin,
+      preserveThreadPosition,
+    ) => {
+      openCalls.push({ unitId, preserveThreadPosition });
+    },
+  });
+  controller.setLocale(getLocale("en"));
+  controller.open(
+    {
+      plugins: [makeReadyPlugin()],
+      catalogNodes: unpackedCatalogNodes,
+      principal: null,
+      online: true,
+      pendingOutboxCount: 0,
+    },
+    "sources",
+  );
+
+  const browseSourceBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Browse Source",
+  ) as HTMLButtonElement | undefined;
+  assert.ok(browseSourceBtn, "Browse Source button should render");
+  browseSourceBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  const openBtn = [
+    ...sourcesPanel.querySelectorAll(".card-item-row button"),
+  ].find((b) => b.textContent === "Open") as HTMLButtonElement | undefined;
+  assert.ok(openBtn, "Open button should render for cached archive");
+  openBtn.click();
+
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0]?.unitId, "samples/book#chapter-1.xhtml");
+  assert.equal(openCalls[0]?.preserveThreadPosition, true);
+});

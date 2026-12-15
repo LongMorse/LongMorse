@@ -2878,7 +2878,7 @@ export class LongMorseApp {
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const exact =
       node.kind === "unit"
-        ? units.find((n) => n.unitId === node.id || n.pluginRef === node.id)
+        ? units.find((n) => n.unitId === node.id)
         : undefined;
     const first = exact ?? selectDefaultUnitNode(units);
     if (first && first.unitId) {

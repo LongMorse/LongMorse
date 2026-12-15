@@ -3,6 +3,7 @@ import {
   resolvePluginsForFile,
 } from "../adapters/local_import.js";
 import { formatCompositeTitle, getLocale, type AppLocale } from "../core/i18n.js";
+import { selectDefaultUnitNode } from "../core/playback.js";
 import {
   getBrowseNodeAcquisition,
   isBrowseNodeLibraryEntry,
@@ -31,15 +32,24 @@ export function findDownloadedUnitForBrowseNode(
     return null;
   }
   if (node.kind === "unit") {
-    return (
-      catalogNodes.find(
+    const exact = catalogNodes.find(
+      (c) =>
+        c.pluginId === pluginId &&
+        c.kind === "unit" &&
+        Boolean(c.unitId) &&
+        c.unitId === node.id,
+    );
+    if (exact) return exact;
+    const pluginRefMatches = catalogNodes
+      .filter(
         (c) =>
           c.pluginId === pluginId &&
           c.kind === "unit" &&
           Boolean(c.unitId) &&
-          (c.unitId === node.id || c.pluginRef === node.id),
-      ) ?? null
-    );
+          c.pluginRef === node.id,
+      )
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    return selectDefaultUnitNode(pluginRefMatches);
   }
   const matches = catalogNodes
     .filter(
@@ -50,12 +60,7 @@ export function findDownloadedUnitForBrowseNode(
         (c.pluginRef === node.id || c.workId === node.workId),
     )
     .sort((a, b) => a.orderIndex - b.orderIndex);
-  if (matches.length === 0) return null;
-  return (
-    matches.find((c) => (c.role ?? "bodymatter") === "bodymatter") ??
-    matches[0] ??
-    null
-  );
+  return selectDefaultUnitNode(matches);
 }
 
 export interface NavDrawerElements {
@@ -677,6 +682,7 @@ export class NavDrawerController {
               targetUnitId,
               downloaded.pluginRef,
               downloaded.origin,
+              isLibEntry,
             );
           });
           actionGroup.appendChild(openBtn);
