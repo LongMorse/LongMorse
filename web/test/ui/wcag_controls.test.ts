@@ -189,9 +189,23 @@ test("wcag_controls: SettingsDrawerController renders scope headings and Clear-D
   assert.equal(document.getElementById("settings-panel-style")!.querySelector("#set-wake-lock"), null);
   assert.ok(sysPanel.querySelector("#sys-reload-app-btn"));
   (document.getElementById("sys-reload-app-btn") as HTMLButtonElement).click();
+
+  // Destructive System actions arm inline confirmation before firing callbacks.
   (document.getElementById("sys-clear-remote-btn") as HTMLButtonElement).click();
+  assert.deepEqual(cleared, ["reload"]);
+  (document.getElementById("sys-clear-remote-btn-cancel") as HTMLButtonElement).click();
+  assert.deepEqual(cleared, ["reload"]);
+  (document.getElementById("sys-clear-remote-btn") as HTMLButtonElement).click();
+  (document.getElementById("sys-clear-remote-btn-confirm") as HTMLButtonElement).click();
+
   (document.getElementById("sys-clear-local-btn") as HTMLButtonElement).click();
+  (document.getElementById("sys-clear-local-btn-confirm") as HTMLButtonElement).click();
+
   (document.getElementById("sys-reset-all-btn") as HTMLButtonElement).click();
+  assert.ok(sysPanel.textContent!.includes("Reset all local settings, cached works, and local threads"));
+  (document.getElementById("sys-reset-all-btn-confirm") as HTMLButtonElement).click();
+  assert.ok(sysPanel.textContent!.includes("Resetting local data…"));
+
   (document.getElementById("sys-export-diag-btn") as HTMLButtonElement).click();
   assert.deepEqual(cleared, ["reload", "remote", "local", "all", "diag"]);
 });

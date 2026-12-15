@@ -181,6 +181,12 @@ function deleteDatabase(idbFactory: IDBFactory, name: string): Promise<void> {
   });
 }
 
+export async function deleteLongMorseDB(
+  idbFactory: IDBFactory = globalThis.indexedDB,
+): Promise<void> {
+  await deleteDatabase(idbFactory, IDB_NAME);
+}
+
 export async function openLongMorseDB(
   idbFactory: IDBFactory = globalThis.indexedDB,
 ): Promise<IDBDatabase> {
@@ -819,12 +825,14 @@ export class LongMorseIDB {
       STORE_DEVICE_SETTINGS,
       STORE_SYNCED_SETTINGS,
       STORE_SYNC_OUTBOX,
-    ];
-    const tx = this.db.transaction(stores, "readwrite");
-    for (const name of stores) {
-      tx.objectStore(name).clear();
+    ].filter((name) => this.db.objectStoreNames.contains(name));
+    if (stores.length > 0) {
+      const tx = this.db.transaction(stores, "readwrite");
+      for (const name of stores) {
+        tx.objectStore(name).clear();
+      }
+      await txDone(tx);
     }
-    await txDone(tx);
 
     if (cacheStorage) {
       await cacheStorage.delete(WORKERS_CACHE_NAME);

@@ -161,6 +161,3 @@ Uses pure CSS `<span class="drawer-tab-short">` / `<span class="drawer-tab-long"
 
 ### WCAG 2 Compliance Targets
 *   **Level A (required) / Level AA (desired):** Native semantic `<button>`, `<select>`, `<input>` controls; non-gesture alternatives (button steps + numeric inputs) for every touch/drag interaction; >= 4.5:1 normal text and >= 3:1 control contrast in dark/light themes; 200% zoom reflow; zero `aria-live` chatter over live Morse playback.
-
-### Known Issues / Follow-ups
-*   **Reset all local data button (`#sys-reset-all-btn` / `LongMorseIDB.resetAllLocalData`)**: Does not work reliably (for instance, opening a transaction across missing object stores throws `DOMException`, and clearing individual stores does not rebuild an incomplete schema). Needs a follow-up fix using proper database delete/recreate and confirmation handling.

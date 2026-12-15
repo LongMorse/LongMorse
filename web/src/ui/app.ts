@@ -2,7 +2,10 @@ import {
   defaultAbbreviationSettingsForLanguage,
   resolveSessionAbbreviations,
 } from "../core/abbreviations.js";
-import { MAX_DOCUMENT_JSON_BYTES } from "../core/constants.js";
+import {
+  MAX_DOCUMENT_JSON_BYTES,
+  WORKERS_CACHE_NAME,
+} from "../core/constants.js";
 import { getLocale } from "../core/i18n.js";
 import {
   advanceReveal,
@@ -103,6 +106,7 @@ import {
   LongMorseHttpClient,
 } from "../adapters/http_client.js";
 import {
+  deleteLongMorseDB,
   LongMorseIDB,
   openLongMorseDB,
 } from "../adapters/idb.js";
@@ -3221,28 +3225,65 @@ export class LongMorseApp {
     this.stopPlaybackAudio();
     this.remoteWorkUnits.clear();
     this.remoteWorkGroupId.clear();
-    await this.idb.clearRemoteContent();
-    await this.reloadFromIDB();
-    await this.loadActiveThreadDocument();
-    this.refreshOpenDrawers();
+    this.navDrawer.invalidateBrowseCache();
+    try {
+      await this.idb.clearRemoteContent();
+      await this.reloadFromIDB();
+      await this.loadActiveThreadDocument();
+      this.refreshOpenDrawers();
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error ? err.message : "Failed to clear remote content.",
+      );
+    }
   }
 
   private async handleClearLocalImports(): Promise<void> {
     this.stopPlaybackAudio();
-    await this.idb.clearLocalImports();
-    await this.reloadFromIDB();
-    await this.loadActiveThreadDocument();
-    this.refreshOpenDrawers();
+    this.navDrawer.invalidateBrowseCache();
+    try {
+      await this.idb.clearLocalImports();
+      await this.reloadFromIDB();
+      await this.loadActiveThreadDocument();
+      this.refreshOpenDrawers();
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error ? err.message : "Failed to clear local imports.",
+      );
+    }
   }
 
   private async handleResetAllLocalData(): Promise<void> {
     this.stopPlaybackAudio();
+    this.audioEngine?.dispose();
+    this.audioEngine = null;
     this.remoteWorkUnits.clear();
     this.remoteWorkGroupId.clear();
-    await this.idb.resetAllLocalData();
-    await this.reloadFromIDB();
-    await this.loadActiveThreadDocument();
-    this.refreshOpenDrawers();
+    this.navDrawer.invalidateBrowseCache();
+    this.principal = null;
+    try {
+      this.idb.close();
+      await deleteLongMorseDB();
+      if (typeof caches !== "undefined") {
+        await caches.delete(WORKERS_CACHE_NAME);
+      }
+      this.settingsDrawer.close();
+      const loc = this.doc.defaultView?.location;
+      if (loc) {
+        loc.reload();
+        return;
+      }
+      this.idb = new LongMorseIDB(await openLongMorseDB());
+      await this.reloadFromIDB();
+      this.applyThemeAndTypography();
+      this.applyLocale();
+      await this.loadActiveThreadDocument();
+      this.refreshOpenDrawers();
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error ? err.message : "Failed to reset local data.",
+      );
+    }
   }
 
   private async handleResetDefaults(): Promise<void> {

@@ -617,9 +617,30 @@ export class SettingsDrawerController {
   private readonly swStatusLine: HTMLElement;
   private readonly sysButtons: {
     reloadApp: { btn: HTMLButtonElement; help: HTMLElement };
-    clearRemote: { btn: HTMLButtonElement; help: HTMLElement };
-    clearLocal: { btn: HTMLButtonElement; help: HTMLElement };
-    resetAll: { btn: HTMLButtonElement; help: HTMLElement };
+    clearRemote: {
+      btn: HTMLButtonElement;
+      help: HTMLElement;
+      statusEl: HTMLElement;
+      updateConfirmText: (prompt: string, confirmLabel: string, cancelLabel: string) => void;
+      disarm: () => void;
+      clearStatus: () => void;
+    };
+    clearLocal: {
+      btn: HTMLButtonElement;
+      help: HTMLElement;
+      statusEl: HTMLElement;
+      updateConfirmText: (prompt: string, confirmLabel: string, cancelLabel: string) => void;
+      disarm: () => void;
+      clearStatus: () => void;
+    };
+    resetAll: {
+      btn: HTMLButtonElement;
+      help: HTMLElement;
+      statusEl: HTMLElement;
+      updateConfirmText: (prompt: string, confirmLabel: string, cancelLabel: string) => void;
+      disarm: () => void;
+      clearStatus: () => void;
+    };
     exportDiag: { btn: HTMLButtonElement; help: HTMLElement };
   };
 
@@ -1043,18 +1064,108 @@ export class SettingsDrawerController {
       actions.appendChild(card);
       return { btn, help };
     };
+    const makeConfirmableSysCard = (
+      id: string,
+      getDoneStatus: () => string,
+      fn: () => void,
+    ) => {
+      const card = sysDoc.createElement("div");
+      card.className = "card-item";
+      const btn = sysDoc.createElement("button");
+      btn.id = id;
+      btn.type = "button";
+      const help = sysDoc.createElement("p");
+      help.className = "field-help";
+      const statusEl = sysDoc.createElement("p");
+      statusEl.className = "field-help";
+      statusEl.hidden = true;
+
+      const confirmWrap = sysDoc.createElement("div");
+      confirmWrap.hidden = true;
+      const promptEl = sysDoc.createElement("p");
+      const btnRow = sysDoc.createElement("div");
+      btnRow.className = "banner-actions";
+      const confirmBtn = sysDoc.createElement("button");
+      confirmBtn.id = `${id}-confirm`;
+      confirmBtn.type = "button";
+      const cancelBtn = sysDoc.createElement("button");
+      cancelBtn.id = `${id}-cancel`;
+      cancelBtn.type = "button";
+      btnRow.append(confirmBtn, cancelBtn);
+      confirmWrap.append(promptEl, btnRow);
+
+      const disarm = (): void => {
+        confirmWrap.hidden = true;
+        btn.hidden = false;
+      };
+      btn.addEventListener("click", () => {
+        this.disarmSysConfirmations();
+        statusEl.hidden = true;
+        statusEl.textContent = "";
+        btn.hidden = true;
+        confirmWrap.hidden = false;
+        cancelBtn.focus?.();
+      });
+      cancelBtn.addEventListener("click", () => {
+        disarm();
+        btn.focus?.();
+      });
+      confirmBtn.addEventListener("click", () => {
+        disarm();
+        statusEl.textContent = getDoneStatus();
+        statusEl.hidden = false;
+        fn();
+      });
+
+      card.append(btn, help, confirmWrap, statusEl);
+      actions.appendChild(card);
+      return {
+        btn,
+        help,
+        statusEl,
+        updateConfirmText: (
+          prompt: string,
+          confirmLabel: string,
+          cancelLabel: string,
+        ): void => {
+          promptEl.textContent = prompt;
+          confirmBtn.textContent = confirmLabel;
+          cancelBtn.textContent = cancelLabel;
+        },
+        disarm,
+        clearStatus: (): void => {
+          statusEl.hidden = true;
+          statusEl.textContent = "";
+        },
+      };
+    };
     this.sysButtons = {
       reloadApp: makeSysCard("sys-reload-app-btn", () =>
         this.cb.onReloadApp(),
       ),
-      clearRemote: makeSysCard("sys-clear-remote-btn", () =>
-        this.cb.onClearRemoteContent(),
+      clearRemote: makeConfirmableSysCard(
+        "sys-clear-remote-btn",
+        () =>
+          this.currentLocale.langCode === "es"
+            ? "Contenido remoto eliminado."
+            : "Cleared remote content.",
+        () => this.cb.onClearRemoteContent(),
       ),
-      clearLocal: makeSysCard("sys-clear-local-btn", () =>
-        this.cb.onClearLocalImports(),
+      clearLocal: makeConfirmableSysCard(
+        "sys-clear-local-btn",
+        () =>
+          this.currentLocale.langCode === "es"
+            ? "Importaciones locales eliminadas."
+            : "Cleared local imports.",
+        () => this.cb.onClearLocalImports(),
       ),
-      resetAll: makeSysCard("sys-reset-all-btn", () =>
-        this.cb.onResetAllLocalData(),
+      resetAll: makeConfirmableSysCard(
+        "sys-reset-all-btn",
+        () =>
+          this.currentLocale.langCode === "es"
+            ? "Restableciendo datos locales…"
+            : "Resetting local data…",
+        () => this.cb.onResetAllLocalData(),
       ),
       exportDiag: makeSysCard("sys-export-diag-btn", () =>
         this.cb.onExportDiagnostics(),
@@ -1198,7 +1309,14 @@ export class SettingsDrawerController {
     }
   }
 
+  private disarmSysConfirmations(): void {
+    this.sysButtons.clearRemote.disarm();
+    this.sysButtons.clearLocal.disarm();
+    this.sysButtons.resetAll.disarm();
+  }
+
   close(): void {
+    this.disarmSysConfirmations();
     this.dismissAbbrevModal();
     this.el.drawer.hidden = true;
     this.el.backdrop.hidden = true;
@@ -1213,6 +1331,7 @@ export class SettingsDrawerController {
   }
 
   selectTab(tab: SettingsTabId): void {
+    this.disarmSysConfirmations();
     this.activeTab = tab;
     for (const btn of this.el.tabButtons) {
       const match = btn.dataset["settingsTab"] === tab;
@@ -1469,16 +1588,31 @@ export class SettingsDrawerController {
     this.sysButtons.clearRemote.help.textContent = isEs
       ? "Elimina textos y catálogos descargados del servidor conservando tus importaciones locales, hilos y ajustes."
       : "Removes server-downloaded texts and catalogs while keeping your local imports, threads, and settings.";
+    this.sysButtons.clearRemote.updateConfirmText(
+      locale.settings.confirmClearRemote,
+      this.sysButtons.clearRemote.btn.textContent,
+      locale.threads.cancelButton,
+    );
     this.sysButtons.clearLocal.btn.textContent =
       t["sys-clear-local-btn"] ?? "Clear Local Imports";
     this.sysButtons.clearLocal.help.textContent = isEs
       ? "Elimina los archivos importados desde este dispositivo y sus hilos locales."
       : "Removes files imported from this device and their local-only threads.";
+    this.sysButtons.clearLocal.updateConfirmText(
+      locale.settings.confirmClearLocal,
+      this.sysButtons.clearLocal.btn.textContent,
+      locale.threads.cancelButton,
+    );
     this.sysButtons.resetAll.btn.textContent =
       t["sys-reset-state-btn"] ?? "Reset All Local Data";
     this.sysButtons.resetAll.help.textContent = isEs
       ? "Borra todos los datos sin conexión, hilos y ajustes de dispositivo de este navegador."
       : "Clears all offline data, threads, and device settings from this browser.";
+    this.sysButtons.resetAll.updateConfirmText(
+      locale.settings.confirmResetAll,
+      this.sysButtons.resetAll.btn.textContent,
+      locale.threads.cancelButton,
+    );
     this.sysButtons.exportDiag.btn.textContent =
       t["sys-export-diag-btn"] ?? "Export Diagnostics";
     this.sysButtons.exportDiag.help.textContent = isEs

@@ -3,7 +3,11 @@ import test from "node:test";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { IDB_NAME, IDB_VERSION } from "../../src/core/constants.js";
-import { LongMorseIDB, openLongMorseDB } from "../../src/adapters/idb.js";
+import {
+  deleteLongMorseDB,
+  LongMorseIDB,
+  openLongMorseDB,
+} from "../../src/adapters/idb.js";
 import { createDefaultListeningThread } from "../../src/core/storage.js";
 import type {
   CatalogNodeRecord,
@@ -338,5 +342,21 @@ test("idb: openLongMorseDB rebuilds incomplete or empty v1 databases automatical
   assert.equal(recoveredPartial.objectStoreNames.contains("synced_settings"), true);
   const idbPartial = new LongMorseIDB(recoveredPartial);
   assert.deepEqual(await idbPartial.listLibraryWorks(), []);
+  // Calling resetAllLocalData on a DB missing object stores does not throw.
+  const partialDb = await new Promise<IDBDatabase>((resolve, reject) => {
+    const req = factoryPartial.open("partial_only", 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("import_staging", { keyPath: ["importId", "unitId"] });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  await new LongMorseIDB(partialDb).resetAllLocalData(undefined);
+  partialDb.close();
+
   idbPartial.close();
+  await deleteLongMorseDB(factoryPartial);
+  const recreated = await openLongMorseDB(factoryPartial);
+  assert.equal(recreated.objectStoreNames.contains("library_works"), true);
+  recreated.close();
 });
