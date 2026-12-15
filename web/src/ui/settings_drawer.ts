@@ -586,7 +586,6 @@ export class SettingsDrawerController {
   private readonly wordExposeDelayControl: SliderControlRow;
   private readonly exposeBeforeControl: CheckboxControlRow;
   private readonly exposeLeadControl: SliderControlRow;
-  private readonly languageControl: SelectBinding;
   private readonly autoAdvanceRow: HTMLElement;
   private readonly autoAdvanceCheck: HTMLInputElement;
   private readonly autoAdvanceLabel: HTMLElement;
@@ -610,6 +609,7 @@ export class SettingsDrawerController {
 
   // Style panel controls
   private readonly styleDeviceHeading: HTMLElement;
+  private readonly languageControl: SelectBinding;
   private readonly themeControl: SelectBinding;
   private readonly fontFamilyControl: SelectBinding;
   private readonly fontSizeControl: SliderControlRow;
@@ -809,16 +809,6 @@ export class SettingsDrawerController {
       onChange: (wordExposeLeadMs) =>
         this.cb.onThreadChange({ wordExposeLeadMs }),
     });
-    this.languageControl = createSelectRow(
-      textDoc,
-      textPanel,
-      "set-language",
-      [
-        { value: "en", label: "English" },
-        { value: "es", label: "Español" },
-      ],
-      (language) => this.cb.onThreadChange({ language }),
-    );
 
     // Auto-Advance row
     this.autoAdvanceRow = textDoc.createElement("div");
@@ -998,6 +988,16 @@ export class SettingsDrawerController {
     const styleDoc = stylePanel.ownerDocument;
     stylePanel.textContent = "";
     this.styleDeviceHeading = createScopeHeading(styleDoc, stylePanel);
+    this.languageControl = createSelectRow(
+      styleDoc,
+      stylePanel,
+      "set-language",
+      [
+        { value: "en", label: "English" },
+        { value: "es", label: "Español" },
+      ],
+      (language) => this.cb.onThreadChange({ language }),
+    );
     this.themeControl = createSelectRow(
       styleDoc,
       stylePanel,

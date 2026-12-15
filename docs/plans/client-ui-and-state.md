@@ -154,9 +154,9 @@ Uses pure CSS `<span class="drawer-tab-short">` / `<span class="drawer-tab-long"
 | Tab ID | Mobile (EN / ES) | Desktop `>= 640px` (EN / ES) | Tab Contents & Scope Headings |
 | :--- | :--- | :--- | :--- |
 | `cw` | `CW` / `CW` | `CW Audio` / `Audio CW` | **This thread:** WPM, training space, effective WPM, extra word space. **Synced:** pitch, tone shape, ramp. **This device:** volume. |
-| `text` | `Text` / `Texto` | `Text & Reading` / `Texto y lectura` | **This thread:** Language, word-expose timing, auto-advance & max units. **Synced:** paragraph/poetry separators, CW abbreviations. |
+| `text` | `Text` / `Texto` | `Text & Reading` / `Texto y lectura` | **This thread:** word-expose timing, auto-advance & max units. **Synced:** paragraph/poetry separators, CW abbreviations. |
 | `src` | `Src` / `Fuente` | `Source` / `Fuente` | **Core Edition Switcher** (when 2+ aligned editions are Added); echoes active Source's `displayName` and renders declarative `settingsSchema` fields under **This thread** and **Synced** (or short empty state if none). |
-| `style` | `Style` / `Estilo` | `Appearance` / `Apariencia` | **This device:** theme (`System`/`Dark`/`Light`), font family, font size. |
+| `style` | `Style` / `Estilo` | `Appearance` / `Apariencia` | **This device:** UI language, theme (`System`/`Dark`/`Light`), font family, font size. |
 | `sys` | `Sys` / `Sist` | `System` / `Sistema` | **This device:** audio engine override, Wake Lock, storage estimate (`navigator.storage.persist()` / `estimate()`), per-Source delete, explicit-confirmation **Clear remote content**, **Clear local imports**, **Reset all local data**, voluntary sanitized diagnostics export (core/SW versions, audio engine, error codes, and recent failed `X-Request-ID` values—zero text or identity), reload app. |
 
 ### WCAG 2 Compliance Targets

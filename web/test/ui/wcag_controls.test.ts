@@ -372,12 +372,14 @@ test("wcag_controls: thread settings remain visible when thread is null and CW A
   wpmSlider.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.deepEqual(threadPatches[0], { wpm: 28 });
 
-  // Switch to Text tab: expose settings, language, and Configure button exist; no inline abbr list
+  // Switch to Text tab: expose settings and Configure button exist; language lives in Appearance, no inline abbr list
   controller.selectTab("text");
   assert.ok(document.getElementById("set-expose-delay"));
   assert.ok(document.getElementById("set-expose-lead"));
   const langSelect = document.getElementById("set-language") as HTMLSelectElement;
   assert.ok(langSelect);
+  assert.ok(document.getElementById("settings-panel-style")!.contains(langSelect));
+  assert.equal(document.getElementById("settings-panel-text")!.contains(langSelect), false);
   assert.equal(document.querySelectorAll("[id^='set-cw-abbr-item-']").length, 0);
 
   const abbrToggle = document.getElementById("set-cw-abbr-lang-enabled") as HTMLInputElement;
@@ -554,9 +556,11 @@ test("wcag_controls: SettingsDrawerController switches labels, scope headings, a
     "Recargar app",
   );
 
-  controller.selectTab("text");
+  controller.selectTab("style");
   const langLabel = document.querySelector('label[for="set-language"]');
   assert.equal(langLabel?.textContent, "Idioma");
+
+  controller.selectTab("text");
   const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
   assert.match(cfgBtn.textContent ?? "", /^Configurar \(\d+\/\d+\)$/);
   cfgBtn.click();
@@ -650,9 +654,10 @@ test("wcag_controls: SettingsDrawerController shows edition selector for >=2 ali
   assert.ok(srcPanel.textContent!.includes("Source: Source A"));
   assert.ok(srcPanel.textContent!.includes("Verse Numbers"));
 
-  // Switching to Text tab keeps UI language English ("Language") while using documentLanguage ("es") for CW abbreviations.
-  controller.selectTab("text");
+  // UI language stays English ("Language") under Appearance while using documentLanguage ("es") for CW abbreviations on Text.
+  controller.selectTab("style");
   assert.equal(document.querySelector('label[for="set-language"]')?.textContent, "Language");
+  controller.selectTab("text");
   const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
   assert.match(cfgBtn.textContent ?? "", /^Configure \(\d+\/\d+\)$/);
 });
