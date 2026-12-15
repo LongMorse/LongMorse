@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { LongMorseHttpClient } from "../../src/adapters/http_client.js";
+
+interface CapturedFetchCall {
+  url: string;
+  init: RequestInit | undefined;
+}
+
+function createCapturingHttpClient(): {
+  client: LongMorseHttpClient;
+  calls: CapturedFetchCall[];
+} {
+  const calls: CapturedFetchCall[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ nodes: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  return {
+    client: new LongMorseHttpClient({ fetchFn }),
+    calls,
+  };
+}
+
+test("http_client: browsePlugin and searchPlugin send Cache-Control and cache=no-cache only when noCache=true", async () => {
+  const { client, calls } = createCapturingHttpClient();
+
+  await client.browsePlugin("epub", "en-US", new URLSearchParams("node=root"));
+  await client.browsePlugin(
+    "epub",
+    "es-ES",
+    new URLSearchParams("node=root"),
+    undefined,
+    { noCache: true },
+  );
+  await client.searchPlugin("epub", "en-US", new URLSearchParams("q=dante"));
+  await client.searchPlugin(
+    "epub",
+    "fr-FR",
+    new URLSearchParams("q=dante"),
+    undefined,
+    { noCache: true },
+  );
+
+  assert.equal(calls.length, 4);
+
+  const browseDefault = calls[0]!;
+  assert.equal(browseDefault.url, "/plugins/epub/api/browse?node=root");
+  assert.equal(
+    (browseDefault.init?.headers as Record<string, string>)["X-LongMorse-Language"],
+    "en-US",
+  );
+  assert.equal(
+    "Cache-Control" in (browseDefault.init?.headers as Record<string, string>),
+    false,
+  );
+  assert.equal("cache" in (browseDefault.init ?? {}), false);
+
+  const browseRefresh = calls[1]!;
+  assert.equal(browseRefresh.url, "/plugins/epub/api/browse?node=root");
+  assert.equal(
+    (browseRefresh.init?.headers as Record<string, string>)["X-LongMorse-Language"],
+    "es-ES",
+  );
+  assert.equal(
+    (browseRefresh.init?.headers as Record<string, string>)["Cache-Control"],
+    "no-cache",
+  );
+  assert.equal(browseRefresh.init?.cache, "no-cache");
+
+  const searchDefault = calls[2]!;
+  assert.equal(searchDefault.url, "/plugins/epub/api/search?q=dante");
+  assert.equal(
+    (searchDefault.init?.headers as Record<string, string>)["X-LongMorse-Language"],
+    "en-US",
+  );
+  assert.equal(
+    "Cache-Control" in (searchDefault.init?.headers as Record<string, string>),
+    false,
+  );
+  assert.equal("cache" in (searchDefault.init ?? {}), false);
+
+  const searchRefresh = calls[3]!;
+  assert.equal(searchRefresh.url, "/plugins/epub/api/search?q=dante");
+  assert.equal(
+    (searchRefresh.init?.headers as Record<string, string>)["X-LongMorse-Language"],
+    "fr-FR",
+  );
+  assert.equal(
+    (searchRefresh.init?.headers as Record<string, string>)["Cache-Control"],
+    "no-cache",
+  );
+  assert.equal(searchRefresh.init?.cache, "no-cache");
+});

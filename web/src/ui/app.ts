@@ -522,8 +522,8 @@ export class LongMorseApp {
           ),
         onDeleteWork: (workId, pluginId) =>
           void this.handleDeleteWork(workId, pluginId),
-        onBrowsePlugin: (pluginId, parentId, query) =>
-          this.handleBrowsePlugin(pluginId, parentId, query),
+        onBrowsePlugin: (pluginId, parentId, query, noCache) =>
+          this.handleBrowsePlugin(pluginId, parentId, query, noCache),
         onDownloadBrowseNode: (pluginId, node, openAfterAdd) =>
           this.handleDownloadBrowseNode(pluginId, node, openAfterAdd),
         onImportLocalFile: (pluginId, file) =>
@@ -2719,6 +2719,7 @@ export class LongMorseApp {
     pluginId: string,
     parentId?: string,
     query?: string,
+    noCache = false,
   ): Promise<BrowseNode[]> {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     const active = this.getActiveThread()?.currentThread ?? null;
@@ -2735,11 +2736,24 @@ export class LongMorseApp {
       parentId,
       query,
     );
+    const opts = noCache ? { noCache: true } : undefined;
     if (query) {
-      const res = await this.http.searchPlugin(pluginId, activeLang, params);
+      const res = await this.http.searchPlugin(
+        pluginId,
+        activeLang,
+        params,
+        undefined,
+        opts,
+      );
       return res.nodes;
     }
-    const res = await this.http.browsePlugin(pluginId, activeLang, params);
+    const res = await this.http.browsePlugin(
+      pluginId,
+      activeLang,
+      params,
+      undefined,
+      opts,
+    );
     this.recordBrowseNodes(pluginId, parentId, res.nodes);
     return res.nodes;
   }

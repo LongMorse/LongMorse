@@ -95,6 +95,7 @@ export class LongMorseHttpClient {
       body?: unknown;
       headers?: Record<string, string>;
       signal?: AbortSignal;
+      cache?: RequestCache;
     } = {},
   ): Promise<Response> {
     const headers: Record<string, string> = {
@@ -109,13 +110,17 @@ export class LongMorseHttpClient {
       bodyStr = JSON.stringify(init.body);
     }
 
-    const resp = await this.fetchFn(this.baseUrl + path, {
+    const reqInit: RequestInit = {
       method,
       headers,
       credentials: "same-origin",
       body: bodyStr,
       signal: init.signal,
-    });
+    };
+    if (init.cache !== undefined) {
+      reqInit.cache = init.cache;
+    }
+    const resp = await this.fetchFn(this.baseUrl + path, reqInit);
 
     if (!resp.ok && resp.status !== 304) {
       const reqId = resp.headers.get("X-Request-ID") ?? "";
@@ -315,19 +320,45 @@ export class LongMorseHttpClient {
     );
   }
 
+  private async requestPluginCatalog(
+    endpoint: "browse" | "search",
+    pluginId: string,
+    language: string,
+    params: URLSearchParams,
+    signal?: AbortSignal,
+    opts?: { noCache?: boolean },
+  ): Promise<BrowseResponse> {
+    const qs = params.toString();
+    const path = `/plugins/${encodeURIComponent(pluginId)}/api/${endpoint}${qs ? `?${qs}` : ""}`;
+    const headers: Record<string, string> = {
+      "X-LongMorse-Language": language,
+    };
+    if (opts?.noCache) {
+      headers["Cache-Control"] = "no-cache";
+    }
+    const resp = await this.request("GET", path, {
+      headers,
+      signal,
+      cache: opts?.noCache ? "no-cache" : undefined,
+    });
+    return (await resp.json()) as BrowseResponse;
+  }
+
   async browsePlugin(
     pluginId: string,
     language: string,
     params: URLSearchParams,
     signal?: AbortSignal,
+    opts?: { noCache?: boolean },
   ): Promise<BrowseResponse> {
-    const qs = params.toString();
-    const path = `/plugins/${encodeURIComponent(pluginId)}/api/browse${qs ? `?${qs}` : ""}`;
-    const resp = await this.request("GET", path, {
-      headers: { "X-LongMorse-Language": language },
+    return this.requestPluginCatalog(
+      "browse",
+      pluginId,
+      language,
+      params,
       signal,
-    });
-    return (await resp.json()) as BrowseResponse;
+      opts,
+    );
   }
 
   async searchPlugin(
@@ -335,14 +366,16 @@ export class LongMorseHttpClient {
     language: string,
     params: URLSearchParams,
     signal?: AbortSignal,
+    opts?: { noCache?: boolean },
   ): Promise<BrowseResponse> {
-    const qs = params.toString();
-    const path = `/plugins/${encodeURIComponent(pluginId)}/api/search${qs ? `?${qs}` : ""}`;
-    const resp = await this.request("GET", path, {
-      headers: { "X-LongMorse-Language": language },
+    return this.requestPluginCatalog(
+      "search",
+      pluginId,
+      language,
+      params,
       signal,
-    });
-    return (await resp.json()) as BrowseResponse;
+      opts,
+    );
   }
 
   async fetchPluginOutline(

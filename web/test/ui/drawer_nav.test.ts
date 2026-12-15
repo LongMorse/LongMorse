@@ -644,3 +644,146 @@ test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for 
   assert.equal(openCalls[0]?.unitId, "samples/book#chapter-1.xhtml");
   assert.equal(openCalls[0]?.preserveThreadPosition, true);
 });
+
+test("drawer_nav: Refresh catalog sends noCache=true while preserving active folder or search query", async () => {
+  const calls: Array<{
+    pluginId: string;
+    parentId?: string;
+    query?: string;
+    noCache?: boolean;
+  }> = [];
+
+  const folderNode: BrowseNode = {
+    id: "folder-1",
+    kind: "group",
+    title: "Folder 1",
+    workId: "folder-1",
+    workTitle: "Folder 1",
+    downloadable: false,
+  };
+  const childNode: BrowseNode = {
+    id: "folder-1/item-1",
+    kind: "unit",
+    title: "Item 1",
+    workId: "item-1",
+    workTitle: "Item 1",
+    downloadable: true,
+  };
+
+  const { document, sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async (pluginId, parentId, query, noCache) => {
+      calls.push({ pluginId, parentId, query, noCache });
+      if (parentId === "folder-1") {
+        return [childNode];
+      }
+      return [folderNode];
+    },
+  });
+
+  controller.setLocale(getLocale("en"));
+  controller.open(
+    {
+      plugins: [makeReadyPlugin()],
+      catalogNodes: [],
+      principal: null,
+      online: true,
+      pendingOutboxCount: 0,
+    },
+    "sources",
+  );
+
+  // 1. Initial Browse Source uses noCache=false.
+  const browseSourceBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Browse Source",
+  ) as HTMLButtonElement | undefined;
+  assert.ok(browseSourceBtn);
+  browseSourceBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[0], {
+    pluginId: "longmorse-text",
+    parentId: undefined,
+    query: "",
+    noCache: false,
+  });
+
+  // 2. Refresh catalog at root preserves root context and sends noCache=true.
+  const refreshAtRootBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Refresh catalog",
+  ) as HTMLButtonElement | undefined;
+  assert.ok(refreshAtRootBtn);
+  refreshAtRootBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[1], {
+    pluginId: "longmorse-text",
+    parentId: undefined,
+    query: "",
+    noCache: true,
+  });
+
+  // 3. Drilling into a folder uses noCache=false; Refresh catalog preserves folder and sends noCache=true.
+  const folderBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Browse",
+  ) as HTMLButtonElement | undefined;
+  assert.ok(folderBtn);
+  folderBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[2], {
+    pluginId: "longmorse-text",
+    parentId: "folder-1",
+    query: "",
+    noCache: false,
+  });
+
+  const refreshInFolderBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Refresh catalog",
+  ) as HTMLButtonElement | undefined;
+  assert.ok(refreshInFolderBtn);
+  refreshInFolderBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[3], {
+    pluginId: "longmorse-text",
+    parentId: "folder-1",
+    query: "",
+    noCache: true,
+  });
+
+  // 4. Submitting a search uses noCache=false; Refresh catalog preserves query and sends noCache=true.
+  const searchInput = sourcesPanel.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  searchInput.value = "Usher";
+  const form = searchInput.closest("form")!;
+  form.dispatchEvent(
+    new document.defaultView!.Event("submit", { cancelable: true }),
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[4], {
+    pluginId: "longmorse-text",
+    parentId: undefined,
+    query: "Usher",
+    noCache: false,
+  });
+
+  const refreshInSearchBtn = [...sourcesPanel.querySelectorAll("button")].find(
+    (b) => b.textContent === "Refresh catalog",
+  ) as HTMLButtonElement | undefined;
+  assert.ok(refreshInSearchBtn);
+  refreshInSearchBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[5], {
+    pluginId: "longmorse-text",
+    parentId: undefined,
+    query: "Usher",
+    noCache: true,
+  });
+
+  // 5. invalidateBrowseCache reloads without forcing noCache=true.
+  controller.invalidateBrowseCache();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls[6], {
+    pluginId: "longmorse-text",
+    parentId: undefined,
+    query: "Usher",
+    noCache: false,
+  });
+});

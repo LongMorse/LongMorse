@@ -86,6 +86,7 @@ export interface NavDrawerCallbacks {
     pluginId: string,
     parentId?: string,
     query?: string,
+    noCache?: boolean,
   ) => Promise<BrowseNode[]>;
   onDownloadBrowseNode: (
     pluginId: string,
@@ -487,15 +488,26 @@ export class NavDrawerController {
       card.appendChild(top);
 
       if (p.status === "ready" && p.capabilities?.browse) {
+        const isActive = this.activeSourceId === p.id;
         const btn = doc.createElement("button");
         btn.type = "button";
-        btn.textContent =
-          this.activeSourceId === p.id ? "Refresh catalog" : "Browse Source";
+        btn.textContent = isActive ? "Refresh catalog" : "Browse Source";
         btn.addEventListener("click", () => {
+          if (isActive) {
+            const topCrumb =
+              this.browseParentStack[this.browseParentStack.length - 1];
+            void this.loadBrowse(
+              p.id,
+              this.browseQuery ? undefined : topCrumb?.id,
+              this.browseQuery,
+              true,
+            );
+            return;
+          }
           this.activeSourceId = p.id;
           this.browseParentStack = [{ label: p.displayName }];
           this.browseQuery = "";
-          void this.loadBrowse(p.id, undefined, "");
+          void this.loadBrowse(p.id, undefined, "", false);
         });
         card.appendChild(btn);
       }
@@ -512,6 +524,7 @@ export class NavDrawerController {
     pluginId: string,
     parentId?: string,
     query?: string,
+    noCache = false,
   ): Promise<void> {
     this.browseLoading = true;
     this.browseError = null;
@@ -522,6 +535,7 @@ export class NavDrawerController {
         pluginId,
         parentId,
         query,
+        noCache,
       );
     } catch (err) {
       this.browseError =
