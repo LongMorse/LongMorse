@@ -265,10 +265,90 @@ func TestCSRFAndRateLimiter(t *testing.T) {
 	if ip := auth.ClientIP(reqAllTrusted, trusted); ip != "127.0.0.5" {
 		t.Fatalf("expected fallback 127.0.0.5, got %q", ip)
 	}
+	// Forged leftmost XFF header line must not defeat proxy-appended second header line.
+	reqMultiHdr := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqMultiHdr.RemoteAddr = "127.0.0.1:8080"
+	reqMultiHdr.Header.Add("X-Forwarded-For", "10.8.0.5")
+	reqMultiHdr.Header.Add("X-Forwarded-For", "203.0.113.99")
+	if ip := auth.ClientIP(reqMultiHdr, trusted); ip != "203.0.113.99" {
+		t.Fatalf("multi-header XFF client IP = %q, want 203.0.113.99", ip)
+	}
 	reqNoXFF := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqNoXFF.RemoteAddr = "invalid-addr"
 	if ip := auth.ClientIP(reqNoXFF, trusted); ip != "invalid-addr" {
 		t.Fatalf("expected raw invalid-addr fallback, got %q", ip)
+	}
+
+	// CheckAdminCSRF edge cases: strict same-origin, duplicate/blank headers, Origin scheme/port/IPv6.
+	validAdminReq := func() *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/admin/api/users", nil)
+		r.Host = "morse.example:8443"
+		r.Header.Set("X-LongMorse-CSRF", "1")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("Origin", "https://morse.example:8443")
+		return r
+	}
+	if err := auth.CheckAdminCSRF(validAdminReq(), false); err != nil {
+		t.Fatalf("valid CheckAdminCSRF failed: %v", err)
+	}
+
+	// Reject Sec-Fetch-Site: same-site.
+	rSameSite := validAdminReq()
+	rSameSite.Header.Set("Sec-Fetch-Site", "same-site")
+	if err := auth.CheckAdminCSRF(rSameSite, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("same-site expected ErrForbidden, got %v", err)
+	}
+
+	// Reject duplicate or present-but-blank headers.
+	rDup := validAdminReq()
+	rDup.Header.Add("Sec-Fetch-Site", "same-origin")
+	if err := auth.CheckAdminCSRF(rDup, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("duplicate header expected ErrForbidden, got %v", err)
+	}
+	rBlank := validAdminReq()
+	rBlank.Header.Set("Origin", "   ")
+	if err := auth.CheckAdminCSRF(rBlank, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("blank Origin expected ErrForbidden, got %v", err)
+	}
+
+	// Reject http Origin when allowHTTPOrigin=false; accept when true.
+	rHTTP := httptest.NewRequest(http.MethodPost, "/admin/api/users", nil)
+	rHTTP.Host = "localhost:8080"
+	rHTTP.Header.Set("X-LongMorse-CSRF", "1")
+	rHTTP.Header.Set("Origin", "http://localhost:8080")
+	if err := auth.CheckAdminCSRF(rHTTP, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("http Origin with allowHTTPOrigin=false expected ErrForbidden, got %v", err)
+	}
+	if err := auth.CheckAdminCSRF(rHTTP, true); err != nil {
+		t.Fatalf("http Origin with allowHTTPOrigin=true failed: %v", err)
+	}
+
+	// Reject userinfo/path in Origin and empty r.Host.
+	rUserinfo := validAdminReq()
+	rUserinfo.Header.Set("Origin", "https://user@morse.example:8443")
+	if err := auth.CheckAdminCSRF(rUserinfo, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("userinfo Origin expected ErrForbidden, got %v", err)
+	}
+	rPathOrigin := validAdminReq()
+	rPathOrigin.Header.Set("Origin", "https://morse.example:8443/sub")
+	if err := auth.CheckAdminCSRF(rPathOrigin, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("path Origin expected ErrForbidden, got %v", err)
+	}
+	rEmptyHost := httptest.NewRequest(http.MethodPost, "/admin/api/users", nil)
+	rEmptyHost.Host = ""
+	rEmptyHost.Header.Set("X-LongMorse-CSRF", "1")
+	rEmptyHost.Header.Set("Origin", "https://")
+	if err := auth.CheckAdminCSRF(rEmptyHost, false); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("empty Host expected ErrForbidden, got %v", err)
+	}
+
+	// IPv6 default-port stripping: [2001:db8::443]:443 matches [2001:db8::443] cleanly.
+	rIPv6 := httptest.NewRequest(http.MethodPost, "/admin/api/users", nil)
+	rIPv6.Host = "[2001:db8::443]:443"
+	rIPv6.Header.Set("X-LongMorse-CSRF", "1")
+	rIPv6.Header.Set("Origin", "https://[2001:db8::443]")
+	if err := auth.CheckAdminCSRF(rIPv6, false); err != nil {
+		t.Fatalf("IPv6 default port match failed: %v", err)
 	}
 }
 

@@ -58,13 +58,19 @@ const (
 
 // In-memory token-bucket rate-limit constants.
 const (
-	LoginRatePerMinPerIP     = 10
-	LoginBurstPerIP          = 5
-	LoginRatePerMinPerUser   = 5
-	LoginBurstPerUser        = 5
-	PasswordChangeRatePerMin = 5
-	SyncRatePerMinPerUser    = 120
-	SyncBurstPerUser         = 30
+	LoginRatePerMinPerIP           = 10
+	LoginBurstPerIP                = 5
+	LoginRatePerMinPerUser         = 5
+	LoginBurstPerUser              = 5
+	PasswordChangeRatePerMin       = 5
+	SyncRatePerMinPerUser          = 120
+	SyncBurstPerUser               = 30
+	AdminReadRatePerMinPerUser     = 120
+	AdminReadBurstPerUser          = 30
+	AdminMutateRatePerMinPerUser   = 30
+	AdminMutateBurstPerUser        = 10
+	AdminPasswordRatePerMinPerUser = 10
+	AdminPasswordBurstPerUser      = 5
 )
 
 // HTTP payload caps, thread quotas, and tombstone retention constants.
@@ -72,6 +78,7 @@ const (
 	MaxSettingsBodyBytes      = 64 * 1024
 	MaxThreadBodyBytes        = 16 * 1024
 	MaxAuthBodyBytes          = 16 * 1024
+	MaxAdminBodyBytes         = 16 * 1024
 	MaxTotalThreadRowsPerUser = 2000
 	ThreadQuotaAlertPercent   = 80
 	TombstoneRetention        = 180 * 24 * time.Hour

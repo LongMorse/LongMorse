@@ -109,7 +109,7 @@ func ClientIP(r *http.Request, trustedProxies []netip.Prefix) string {
 		return remoteAddr.String()
 	}
 
-	xff := r.Header.Get("X-Forwarded-For")
+	xff := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
 	if xff == "" {
 		return remoteAddr.String()
 	}

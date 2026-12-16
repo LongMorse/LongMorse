@@ -75,8 +75,9 @@ func (m *SessionManager) Issue(ctx context.Context, w http.ResponseWriter, userI
 	return hash, nil
 }
 
-// ClearCookie writes an expired Set-Cookie header removing the browser session cookie.
+// ClearCookie replaces any pending Set-Cookie header with an expired session cookie.
 func (m *SessionManager) ClearCookie(w http.ResponseWriter) {
+	w.Header().Del("Set-Cookie")
 	m.setSessionCookie(w, "", -1, time.Unix(0, 0).UTC())
 }
 

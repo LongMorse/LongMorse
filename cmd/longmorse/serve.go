@@ -12,11 +12,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/LongMorse/LongMorse/contracts"
 	"github.com/LongMorse/LongMorse/internal/admin"
+	"github.com/LongMorse/LongMorse/internal/apperr"
 	"github.com/LongMorse/LongMorse/internal/auth"
 	"github.com/LongMorse/LongMorse/internal/config"
 	"github.com/LongMorse/LongMorse/internal/httpapi"
@@ -96,14 +98,22 @@ func serveLoop(
 	manifests := pluginproxy.NewManifestCache(validator, logger)
 	proxy := pluginproxy.NewProxy(manifests)
 	cleanup := admin.NewCleanupRunner(st, logger)
-	apiSrv := httpapi.NewServer(httpapi.Options{
+	hasher := auth.NewPasswordHasher()
+
+	var (
+		reloadMu sync.Mutex
+		apiSrv   *httpapi.Server
+	)
+	adminSvc := buildInProcessAdminService(st, hasher, manifests, logger, cfg, allowlist, &reloadMu, &apiSrv)
+	apiSrv = httpapi.NewServer(httpapi.Options{
 		Users:              st,
 		Sessions:           st,
 		Grants:             st,
 		Sync:               st,
-		Hasher:             auth.NewPasswordHasher(),
+		Hasher:             hasher,
 		Manifests:          manifests,
 		Proxy:              proxy,
+		Admin:              adminSvc,
 		Logger:             logger,
 		Plugins:            pluginsCfg,
 		TrustedProxies:     cfg.TrustedProxies,
@@ -131,7 +141,6 @@ func serveLoop(
 	ticker := time.NewTicker(config.MaintenanceTickInterval)
 	defer ticker.Stop()
 
-	currentPlugins := pluginsCfg
 	for {
 		select {
 		case <-ctx.Done():
@@ -146,18 +155,72 @@ func serveLoop(
 			logger.Error("http_server_failed", "error", srvErr.Error())
 			return exitRuntime
 		case <-sighupCh:
-			newCfg, relErr := config.LoadPluginsConfig(cfg.PluginsFile, allowlist)
-			if relErr != nil {
-				logger.Alert("sighup_reload_failed", cfg.PluginsFile, "invalid plugins.json on SIGHUP; keeping last known good config", 0, "error", relErr.Error())
-				continue
-			}
-			currentPlugins = newCfg
-			apiSrv.ReloadPlugins(newCfg)
-			logger.Audit("plugins_reloaded", "count", len(newCfg.Plugins))
+			reloadPluginsOnSIGHUP(&reloadMu, cfg.PluginsFile, allowlist, apiSrv, logger)
 		case <-ticker.C:
-			runMaintenanceTick(ctx, st, cleanup, currentPlugins, logger)
+			runMaintenanceTick(ctx, st, cleanup, apiSrv.CurrentPlugins(), logger)
 		}
 	}
+}
+
+func buildInProcessAdminService(
+	st *sqlite.Store,
+	hasher *auth.PasswordHasher,
+	manifests *pluginproxy.ManifestCache,
+	logger *obs.Logger,
+	cfg config.ServerConfig,
+	allowlist *config.URLAllowlist,
+	reloadMu *sync.Mutex,
+	apiSrvPtr **httpapi.Server,
+) *admin.Service {
+	return admin.NewService(admin.Dependencies{
+		Users:     st,
+		Sessions:  st,
+		Grants:    st,
+		Outbox:    st,
+		Hasher:    hasher,
+		Manifests: manifests,
+		Logger:    logger,
+		LoadPlugins: func() (config.PluginsConfig, error) {
+			return (*apiSrvPtr).CurrentPlugins(), nil
+		},
+		ReloadPlugins: func(string) (config.PluginsConfig, error) {
+			reloadMu.Lock()
+			defer reloadMu.Unlock()
+			newCfg, relErr := config.LoadPluginsConfig(cfg.PluginsFile, allowlist)
+			if relErr != nil {
+				return config.PluginsConfig{}, sanitizePluginsLoadError(relErr)
+			}
+			(*apiSrvPtr).ReloadPlugins(newCfg)
+			logger.Audit("plugins_reloaded", "count", len(newCfg.Plugins), "via", "http_admin")
+			return newCfg, nil
+		},
+	})
+}
+
+func reloadPluginsOnSIGHUP(
+	reloadMu *sync.Mutex,
+	pluginsFile string,
+	allowlist *config.URLAllowlist,
+	apiSrv *httpapi.Server,
+	logger *obs.Logger,
+) {
+	reloadMu.Lock()
+	defer reloadMu.Unlock()
+	newCfg, relErr := config.LoadPluginsConfig(pluginsFile, allowlist)
+	if relErr != nil {
+		logger.Alert("sighup_reload_failed", pluginsFile, "invalid plugins.json on SIGHUP; keeping last known good config", 0, "error", relErr.Error())
+		return
+	}
+	apiSrv.ReloadPlugins(newCfg)
+	logger.Audit("plugins_reloaded", "count", len(newCfg.Plugins), "via", "sighup")
+}
+
+func sanitizePluginsLoadError(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return apperr.InvalidInput("invalid_plugins_config", "unable to read configured plugins.json file").WithStatus(http.StatusUnprocessableEntity)
+	}
+	return apperr.InvalidInput("invalid_plugins_config", err.Error()).WithStatus(http.StatusUnprocessableEntity)
 }
 
 func runMaintenanceTick(ctx context.Context, st *sqlite.Store, cleanup *admin.CleanupRunner, pluginsCfg config.PluginsConfig, logger *obs.Logger) {

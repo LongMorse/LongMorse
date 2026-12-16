@@ -11,11 +11,13 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/LongMorse/LongMorse/internal/admin"
 	"github.com/LongMorse/LongMorse/internal/apperr"
 	"github.com/LongMorse/LongMorse/internal/auth"
 	"github.com/LongMorse/LongMorse/internal/authz"
@@ -37,6 +39,7 @@ type Options struct {
 	Hasher             *auth.PasswordHasher
 	Manifests          *pluginproxy.ManifestCache
 	Proxy              *pluginproxy.Proxy
+	Admin              *admin.Service
 	Logger             *obs.Logger
 	Plugins            config.PluginsConfig
 	TrustedProxies     []netip.Prefix
@@ -48,25 +51,30 @@ type Options struct {
 
 // Server serves LongMorse's public HTTP listener on :8080.
 type Server struct {
-	users            store.UserStore
-	sessions         store.SessionStore
-	grants           store.GrantStore
-	syncStore        store.SyncStore
-	hasher           *auth.PasswordHasher
-	sessionMgr       *auth.SessionManager
-	authorizer       *authz.Authorizer
-	manifests        *pluginproxy.ManifestCache
-	proxy            *pluginproxy.Proxy
-	logger           *obs.Logger
-	trustedProxies   []netip.Prefix
-	maxActiveThreads int
-	staticFS         fs.FS
-	now              func() time.Time
+	users              store.UserStore
+	sessions           store.SessionStore
+	grants             store.GrantStore
+	syncStore          store.SyncStore
+	hasher             *auth.PasswordHasher
+	sessionMgr         *auth.SessionManager
+	authorizer         *authz.Authorizer
+	manifests          *pluginproxy.ManifestCache
+	proxy              *pluginproxy.Proxy
+	admin              *admin.Service
+	logger             *obs.Logger
+	trustedProxies     []netip.Prefix
+	maxActiveThreads   int
+	insecureDevCookies bool
+	staticFS           fs.FS
+	now                func() time.Time
 
-	loginIPLimiter   *auth.Limiter
-	loginUserLimiter *auth.Limiter
-	pwChangeLimiter  *auth.Limiter
-	syncUserLimiter  *auth.Limiter
+	loginIPLimiter       *auth.Limiter
+	loginUserLimiter     *auth.Limiter
+	pwChangeLimiter      *auth.Limiter
+	syncUserLimiter      *auth.Limiter
+	adminReadLimiter     *auth.Limiter
+	adminMutateLimiter   *auth.Limiter
+	adminPasswordLimiter *auth.Limiter
 
 	pluginsMu sync.RWMutex
 	plugins   config.PluginsConfig
@@ -88,26 +96,31 @@ func NewServer(opts Options) *Server {
 	}
 
 	s := &Server{
-		users:            opts.Users,
-		sessions:         opts.Sessions,
-		grants:           opts.Grants,
-		syncStore:        opts.Sync,
-		hasher:           opts.Hasher,
-		sessionMgr:       auth.NewSessionManager(opts.Sessions, opts.InsecureDevCookies).WithClock(clock),
-		authorizer:       authz.NewAuthorizer(opts.Grants),
-		manifests:        opts.Manifests,
-		proxy:            opts.Proxy,
-		logger:           opts.Logger,
-		trustedProxies:   opts.TrustedProxies,
-		maxActiveThreads: maxThreads,
-		staticFS:         opts.StaticFS,
-		now:              clock,
-		loginIPLimiter:   auth.NewLimiter(config.LoginRatePerMinPerIP, config.LoginBurstPerIP).WithClock(clock),
-		loginUserLimiter: auth.NewLimiter(config.LoginRatePerMinPerUser, config.LoginBurstPerUser).WithClock(clock),
-		pwChangeLimiter:  auth.NewLimiter(config.PasswordChangeRatePerMin, config.PasswordChangeRatePerMin).WithClock(clock),
-		syncUserLimiter:  auth.NewLimiter(config.SyncRatePerMinPerUser, config.SyncBurstPerUser).WithClock(clock),
-		plugins:          opts.Plugins,
-		mux:              http.NewServeMux(),
+		users:                opts.Users,
+		sessions:             opts.Sessions,
+		grants:               opts.Grants,
+		syncStore:            opts.Sync,
+		hasher:               opts.Hasher,
+		sessionMgr:           auth.NewSessionManager(opts.Sessions, opts.InsecureDevCookies).WithClock(clock),
+		authorizer:           authz.NewAuthorizer(opts.Grants),
+		manifests:            opts.Manifests,
+		proxy:                opts.Proxy,
+		admin:                opts.Admin,
+		logger:               opts.Logger,
+		trustedProxies:       opts.TrustedProxies,
+		maxActiveThreads:     maxThreads,
+		insecureDevCookies:   opts.InsecureDevCookies,
+		staticFS:             opts.StaticFS,
+		now:                  clock,
+		loginIPLimiter:       auth.NewLimiter(config.LoginRatePerMinPerIP, config.LoginBurstPerIP).WithClock(clock),
+		loginUserLimiter:     auth.NewLimiter(config.LoginRatePerMinPerUser, config.LoginBurstPerUser).WithClock(clock),
+		pwChangeLimiter:      auth.NewLimiter(config.PasswordChangeRatePerMin, config.PasswordChangeRatePerMin).WithClock(clock),
+		syncUserLimiter:      auth.NewLimiter(config.SyncRatePerMinPerUser, config.SyncBurstPerUser).WithClock(clock),
+		adminReadLimiter:     auth.NewLimiter(config.AdminReadRatePerMinPerUser, config.AdminReadBurstPerUser).WithClock(clock),
+		adminMutateLimiter:   auth.NewLimiter(config.AdminMutateRatePerMinPerUser, config.AdminMutateBurstPerUser).WithClock(clock),
+		adminPasswordLimiter: auth.NewLimiter(config.AdminPasswordRatePerMinPerUser, config.AdminPasswordBurstPerUser).WithClock(clock),
+		plugins:              opts.Plugins,
+		mux:                  http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -132,6 +145,11 @@ func (s *Server) currentPlugins() config.PluginsConfig {
 	return s.plugins
 }
 
+// CurrentPlugins returns the active in-memory plugins.json policy.
+func (s *Server) CurrentPlugins() config.PluginsConfig {
+	return s.currentPlugins()
+}
+
 // Handler returns the root http.Handler wrapped with request ID and nosniff middleware.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,8 +160,24 @@ func (s *Server) Handler() http.Handler {
 		ctx := obs.WithRequestID(r.Context(), reqID)
 		w.Header().Set("X-Request-ID", reqID)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if isAdminHTTPPath(r.URL) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Add("Vary", "Cookie")
+		}
 		s.mux.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func isAdminHTTPPath(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	cleanedRaw := path.Clean("/" + u.Path)
+	if cleanedRaw == "/admin" || strings.HasPrefix(cleanedRaw, "/admin/") {
+		return true
+	}
+	cleanedEsc := path.Clean("/" + u.EscapedPath())
+	return cleanedEsc == "/admin" || strings.HasPrefix(cleanedEsc, "/admin/")
 }
 
 func (s *Server) registerRoutes() {
@@ -165,6 +199,8 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /plugins/{id}/api/outline/{workRef...}", s.adapt(s.handlePluginOutline))
 	s.mux.Handle("GET /plugins/{id}/api/content/{unitId...}", s.adapt(s.handlePluginContent))
 	s.mux.Handle("GET /plugins/{id}/client/{hash}/{path...}", s.adapt(s.handlePluginClientAsset))
+
+	s.registerAdminRoutes()
 
 	s.mux.Handle("GET /", s.adapt(s.handleStatic))
 }
@@ -191,17 +227,24 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) error {
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) error {
-	if s.staticFS == nil {
+	if s.staticFS == nil || strings.Contains(r.URL.Path, "\\") {
+		return apperr.NotFound("not found")
+	}
+	rawRel := strings.TrimPrefix(r.URL.Path, "/")
+	if hasDotSegment(rawRel) {
 		return apperr.NotFound("not found")
 	}
 	cleaned := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if cleaned == "" {
 		cleaned = "index.html"
 	}
-	if path.Base(cleaned) == ".gitkeep" || strings.HasPrefix(path.Base(cleaned), ".") {
+	if cleaned == "admin" || strings.HasPrefix(cleaned, "admin/") {
 		return apperr.NotFound("not found")
 	}
+	return s.serveFSFile(w, cleaned, mainDocCSP)
+}
 
+func (s *Server) serveFSFile(w http.ResponseWriter, cleaned, htmlCSP string) error {
 	raw, err := fs.ReadFile(s.staticFS, cleaned)
 	if err != nil {
 		return apperr.NotFound("not found")
@@ -212,8 +255,10 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) error {
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	if strings.HasPrefix(ct, "text/html") || cleaned == "index.html" {
-		w.Header().Set("Content-Security-Policy", mainDocCSP)
+	if strings.HasPrefix(ct, "text/html") || strings.HasSuffix(cleaned, ".html") {
+		if htmlCSP != "" {
+			w.Header().Set("Content-Security-Policy", htmlCSP)
+		}
 		if ct == "application/octet-stream" {
 			ct = "text/html; charset=utf-8"
 		}
@@ -222,6 +267,18 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) error {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw) //nolint:errcheck // response write errors handled by http.Server
 	return nil
+}
+
+func hasDotSegment(relPath string) bool {
+	if relPath == "" {
+		return false
+	}
+	for _, seg := range strings.Split(relPath, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {

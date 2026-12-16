@@ -115,6 +115,10 @@ func InvalidInput(code, message string) *Error {
 	return New(ErrInvalidInput, code, message)
 }
 
+func UnsupportedMediaType(message string) *Error {
+	return New(ErrInvalidInput, "unsupported_media_type", message).WithStatus(http.StatusUnsupportedMediaType)
+}
+
 func QuotaExceeded(message string) *Error {
 	return New(ErrInvalidInput, "thread_quota_exceeded", message).WithStatus(http.StatusUnprocessableEntity)
 }
