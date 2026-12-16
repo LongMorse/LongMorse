@@ -974,3 +974,61 @@ test("drawer_nav: Load more paginates via nextCursor, keeps page 1 on error, cle
   resolveSlowLoadMore!({ nodes: [unit2] });
   await flush();
 });
+
+test("drawer_nav: Sources browse rows use nowrap title/action layout and inline search form", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const findBtn = (panel: HTMLElement, label: string): HTMLButtonElement | undefined =>
+    [...panel.querySelectorAll("button")].find((b) => b.textContent === label) as
+      | HTMLButtonElement
+      | undefined;
+
+  const { sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async () => ({
+      nodes: [
+        {
+          id: "gutenberg/123",
+          kind: "unit",
+          title:
+            "A Very Long Title That Should Wrap Inside Its Column Without Bumping Actions",
+          subtitle: "An Author Name",
+          workId: "gutenberg/123",
+          workTitle:
+            "A Very Long Title That Should Wrap Inside Its Column Without Bumping Actions",
+          libraryEntry: true,
+          acquisition: "download",
+        },
+      ],
+    }),
+  });
+
+  controller.setLocale(getLocale("en"));
+  controller.open(
+    {
+      plugins: [makeReadyPlugin()],
+      catalogNodes: [],
+      principal: null,
+      online: true,
+      pendingOutboxCount: 0,
+    },
+    "sources",
+  );
+
+  findBtn(sourcesPanel, "Browse Source")!.click();
+  await flush();
+
+  const searchForm = sourcesPanel.querySelector("form");
+  assert.ok(searchForm);
+  assert.ok(searchForm.classList.contains("inline-input-group"));
+
+  const browseRows = [...sourcesPanel.querySelectorAll(".card-item-row")].filter(
+    (row) => row.querySelector(":scope > .banner-actions"),
+  );
+  assert.equal(browseRows.length, 1);
+  const row = browseRows[0]!;
+  assert.ok(row.classList.contains("card-item-row-nowrap"));
+  const titleSpan = row.querySelector(":scope > span.card-item-title");
+  assert.ok(titleSpan);
+  const actionBtn = row.querySelector(":scope > .banner-actions button");
+  assert.ok(actionBtn);
+  assert.equal(actionBtn.textContent, "Add");
+});

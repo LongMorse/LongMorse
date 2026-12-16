@@ -590,6 +590,26 @@ input[type="checkbox"] {
   gap: 0.5rem;
 }
 
+.card-item-row-nowrap {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.card-item-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.card-item-row-nowrap > .banner-actions,
+.card-item-row-nowrap > .work-status-icon {
+  flex: 0 0 auto;
+}
+
+.card-item-row-nowrap > .banner-actions button {
+  white-space: nowrap;
+}
+
 .thread-group details {
   border: 1px solid var(--border);
   border-radius: 8px;

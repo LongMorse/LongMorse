@@ -319,8 +319,9 @@ export class NavDrawerController {
       const card = doc.createElement("div");
       card.className = "card-item";
       const titleRow = doc.createElement("div");
-      titleRow.className = "card-item-row";
+      titleRow.className = "card-item-row card-item-row-nowrap";
       const title = doc.createElement("strong");
+      title.className = "card-item-title";
       title.textContent = `${w.workTitle}${w.origin === "local" ? " (Local)" : ""}`;
 
       const statusIcon = doc.createElement("span");
@@ -624,7 +625,7 @@ export class NavDrawerController {
 
     if (plugin.capabilities?.search) {
       const searchForm = doc.createElement("form");
-      searchForm.className = "banner-actions";
+      searchForm.className = "inline-input-group";
       const input = doc.createElement("input");
       input.type = "search";
       input.placeholder = `Search ${plugin.displayName}`;
@@ -660,8 +661,9 @@ export class NavDrawerController {
       const isEs = this.locale.langCode === "es";
       for (const node of this.browseNodes) {
         const item = doc.createElement("div");
-        item.className = "card-item-row";
+        item.className = "card-item-row card-item-row-nowrap";
         const lbl = doc.createElement("span");
+        lbl.className = "card-item-title";
         lbl.textContent = formatCompositeTitle(node.title, node.subtitle);
         item.appendChild(lbl);
 
