@@ -329,7 +329,7 @@ export function encodeContentVariantQuery(
 
 /**
  * Builds `/v1/browse` and `/v1/search` query params combining non-presentation
- * content-variant settings with optional `node` and `q` parameters.
+ * content-variant settings with optional `node`, `q`, and `cursor` parameters.
  */
 export function buildPluginBrowseParams(
   pluginId: string,
@@ -338,6 +338,7 @@ export function buildPluginBrowseParams(
   thread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
   parentId?: string,
   query?: string,
+  cursor?: string,
 ): URLSearchParams {
   const params = encodeContentVariantQuery(
     pluginId,
@@ -350,6 +351,9 @@ export function buildPluginBrowseParams(
   }
   if (query) {
     params.set("q", query);
+  }
+  if (cursor) {
+    params.set("cursor", cursor);
   }
   return params;
 }

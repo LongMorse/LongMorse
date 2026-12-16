@@ -12,6 +12,7 @@ import type {
   AcquisitionMode,
   BootstrapPlugin,
   BrowseNode,
+  BrowseResponse,
   CatalogNodeRecord,
   ContentOrigin,
   LibraryWorkRecord,
@@ -87,7 +88,8 @@ export interface NavDrawerCallbacks {
     parentId?: string,
     query?: string,
     noCache?: boolean,
-  ) => Promise<BrowseNode[]>;
+    cursor?: string,
+  ) => Promise<BrowseResponse>;
   onDownloadBrowseNode: (
     pluginId: string,
     node: BrowseNode,
@@ -118,10 +120,14 @@ export class NavDrawerController {
   private activeSourceId: string | null = null;
   private browseParentStack: Array<{ id?: string; label: string }> = [];
   private browseNodes: BrowseNode[] = [];
+  private browseNextCursor: string | null = null;
   private browseQuery = "";
   private browseLoading = false;
+  private browseLoadingMore = false;
   private browseError: string | null = null;
+  private browseLoadMoreError: string | null = null;
   private browseStale = false;
+  private browseRequestSeq = 0;
   private collisionFile: { file: File; candidates: BootstrapPlugin[] } | null = null;
   private locale: AppLocale = getLocale("en");
 
@@ -520,30 +526,73 @@ export class NavDrawerController {
     }
   }
 
+  private openBrowseFolder(pluginId: string, nodeId: string, label: string): void {
+    this.browseQuery = "";
+    this.browseParentStack.push({ id: nodeId, label });
+    void this.loadBrowse(pluginId, nodeId, "");
+  }
+
   private async loadBrowse(
     pluginId: string,
     parentId?: string,
     query?: string,
     noCache = false,
+    cursor?: string,
   ): Promise<void> {
-    this.browseLoading = true;
-    this.browseError = null;
-    this.browseStale = false;
+    if (cursor && (this.browseLoading || this.browseLoadingMore)) {
+      return;
+    }
+    const seq = ++this.browseRequestSeq;
+    const isLoadMore = Boolean(cursor);
+    if (isLoadMore) {
+      this.browseLoadingMore = true;
+      this.browseLoadMoreError = null;
+    } else {
+      this.browseLoading = true;
+      this.browseLoadingMore = false;
+      this.browseError = null;
+      this.browseLoadMoreError = null;
+      this.browseNextCursor = null;
+      this.browseStale = false;
+    }
     this.renderActiveSection();
     try {
-      this.browseNodes = await this.cb.onBrowsePlugin(
+      const res = await this.cb.onBrowsePlugin(
         pluginId,
         parentId,
         query,
         noCache,
+        cursor || undefined,
       );
+      if (seq !== this.browseRequestSeq) return;
+      if (isLoadMore) {
+        const seen = new Set(this.browseNodes.map((n) => n.id));
+        const added = res.nodes.filter((n) => !seen.has(n.id));
+        this.browseNodes = [...this.browseNodes, ...added];
+      } else {
+        this.browseNodes = res.nodes;
+      }
+      this.browseNextCursor = res.nextCursor || null;
     } catch (err) {
-      this.browseError =
-        err instanceof Error ? err.message : "Failed to load catalog.";
-      this.browseNodes = [];
+      if (seq !== this.browseRequestSeq) return;
+      if (isLoadMore) {
+        this.browseLoadMoreError =
+          err instanceof Error ? err.message : "Failed to load more items.";
+      } else {
+        this.browseError =
+          err instanceof Error ? err.message : "Failed to load catalog.";
+        this.browseNodes = [];
+        this.browseNextCursor = null;
+      }
     } finally {
-      this.browseLoading = false;
-      this.renderActiveSection();
+      if (seq === this.browseRequestSeq) {
+        if (isLoadMore) {
+          this.browseLoadingMore = false;
+        } else {
+          this.browseLoading = false;
+        }
+        this.renderActiveSection();
+      }
     }
   }
 
@@ -565,6 +614,7 @@ export class NavDrawerController {
       btn.type = "button";
       btn.textContent = crumb.label;
       btn.addEventListener("click", () => {
+        this.browseQuery = "";
         this.browseParentStack = this.browseParentStack.slice(0, idx + 1);
         void this.loadBrowse(plugin.id, crumb.id, "");
       });
@@ -633,8 +683,7 @@ export class NavDrawerController {
           browseBtn.type = "button";
           browseBtn.textContent = isEs ? "Explorar" : "Browse";
           browseBtn.addEventListener("click", () => {
-            this.browseParentStack.push({ id: node.id, label: node.title });
-            void this.loadBrowse(plugin.id, node.id, "");
+            this.openBrowseFolder(plugin.id, node.id, node.title);
           });
           actionGroup.appendChild(browseBtn);
         } else if (node.kind === "group" && isLibEntry) {
@@ -668,8 +717,7 @@ export class NavDrawerController {
           browseBtn.type = "button";
           browseBtn.textContent = isEs ? "Explorar" : "Browse";
           browseBtn.addEventListener("click", () => {
-            this.browseParentStack.push({ id: node.id, label: node.title });
-            void this.loadBrowse(plugin.id, node.id, "");
+            this.openBrowseFolder(plugin.id, node.id, node.title);
           });
           actionGroup.appendChild(browseBtn);
         } else if (acq === "on-demand" && !isLibEntry) {
@@ -708,6 +756,39 @@ export class NavDrawerController {
 
         item.appendChild(actionGroup);
         box.appendChild(item);
+      }
+
+      if (this.browseLoadMoreError) {
+        const errP = doc.createElement("p");
+        errP.className = "field-error";
+        errP.textContent = this.browseLoadMoreError;
+        box.appendChild(errP);
+      }
+
+      if (this.browseNextCursor) {
+        const moreBtn = doc.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.disabled = this.browseLoadingMore;
+        moreBtn.textContent = this.browseLoadingMore
+          ? isEs
+            ? "Cargando…"
+            : "Loading…"
+          : isEs
+            ? "Cargar más"
+            : "Load more";
+        const topCrumb =
+          this.browseParentStack[this.browseParentStack.length - 1];
+        const nextCursor = this.browseNextCursor;
+        moreBtn.addEventListener("click", () => {
+          void this.loadBrowse(
+            plugin.id,
+            this.browseQuery ? undefined : topCrumb?.id,
+            this.browseQuery,
+            false,
+            nextCursor,
+          );
+        });
+        box.appendChild(moreBtn);
       }
     }
 

@@ -215,6 +215,30 @@ test("storage: detectDefaultAudioBackend (Firefox + Mobile only) and settings de
     buildPluginBrowseParams("lib", schema, synced, thread, "john").toString(),
     "lib.extraTag=std&lib.translation=rv1909&node=john",
   );
+  assert.equal(
+    buildPluginBrowseParams(
+      "lib",
+      schema,
+      synced,
+      thread,
+      "john",
+      undefined,
+      "p26",
+    ).toString(),
+    "lib.extraTag=std&lib.translation=rv1909&node=john&cursor=p26",
+  );
+  assert.equal(
+    buildPluginBrowseParams(
+      "lib",
+      schema,
+      synced,
+      thread,
+      "john",
+      undefined,
+      "",
+    ).toString(),
+    "lib.extraTag=std&lib.translation=rv1909&node=john",
+  );
 });
 
 test("abbreviations: en/es catalogs, fallback, and casing preservation", () => {

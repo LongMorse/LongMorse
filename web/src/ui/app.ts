@@ -82,6 +82,7 @@ import {
 import type {
   BootstrapPlugin,
   BrowseNode,
+  BrowseResponse,
   CatalogNodeRecord,
   ContentOrigin,
   DeviceSettings,
@@ -522,8 +523,8 @@ export class LongMorseApp {
           ),
         onDeleteWork: (workId, pluginId) =>
           void this.handleDeleteWork(workId, pluginId),
-        onBrowsePlugin: (pluginId, parentId, query, noCache) =>
-          this.handleBrowsePlugin(pluginId, parentId, query, noCache),
+        onBrowsePlugin: (pluginId, parentId, query, noCache, cursor) =>
+          this.handleBrowsePlugin(pluginId, parentId, query, noCache, cursor),
         onDownloadBrowseNode: (pluginId, node, openAfterAdd) =>
           this.handleDownloadBrowseNode(pluginId, node, openAfterAdd),
         onImportLocalFile: (pluginId, file) =>
@@ -1399,6 +1400,7 @@ export class LongMorseApp {
     pluginId: string,
     parentId: string | undefined,
     nodes: readonly BrowseNode[],
+    append = false,
   ): void {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     if (plugin?.capabilities?.workOutline) {
@@ -1421,7 +1423,16 @@ export class LongMorseApp {
       }
     }
     for (const [workKey, unitNodes] of byWork) {
-      if (unitNodes.length > 0) {
+      if (unitNodes.length === 0) continue;
+      if (append) {
+        const existing = this.remoteWorkUnits.get(workKey) ?? [];
+        const seen = new Set(existing.map((n) => n.id));
+        const merged = [
+          ...existing,
+          ...unitNodes.filter((n) => !seen.has(n.id)),
+        ];
+        this.remoteWorkUnits.set(workKey, merged);
+      } else {
         this.remoteWorkUnits.set(workKey, unitNodes);
       }
     }
@@ -2527,8 +2538,8 @@ export class LongMorseApp {
       }
 
       const newNodes = groupId
-        ? await this.handleBrowsePlugin(nextThread.pluginId, groupId)
-        : (await this.handleBrowsePlugin(nextThread.pluginId)).filter(
+        ? (await this.handleBrowsePlugin(nextThread.pluginId, groupId)).nodes
+        : (await this.handleBrowsePlugin(nextThread.pluginId)).nodes.filter(
             (n) => n.kind === "unit" && n.workId === prevThread.workId,
           );
       const target = pickMatchingVariantUnit(newNodes, targetOrderIndex);
@@ -2720,7 +2731,8 @@ export class LongMorseApp {
     parentId?: string,
     query?: string,
     noCache = false,
-  ): Promise<BrowseNode[]> {
+    cursor?: string,
+  ): Promise<BrowseResponse> {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     const active = this.getActiveThread()?.currentThread ?? null;
     const activeLang = this.getUiLanguage();
@@ -2735,17 +2747,17 @@ export class LongMorseApp {
       threadContext,
       parentId,
       query,
+      cursor,
     );
     const opts = noCache ? { noCache: true } : undefined;
     if (query) {
-      const res = await this.http.searchPlugin(
+      return this.http.searchPlugin(
         pluginId,
         activeLang,
         params,
         undefined,
         opts,
       );
-      return res.nodes;
     }
     const res = await this.http.browsePlugin(
       pluginId,
@@ -2754,8 +2766,8 @@ export class LongMorseApp {
       undefined,
       opts,
     );
-    this.recordBrowseNodes(pluginId, parentId, res.nodes);
-    return res.nodes;
+    this.recordBrowseNodes(pluginId, parentId, res.nodes, Boolean(cursor));
+    return res;
   }
 
   private async addOnDemandWork(

@@ -51,7 +51,7 @@ function setupNavDrawer(
   const callbacks: NavDrawerCallbacks = {
     onOpenWork: () => {},
     onDeleteWork: () => {},
-    onBrowsePlugin: async () => [],
+    onBrowsePlugin: async () => ({ nodes: [] }),
     onDownloadBrowseNode: async () => {},
     onImportLocalFile: async () => {},
     onLogin: async () => {},
@@ -147,9 +147,9 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
     onBrowsePlugin: async (pluginId, parentId, query) => {
       browseCalls.push({ pluginId, parentId, query });
       if (parentId === "classic-poetry") {
-        return [ozymandiasNode, roadNode];
+        return { nodes: [ozymandiasNode, roadNode] };
       }
-      return [gettysburgNode, classicPoetryGroup];
+      return { nodes: [gettysburgNode, classicPoetryGroup] };
     },
     onDownloadBrowseNode: async (_pluginId, node, openAfterAdd) => {
       downloadCalls.push({ node, openAfterAdd });
@@ -305,28 +305,30 @@ test("drawer_nav: renders offline/online badges in Library and Add+Browse for on
     onDownloadBrowseNode: async (_pluginId, node, openAfterAdd) => {
       actions.push({ id: node.id, openAfterAdd });
     },
-    onBrowsePlugin: async () => [
-      {
-        id: "work-alpha",
-        kind: "group",
-        title: "Work Alpha",
-        workId: "work-alpha",
-        workTitle: "Work Alpha",
-        libraryEntry: true,
-        acquisition: "on-demand",
-        workRef: "work-alpha",
-      },
-      {
-        id: "ch-1",
-        kind: "unit",
-        title: "Chapter 1",
-        workId: "work-alpha",
-        workTitle: "Work Alpha",
-        libraryEntry: false,
-        acquisition: "on-demand",
-        workRef: "work-alpha",
-      },
-    ],
+    onBrowsePlugin: async () => ({
+      nodes: [
+        {
+          id: "work-alpha",
+          kind: "group",
+          title: "Work Alpha",
+          workId: "work-alpha",
+          workTitle: "Work Alpha",
+          libraryEntry: true,
+          acquisition: "on-demand",
+          workRef: "work-alpha",
+        },
+        {
+          id: "ch-1",
+          kind: "unit",
+          title: "Chapter 1",
+          workId: "work-alpha",
+          workTitle: "Work Alpha",
+          libraryEntry: false,
+          acquisition: "on-demand",
+          workRef: "work-alpha",
+        },
+      ],
+    }),
   });
   controller.setLocale(getLocale("en"));
   const libraryWorks: LibraryWorkRecord[] = [
@@ -457,7 +459,7 @@ test("drawer_nav: invalidateBrowseCache reloads active query on open or immediat
   const { document, controller } = setupNavDrawer({
     onBrowsePlugin: async (pluginId, parentId, query) => {
       calls.push({ pluginId, parentId, query });
-      return [];
+      return { nodes: [] };
     },
   });
 
@@ -602,7 +604,7 @@ test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for 
     preserveThreadPosition: boolean | undefined;
   }> = [];
   const { sourcesPanel, controller } = setupNavDrawer({
-    onBrowsePlugin: async () => [archiveBrowseNode],
+    onBrowsePlugin: async () => ({ nodes: [archiveBrowseNode] }),
     onOpenWork: (
       _pluginId,
       _workId,
@@ -674,9 +676,9 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
     onBrowsePlugin: async (pluginId, parentId, query, noCache) => {
       calls.push({ pluginId, parentId, query, noCache });
       if (parentId === "folder-1") {
-        return [childNode];
+        return { nodes: [childNode] };
       }
-      return [folderNode];
+      return { nodes: [folderNode] };
     },
   });
 
@@ -786,4 +788,189 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
     query: "Usher",
     noCache: false,
   });
+});
+
+test("drawer_nav: Load more paginates via nextCursor, keeps page 1 on error, clears search on folder click, and ignores stale responses", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const findBtn = (panel: HTMLElement, label: string): HTMLButtonElement | undefined =>
+    [...panel.querySelectorAll("button")].find((b) => b.textContent === label) as
+      | HTMLButtonElement
+      | undefined;
+
+  const folderA: BrowseNode = {
+    id: "folder-a",
+    kind: "group",
+    title: "Folder A",
+    workId: "folder-a",
+    workTitle: "Folder A",
+    downloadable: false,
+  };
+  const unit1: BrowseNode = {
+    id: "gutenberg/1",
+    kind: "unit",
+    title: "Book One",
+    workId: "gutenberg/1",
+    workTitle: "Book One",
+    libraryEntry: true,
+    acquisition: "download",
+  };
+  const unit2: BrowseNode = {
+    id: "gutenberg/2",
+    kind: "unit",
+    title: "Book Two",
+    workId: "gutenberg/2",
+    workTitle: "Book Two",
+    libraryEntry: true,
+    acquisition: "download",
+  };
+  const unit3: BrowseNode = {
+    id: "gutenberg/3",
+    kind: "unit",
+    title: "Book Three",
+    workId: "gutenberg/3",
+    workTitle: "Book Three",
+    libraryEntry: true,
+    acquisition: "download",
+  };
+
+  const calls: Array<{
+    parentId?: string;
+    query?: string;
+    noCache?: boolean;
+    cursor?: string;
+  }> = [];
+  let failPage2Once = true;
+  let resolveSlowLoadMore:
+    | ((val: { nodes: BrowseNode[]; nextCursor?: string }) => void)
+    | null = null;
+
+  const { document, sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async (_pluginId, parentId, query, noCache, cursor) => {
+      calls.push({ parentId, query, noCache, cursor });
+      if (query === "Moby") {
+        return { nodes: [unit3], nextCursor: "p2" };
+      }
+      if (parentId === "folder-a") {
+        if (cursor === "p2") {
+          if (failPage2Once) {
+            failPage2Once = false;
+            throw new Error("Temporary upstream error");
+          }
+          return { nodes: [unit1, unit2] }; // includes duplicate unit1 to verify dedup
+        }
+        return { nodes: [unit1], nextCursor: "p2" };
+      }
+      if (cursor === "o25") {
+        return new Promise((resolve) => {
+          resolveSlowLoadMore = resolve;
+        });
+      }
+      return { nodes: [folderA], nextCursor: "o25" };
+    },
+  });
+
+  controller.setLocale(getLocale("en"));
+  controller.open(
+    {
+      plugins: [makeReadyPlugin()],
+      catalogNodes: [],
+      principal: null,
+      online: true,
+      pendingOutboxCount: 0,
+    },
+    "sources",
+  );
+
+  // 1. Open root (has nextCursor o25). Start slow Load more, then interrupt by entering Folder A.
+  findBtn(sourcesPanel, "Browse Source")!.click();
+  await flush();
+  assert.ok(findBtn(sourcesPanel, "Load more"));
+  findBtn(sourcesPanel, "Load more")!.click();
+  assert.equal(findBtn(sourcesPanel, "Loading…")?.disabled, true);
+
+  // Drill into Folder A before slow Load more finishes.
+  findBtn(sourcesPanel, "Browse")!.click();
+  await flush();
+  assert.deepEqual(calls[2], {
+    parentId: "folder-a",
+    query: "",
+    noCache: false,
+    cursor: undefined,
+  });
+
+  // Resolve stale root Load more -> must NOT pollute Folder A's nodes or cursor.
+  resolveSlowLoadMore!({ nodes: [unit3], nextCursor: "o50" });
+  await flush();
+  assert.equal(sourcesPanel.textContent!.includes("Book One"), true);
+  assert.equal(sourcesPanel.textContent!.includes("Book Three"), false);
+
+  // 2. Verify Spanish label on Load more inside Folder A, then switch back to English.
+  controller.setLocale(getLocale("es"));
+  assert.ok(findBtn(sourcesPanel, "Cargar más"));
+  controller.setLocale(getLocale("en"));
+
+  // 3. Load more inside Folder A fails once -> keeps Book One visible, renders inline error, and stays retryable.
+  findBtn(sourcesPanel, "Load more")!.click();
+  await flush();
+  assert.equal(sourcesPanel.textContent!.includes("Book One"), true);
+  assert.equal(sourcesPanel.textContent!.includes("Temporary upstream error"), true);
+  assert.ok(findBtn(sourcesPanel, "Load more"));
+
+  // Retry Load more -> sends cursor=p2, deduplicates unit1, appends unit2, hides Load more.
+  findBtn(sourcesPanel, "Load more")!.click();
+  await flush();
+  assert.deepEqual(calls[4], {
+    parentId: "folder-a",
+    query: "",
+    noCache: false,
+    cursor: "p2",
+  });
+  const rowLabels = [
+    ...sourcesPanel.querySelectorAll(".card-item-row > span:not(.field-help)"),
+  ].map((s) => s.textContent);
+  assert.deepEqual(rowLabels, ["Book One", "Book Two"]);
+  assert.equal(findBtn(sourcesPanel, "Load more"), undefined);
+
+  // 4. Refresh catalog resets cursor cleanly.
+  failPage2Once = false;
+  findBtn(sourcesPanel, "Refresh catalog")!.click();
+  await flush();
+  assert.deepEqual(calls[5], {
+    parentId: "folder-a",
+    query: "",
+    noCache: true,
+    cursor: undefined,
+  });
+  assert.ok(findBtn(sourcesPanel, "Load more"));
+
+  // 5. Submit search, then click root breadcrumb -> clears browseQuery so Load more browses root instead of stale search.
+  const searchInput = sourcesPanel.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  searchInput.value = "Moby";
+  searchInput
+    .closest("form")!
+    .dispatchEvent(new document.defaultView!.Event("submit", { cancelable: true }));
+  await flush();
+  assert.equal(calls[6]?.query, "Moby");
+
+  findBtn(sourcesPanel, "Sample & Plain Text")!.click();
+  await flush();
+  assert.deepEqual(calls[7], {
+    parentId: undefined,
+    query: "",
+    noCache: false,
+    cursor: undefined,
+  });
+
+  // Trigger Load more from root -> query must be "", NOT "Moby".
+  findBtn(sourcesPanel, "Load more")!.click();
+  assert.deepEqual(calls[8], {
+    parentId: undefined,
+    query: "",
+    noCache: false,
+    cursor: "o25",
+  });
+  resolveSlowLoadMore!({ nodes: [unit2] });
+  await flush();
 });
