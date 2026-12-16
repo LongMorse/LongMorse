@@ -1,6 +1,6 @@
 # LongMorse — Admin Web UI & HTTP Admin API
 
-*   **Status:** Proposed (Companion Design — Adopt When Web Admin UI Is Needed)
+*   **Status:** Approved (Target: Closed Beta — Implementation Planned)
 *   **Date:** 2026-12-10
 *   **Parent Design:** [LongMorse Technical Design Document](./longmorse.md)
 
@@ -29,7 +29,7 @@ When enabled, `server core` serves `/admin/` and `/admin/api/*` directly from it
 
 To prevent human contributors or AI agents from implementing an administrative feature in one surface and forgetting the other:
 *   All administrative logic stays inside `internal/admin.Service` with typed JSON-serializable request/response structs.
-*   Activate an automated unit test (`internal/admin`) verifying every operation exposed on `/admin/api/*` has a matching `longmorse admin ...` CLI subcommand and vice versa.
+*   Activate an automated parity check (`internal/admin`, `cmd/longmorse`, `internal/httpapi`) verifying every operation exposed on `/admin/api/*` has a matching `longmorse admin ...` CLI subcommand and vice versa.
 *   **Explicitly allow-listed CLI-only exception:** Destructive server-topology commands—specifically `longmorse admin plugin deprovision <plugin-id>`—remain intentionally omitted from `/admin/api/*` and `/admin/` Web UI and explicitly allow-listed in the parity test, because plugin deployment topology is managed on the host.
 
 --------------------------------------------------------------------------------
@@ -48,8 +48,9 @@ Deployment documentation (`docs/self-hosting/deployment.md`) provides a two-loca
 
 ```nginx
 # Separate admin location: restrict by IP range OR return 403 to disable remote HTTP admin.
-# Use ^~ so regex asset rules (e.g. \.js$) never bypass the admin block, and omit trailing slash
-# so exact /admin and nested /admin/... paths match consistently.
+# Use ^~ so regex asset rules (e.g. \.js$) never bypass the admin block, keep nginx
+# `merge_slashes on` (default) so `//admin` normalizes to `/admin`, and omit trailing
+# slash so exact `/admin` and nested `/admin/...` paths match consistently.
 location ^~ /admin {
     # Option A: Allow only an admin VPN/LAN CIDR
     allow 10.8.0.0/24;
@@ -59,15 +60,27 @@ location ^~ /admin {
     # return 403;
 
     proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 60s;
 }
 
 location / {
     proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 60s;
 }
 ```
 
 *Note:* `403 Forbidden` is preferred over `401` (which triggers browser login prompts) and `404` (unneeded in an open-source codebase where `/admin` routes are public knowledge).
+
+*`X-Forwarded-For` Spoofing Defense:*
+*   **Proxy allowlists check the TCP peer IP:** Edge nginx `allow`/`deny` (without `ngx_http_realip_module`) and Caddy `remote_ip` ignore `X-Forwarded-For` completely; forging `X-Forwarded-For: 10.8.0.5` from a public IP still receives `403`. (Behind an upstream proxy/CDN using Caddy `client_ip` + `trusted_proxies` or nginx `set_real_ip_from`, only explicitly trusted proxy hops are unwrapped right-to-left.)
+*   **Right-to-left parsing in `server core`:** Keeping `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` on **both** `location ^~ /admin` and `location /` appends `$remote_addr` on the right. Paired with `LONGMORSE_TRUSTED_PROXIES` scoped strictly to the reverse proxy's own IP/subnet (never client or VPN CIDRs such as `10.8.0.0/24`) and `ClientIP` joining all `X-Forwarded-For` header values (`r.Header.Values`) before scanning right-to-left, forged leftmost addresses cannot spoof audit log `"ip"` attribution or per-IP rate limits (and `/admin` authorization relies solely on session cookies and `role == "admin"`, never IP headers).
