@@ -334,6 +334,29 @@ func TestAuthErrorAndEdgeBranches(t *testing.T) {
 		t.Fatalf("expected disabled-user false/true/nil")
 	}
 
+	// Concurrent session revocation between GetSession and ExtendSession yields unauthenticated, not ErrNotFound.
+	oldTok := "revoked-mid-extend"
+	oldHash := auth.HashSessionToken(oldTok)
+	fsErr := &revokeOnExtendStore{
+		fakeSessionStore: fakeSessionStore{
+			sessions: map[string]store.SessionPrincipal{
+				oldHash: {
+					SessionHash: oldHash,
+					UserID:      "u-rev",
+					Role:        store.RoleUser,
+					Status:      store.StatusActive,
+					ExpiresAt:   time.Now().Add(time.Hour),
+				},
+			},
+		},
+	}
+	mgrRev := auth.NewSessionManager(fsErr, true)
+	reqRev := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqRev.AddCookie(&http.Cookie{Name: config.SessionCookieName, Value: oldTok})
+	if _, ok, had, err := mgrRev.AuthenticateRequest(ctx, httptest.NewRecorder(), reqRev); err != nil || ok || !had {
+		t.Fatalf("expected concurrent ExtendSession ErrNotFound -> false/true/nil, got ok=%v had=%v err=%v", ok, had, err)
+	}
+
 	// CheckCSRF missing both headers.
 	reqNoOrigin := httptest.NewRequest(http.MethodPost, "/", nil)
 	reqNoOrigin.Header.Set("X-LongMorse-CSRF", "1")
@@ -351,4 +374,12 @@ func TestAuthErrorAndEdgeBranches(t *testing.T) {
 	if ok, _ := lim.Allow("fresh"); !ok {
 		t.Fatal("expected Allow after stale bucket pruning")
 	}
+}
+
+type revokeOnExtendStore struct {
+	fakeSessionStore
+}
+
+func (r *revokeOnExtendStore) ExtendSession(context.Context, string, time.Time) error {
+	return apperr.NotFound("session revoked")
 }

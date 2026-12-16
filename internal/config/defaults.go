@@ -91,15 +91,20 @@ const (
 
 // Cleanup outbox, maintenance ticker, SQLite, and backup constants.
 const (
-	CleanupImmediateTimeout = 3 * time.Second
-	OutboxLeaseDuration     = 30 * time.Second
-	GrantLeaseWaitTimeout   = 3 * time.Second
-	MaintenanceTickInterval = 5 * time.Minute
-	OutboxStuckAlertAge     = 24 * time.Hour
-	RevokedSessionRetention = 7 * 24 * time.Hour
-	SQLiteBusyTimeoutMs     = 5000
-	BackupBusyTimeout       = 30 * time.Second
-	BackupStaleTempAge      = 24 * time.Hour
+	CleanupImmediateTimeout  = 3 * time.Second
+	OutboxLeaseDuration      = 30 * time.Second
+	GrantLeaseWaitTimeout    = 3 * time.Second
+	MaintenanceTickInterval  = 5 * time.Minute
+	OutboxStuckAlertAge      = 24 * time.Hour
+	RevokedSessionRetention  = 7 * 24 * time.Hour
+	SQLiteBusyTimeoutMs      = 5000
+	BackupBusyTimeout        = 30 * time.Second
+	BackupStaleTempAge       = 24 * time.Hour
+	MaxGrantNoteBytes        = 512
+	PluginProbeConcurrency   = 8
+	CleanupWorkerConcurrency = 4
+	CleanupFlushMaxDuration  = 20 * time.Second
+	CleanupMarkTimeout       = 5 * time.Second
 )
 
 // ServerConfig holds resolved process configuration for longmorse.

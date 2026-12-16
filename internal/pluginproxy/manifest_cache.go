@@ -58,6 +58,7 @@ type ManifestCache struct {
 	sf singleflight.Group
 
 	mu      sync.RWMutex
+	gen     uint64
 	entries map[string]manifestCacheEntry
 }
 
@@ -82,9 +83,10 @@ func (c *ManifestCache) WithClock(fn func() time.Time) *ManifestCache {
 	return c
 }
 
-// InvalidateAll clears cached manifests and closes idle upstream connections (used on SIGHUP).
+// InvalidateAll clears cached manifests and closes idle upstream connections (used on reload).
 func (c *ManifestCache) InvalidateAll() {
 	c.mu.Lock()
+	c.gen++
 	c.entries = make(map[string]manifestCacheEntry)
 	c.mu.Unlock()
 	c.transport.CloseIdleConnections()
@@ -119,31 +121,46 @@ func (c *ManifestCache) CachedSnapshot(pluginID string) (ManifestState, bool) {
 }
 
 func (c *ManifestCache) fetchSingleflight(ctx context.Context, cfg config.PluginConfig, force bool) ManifestState {
-	key := cfg.ID
+	if err := ctx.Err(); err != nil {
+		return ManifestState{PluginID: cfg.ID, Status: StatusUnavailable, Error: err.Error()}
+	}
+	c.mu.RLock()
+	startGen := c.gen
+	c.mu.RUnlock()
+
+	baseKey := cfg.ID
 	if force {
-		key += "#refresh"
+		baseKey += "#refresh"
 	}
-	res, sfErr, _ := c.sf.Do(key, func() (any, error) {
-		state := c.probeManifest(ctx, cfg)
-		return state, nil
+	sfKey := fmt.Sprintf("%s#%d", baseKey, startGen)
+
+	ch := c.sf.DoChan(sfKey, func() (any, error) {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.ProxyMetadataTimeout)
+		defer cancel()
+		return c.probeManifest(probeCtx, cfg, startGen), nil
 	})
-	if sfErr != nil {
-		return ManifestState{PluginID: cfg.ID, Status: StatusUnavailable, Error: sfErr.Error()}
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return ManifestState{PluginID: cfg.ID, Status: StatusUnavailable, Error: res.Err.Error()}
+		}
+		state, ok := res.Val.(ManifestState)
+		if !ok {
+			return ManifestState{PluginID: cfg.ID, Status: StatusUnavailable, Error: "internal manifest probe error"}
+		}
+		return state
+	case <-ctx.Done():
+		return ManifestState{PluginID: cfg.ID, Status: StatusUnavailable, Error: ctx.Err().Error()}
 	}
-	state, ok := res.(ManifestState)
-	if !ok {
-		return ManifestState{PluginID: cfg.ID, Status: StatusUnavailable, Error: "internal manifest probe error"}
-	}
-	return state
 }
 
-func (c *ManifestCache) probeManifest(ctx context.Context, cfg config.PluginConfig) ManifestState {
+func (c *ManifestCache) probeManifest(ctx context.Context, cfg config.PluginConfig, startGen uint64) ManifestState {
 	now := c.now().UTC()
 	prev, hasPrev := c.CachedSnapshot(cfg.ID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Endpoint+"/v1/manifest", nil)
 	if err != nil {
-		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, err.Error())
+		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, err.Error(), startGen)
 	}
 	req.Header.Set("X-LongMorse-Core-Doc-Schema", strconv.Itoa(config.CoreDocSchemaVersion))
 	if hasPrev && prev.ETag != "" {
@@ -153,7 +170,7 @@ func (c *ManifestCache) probeManifest(ctx context.Context, cfg config.PluginConf
 	resp, err := c.client.Do(req)
 	if err != nil {
 		c.transport.CloseIdleConnections()
-		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, err.Error())
+		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, err.Error(), startGen)
 	}
 	var closeErr error
 	defer closeBody(resp.Body, &closeErr)
@@ -164,21 +181,21 @@ func (c *ManifestCache) probeManifest(ctx context.Context, cfg config.PluginConf
 		if newETag := strings.TrimSpace(resp.Header.Get("ETag")); newETag != "" {
 			state.ETag = newETag
 		}
-		c.storeEntry(cfg.ID, state, now.Add(ttlForStatus(state.Status)))
+		c.storeEntry(cfg.ID, state, now.Add(ttlForStatus(state.Status)), startGen)
 		return state
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, fmt.Sprintf("manifest HTTP %d", resp.StatusCode))
+		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, fmt.Sprintf("manifest HTTP %d", resp.StatusCode), startGen)
 	}
 
 	raw, err := readCappedBody(resp.Body, config.ProxyMetadataMaxBytes)
 	if err != nil {
-		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, err.Error())
+		return c.storeNegative(cfg.ID, prev, hasPrev, now, StatusUnavailable, err.Error(), startGen)
 	}
 
 	state := c.evaluateManifest(cfg, raw, strings.TrimSpace(resp.Header.Get("ETag")), now)
-	c.storeEntry(cfg.ID, state, now.Add(ttlForStatus(state.Status)))
+	c.storeEntry(cfg.ID, state, now.Add(ttlForStatus(state.Status)), startGen)
 	return state
 }
 
@@ -274,7 +291,7 @@ func RewriteClientPlugin(pluginID string, cp *contracts.ClientPluginBundle) *con
 	return rewritten
 }
 
-func (c *ManifestCache) storeNegative(pluginID string, prev ManifestState, hasPrev bool, now time.Time, status, errMsg string) ManifestState {
+func (c *ManifestCache) storeNegative(pluginID string, prev ManifestState, hasPrev bool, now time.Time, status, errMsg string, startGen uint64) ManifestState {
 	state := ManifestState{
 		PluginID:  pluginID,
 		Status:    status,
@@ -286,13 +303,15 @@ func (c *ManifestCache) storeNegative(pluginID string, prev ManifestState, hasPr
 		state.BundleHash = prev.BundleHash
 		state.ETag = prev.ETag
 	}
-	c.storeEntry(pluginID, state, now.Add(config.ManifestNegativeTTL))
+	c.storeEntry(pluginID, state, now.Add(config.ManifestNegativeTTL), startGen)
 	return state
 }
 
-func (c *ManifestCache) storeEntry(pluginID string, state ManifestState, expiresAt time.Time) {
+func (c *ManifestCache) storeEntry(pluginID string, state ManifestState, expiresAt time.Time, startGen uint64) {
 	c.mu.Lock()
-	c.entries[pluginID] = manifestCacheEntry{state: state, expiresAt: expiresAt}
+	if c.gen == startGen {
+		c.entries[pluginID] = manifestCacheEntry{state: state, expiresAt: expiresAt}
+	}
 	c.mu.Unlock()
 }
 

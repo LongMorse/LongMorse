@@ -106,16 +106,37 @@ func (m *SessionManager) AuthenticateRequest(ctx context.Context, w http.Respons
 		return store.SessionPrincipal{}, false, true, nil
 	}
 
-	slideCutoff := config.SessionTTL - config.SessionSlideInterval
-	if principal.ExpiresAt.Sub(now) <= slideCutoff {
-		newExpiresAt := now.Add(config.SessionTTL)
-		if err := m.sessions.ExtendSession(ctx, principal.SessionHash, newExpiresAt); err != nil {
-			return store.SessionPrincipal{}, false, true, err
-		}
-		principal.ExpiresAt = newExpiresAt
-		m.setSessionCookie(w, cookie.Value, int(config.SessionTTL.Seconds()), newExpiresAt)
+	ok, err := m.extendSessionIfDue(ctx, w, cookie.Value, now, &principal)
+	if err != nil {
+		return store.SessionPrincipal{}, false, true, err
+	}
+	if !ok {
+		return store.SessionPrincipal{}, false, true, nil
 	}
 	return principal, true, true, nil
+}
+
+func (m *SessionManager) extendSessionIfDue(
+	ctx context.Context,
+	w http.ResponseWriter,
+	cookieValue string,
+	now time.Time,
+	principal *store.SessionPrincipal,
+) (bool, error) {
+	slideCutoff := config.SessionTTL - config.SessionSlideInterval
+	if principal.ExpiresAt.Sub(now) > slideCutoff {
+		return true, nil
+	}
+	newExpiresAt := now.Add(config.SessionTTL)
+	if err := m.sessions.ExtendSession(ctx, principal.SessionHash, newExpiresAt); err != nil {
+		if errors.Is(err, apperr.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	principal.ExpiresAt = newExpiresAt
+	m.setSessionCookie(w, cookieValue, int(config.SessionTTL.Seconds()), newExpiresAt)
+	return true, nil
 }
 
 func (m *SessionManager) setSessionCookie(w http.ResponseWriter, value string, maxAge int, expires time.Time) {

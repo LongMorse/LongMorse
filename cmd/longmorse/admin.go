@@ -35,9 +35,32 @@ func bindCommonFlags(fsFlags *flag.FlagSet, base config.ServerConfig) *adminComm
 	return c
 }
 
+var cliAdminOps = map[[2]string]admin.OperationName{
+	{"user", "create"}:         admin.OpCreateUser,
+	{"user", "list"}:           admin.OpListUsers,
+	{"user", "disable"}:        admin.OpDisableUser,
+	{"user", "enable"}:         admin.OpEnableUser,
+	{"user", "delete"}:         admin.OpDeleteUser,
+	{"user", "reset-password"}: admin.OpResetPassword,
+	{"grant", "add"}:           admin.OpAddGrant,
+	{"grant", "revoke"}:        admin.OpRevokeGrant,
+	{"grant", "list"}:          admin.OpListGrants,
+	{"plugin", "list"}:         admin.OpListPlugins,
+	{"plugin", "status"}:       admin.OpPluginStatus,
+	{"plugin", "deprovision"}:  admin.OpDeprovisionPlugin,
+	{"cleanup", "list"}:        admin.OpListCleanupOutbox,
+	{"cleanup", "flush"}:       admin.OpFlushCleanupOutbox,
+}
+
 func runAdmin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 2 {
 		_, _ = fmt.Fprintln(stderr, "usage: longmorse admin <user|grant|plugin|cleanup> <subcommand> [args...]") //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+
+	op, ok := cliAdminOps[[2]string{args[0], args[1]}]
+	if !ok {
+		printUnknownAdminCommand(stderr, args[0], args[1])
 		return exitUsage
 	}
 
@@ -47,17 +70,29 @@ func runAdmin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	switch args[0] {
-	case "user":
-		return runAdminUser(args[1:], cfg, stdin, stdout, stderr)
-	case "grant":
-		return runAdminGrant(args[1:], cfg, stdout, stderr)
-	case "plugin":
-		return runAdminPlugin(args[1:], cfg, stdin, stdout, stderr)
-	case "cleanup":
-		return runAdminCleanup(args[1:], cfg, stdout, stderr)
+	return dispatchAdminOp(op, args[1:], cfg, stdin, stdout, stderr)
+}
+
+func printUnknownAdminCommand(stderr io.Writer, group, sub string) {
+	switch group {
+	case "user", "grant", "plugin", "cleanup":
+		_, _ = fmt.Fprintf(stderr, "unknown admin %s subcommand %q\n", group, sub) //nolint:errcheck // CLI stderr
 	default:
-		_, _ = fmt.Fprintf(stderr, "unknown admin group %q\n", args[0]) //nolint:errcheck // CLI stderr
+		_, _ = fmt.Fprintf(stderr, "unknown admin group %q\n", group) //nolint:errcheck // CLI stderr
+	}
+}
+
+func dispatchAdminOp(op admin.OperationName, args []string, cfg config.ServerConfig, stdin io.Reader, stdout, stderr io.Writer) int {
+	switch op {
+	case admin.OpCreateUser, admin.OpListUsers, admin.OpDisableUser, admin.OpEnableUser, admin.OpDeleteUser, admin.OpResetPassword:
+		return runAdminUser(args, cfg, stdin, stdout, stderr)
+	case admin.OpAddGrant, admin.OpRevokeGrant, admin.OpListGrants:
+		return runAdminGrant(args, cfg, stdout, stderr)
+	case admin.OpListPlugins, admin.OpPluginStatus, admin.OpDeprovisionPlugin:
+		return runAdminPlugin(args, cfg, stdin, stdout, stderr)
+	case admin.OpListCleanupOutbox, admin.OpFlushCleanupOutbox:
+		return runAdminCleanup(args, cfg, stdout, stderr)
+	default:
 		return exitUsage
 	}
 }

@@ -599,3 +599,75 @@ func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
 	}
 	assertUpstreamCC(t, nil)
 }
+
+func TestManifestCacheEpochIsolationAndCallerCancel(t *testing.T) {
+	ctx := context.Background()
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+	workerHash := sha256Hex("console.log('epoch');")
+
+	blockOld := make(chan struct{})
+	oldStarted := make(chan struct{})
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/manifest" {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-oldStarted:
+		default:
+			close(oldStarted)
+		}
+		<-blockOld
+		w.Header().Set("Content-Type", "application/json")
+		mustWriteTestResp(t, w, buildManifestJSON("ep-src", "/v1/client/old.js", workerHash, 1, false))
+	}))
+	defer oldSrv.Close()
+
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/manifest" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		mustWriteTestResp(t, w, buildManifestJSON("ep-src", "/v1/client/new.js", workerHash, 1, false))
+	}))
+	defer newSrv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	oldCfg := config.PluginConfig{ID: "ep-src", Endpoint: oldSrv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	newCfg := config.PluginConfig{ID: "ep-src", Endpoint: newSrv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+
+	// Start slow pre-reload probe from a caller that disconnects early.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	oldErrCh := make(chan pluginproxy.ManifestState, 1)
+	go func() {
+		oldErrCh <- cache.Get(cancelCtx, oldCfg)
+	}()
+	<-oldStarted
+	cancel()
+
+	canceledState := <-oldErrCh
+	if canceledState.Status != pluginproxy.StatusUnavailable {
+		t.Fatalf("disconnected caller got %+v, want unavailable", canceledState)
+	}
+
+	// Reload while old background probe is still blocked -> new Get must NOT coalesce onto old probe.
+	cache.InvalidateAll()
+	newState := cache.Get(ctx, newCfg)
+	if newState.Status != pluginproxy.StatusReady || newState.Manifest == nil || newState.Manifest.ClientPlugin == nil || newState.Manifest.ClientPlugin.Entry != "/v1/client/new.js" {
+		close(blockOld)
+		t.Fatalf("expected fresh manifest from newCfg, got %+v", newState)
+	}
+
+	// Finish old probe; stale write must be ignored because epoch changed.
+	close(blockOld)
+	time.Sleep(30 * time.Millisecond)
+	cached, ok := cache.CachedSnapshot("ep-src")
+	if !ok || cached.Manifest == nil || cached.Manifest.ClientPlugin.Entry != "/v1/client/new.js" {
+		t.Fatalf("expected post-reload cache entry preserved, got ok=%v %+v", ok, cached)
+	}
+}

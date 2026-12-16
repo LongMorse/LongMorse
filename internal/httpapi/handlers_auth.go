@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 
@@ -62,25 +64,43 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return apperr.Unauthorized("invalid_credentials", "invalid username or password")
 	}
-	if ua.User.Status != store.StatusActive {
-		return apperr.Forbidden("account_disabled", "account is disabled")
+	user, err := s.recheckLoginUser(r.Context(), username, ua.PasswordHash)
+	if err != nil {
+		return err
 	}
 
-	if _, err := s.sessionMgr.Issue(r.Context(), w, ua.User.UserID); err != nil {
+	if _, err := s.sessionMgr.Issue(r.Context(), w, user.UserID); err != nil {
 		return err
 	}
 	if s.logger != nil {
-		s.logger.Audit("auth_login", "userId", ua.User.UserID, "username", ua.User.Username, "ip", ip)
+		s.logger.Audit("auth_login", "userId", user.UserID, "username", user.Username, "ip", ip)
 	}
 
 	return writeJSON(w, http.StatusOK, map[string]any{
 		"principal": authz.Principal{
 			Authenticated: true,
-			UserID:        ua.User.UserID,
-			Username:      ua.User.Username,
-			Role:          ua.User.Role,
+			UserID:        user.UserID,
+			Username:      user.Username,
+			Role:          user.Role,
 		},
 	})
+}
+
+func (s *Server) recheckLoginUser(ctx context.Context, username string, verifiedHash store.PasswordHash) (store.User, error) {
+	freshUA, err := s.users.GetUserByUsername(ctx, username)
+	if errors.Is(err, apperr.ErrNotFound) {
+		return store.User{}, apperr.Unauthorized("invalid_credentials", "invalid username or password")
+	}
+	if err != nil {
+		return store.User{}, err
+	}
+	if subtle.ConstantTimeCompare([]byte(freshUA.PasswordHash.Raw()), []byte(verifiedHash.Raw())) != 1 {
+		return store.User{}, apperr.Unauthorized("invalid_credentials", "invalid username or password")
+	}
+	if freshUA.User.Status != store.StatusActive {
+		return store.User{}, apperr.Forbidden("account_disabled", "account is disabled")
+	}
+	return freshUA.User, nil
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) error {

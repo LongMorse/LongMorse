@@ -402,3 +402,83 @@ func TestSyncSettingsAndThreadsETagFlows(t *testing.T) {
 	}
 	_ = apperr.ErrNotFound
 }
+
+func TestHandleLoginRecheckTOCTOUCases(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t, nil, nil)
+	baseHash, err := h.hasher.Hash(ctx, "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+
+	// Wrap store to simulate concurrent user modifications right after Argon2id verify.
+	mutStore := &racyLoginUserStore{UserStore: h.st}
+	hRacy := httpapi.NewServer(httpapi.Options{
+		Users:              mutStore,
+		Sessions:           h.st,
+		Grants:             h.st,
+		Sync:               h.st,
+		Hasher:             h.hasher,
+		InsecureDevCookies: true,
+	}).Handler()
+
+	alice, err := h.st.CreateLocalUser(ctx, "alice", store.RoleUser, baseHash)
+	if err != nil {
+		t.Fatalf("CreateLocalUser: %v", err)
+	}
+
+	// 1. User deleted mid-login -> 401 invalid_credentials (never 404).
+	mutStore.onSecondGet = func() (store.UserWithAuth, error) {
+		return store.UserWithAuth{}, apperr.NotFound("deleted")
+	}
+	recDel := doReq(t, hRacy, http.MethodPost, "/auth/login", `{"username":"alice","password":"correct horse battery staple"}`, nil, nil)
+	if recDel.Code != http.StatusUnauthorized || !strings.Contains(recDel.Body.String(), `"invalid_credentials"`) {
+		t.Fatalf("concurrent delete = %d %s, want 401 invalid_credentials", recDel.Code, recDel.Body.String())
+	}
+
+	// 2. Password reset AND account disabled mid-login -> 401 invalid_credentials checked BEFORE 403 account_disabled.
+	newHash, err := h.hasher.Hash(ctx, "brand new password 123")
+	if err != nil {
+		t.Fatalf("Hash 2: %v", err)
+	}
+	mutStore.reset()
+	mutStore.onSecondGet = func() (store.UserWithAuth, error) {
+		dis := alice
+		dis.Status = store.StatusDisabled
+		return store.UserWithAuth{User: dis, PasswordHash: newHash}, nil
+	}
+	recReset := doReq(t, hRacy, http.MethodPost, "/auth/login", `{"username":"alice","password":"correct horse battery staple"}`, nil, nil)
+	if recReset.Code != http.StatusUnauthorized || !strings.Contains(recReset.Body.String(), `"invalid_credentials"`) {
+		t.Fatalf("concurrent reset+disable = %d %s, want 401 invalid_credentials", recReset.Code, recReset.Body.String())
+	}
+
+	// 3. Account promoted to admin mid-login -> response reflects fresh role "admin".
+	mutStore.reset()
+	mutStore.onSecondGet = func() (store.UserWithAuth, error) {
+		promoted := alice
+		promoted.Role = store.RoleAdmin
+		return store.UserWithAuth{User: promoted, PasswordHash: baseHash}, nil
+	}
+	recPromo := doReq(t, hRacy, http.MethodPost, "/auth/login", `{"username":"alice","password":"correct horse battery staple"}`, nil, nil)
+	if recPromo.Code != http.StatusOK || !strings.Contains(recPromo.Body.String(), `"role":"admin"`) {
+		t.Fatalf("concurrent role promo = %d %s, want 200 role=admin", recPromo.Code, recPromo.Body.String())
+	}
+}
+
+type racyLoginUserStore struct {
+	store.UserStore
+	calls       int
+	onSecondGet func() (store.UserWithAuth, error)
+}
+
+func (r *racyLoginUserStore) reset() {
+	r.calls = 0
+}
+
+func (r *racyLoginUserStore) GetUserByUsername(ctx context.Context, username string) (store.UserWithAuth, error) {
+	r.calls++
+	if r.calls == 2 && r.onSecondGet != nil {
+		return r.onSecondGet()
+	}
+	return r.UserStore.GetUserByUsername(ctx, username)
+}

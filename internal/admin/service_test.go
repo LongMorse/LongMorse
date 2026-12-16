@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -450,4 +451,251 @@ func TestAdminErrorBranches(t *testing.T) {
 	if err != nil || revRes.Enqueued {
 		t.Fatalf("expected Enqueued=false when userCleanup=false, got %+v / %v", revRes, err)
 	}
+}
+
+func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
+	ctx := context.Background()
+	svc, st, srv, _, _ := setupAdminTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/manifest" {
+			raw, err := json.Marshal(map[string]any{
+				"apiVersion": 1, "id": "private-src", "version": "0.2.0", "displayName": "Private",
+				"minCoreDocumentSchemaVersion": 1, "maxCoreDocumentSchemaVersion": 1, "requiresAuthenticatedUser": true,
+				"capabilities": map[string]any{"browse": true, "search": false, "localExtensions": []string{}, "userCleanup": false},
+			})
+			if err == nil {
+				w.Header().Set("Content-Type", "application/json")
+				if _, wErr := w.Write(raw); wErr != nil {
+					t.Errorf("write manifest: %v", wErr)
+				}
+			}
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	// Empty list slices must be non-nil so JSON marshals [] rather than null.
+	if users, err := svc.ListUsers(ctx); err != nil || users == nil || len(users) != 0 {
+		t.Fatalf("ListUsers empty = %#v / %v", users, err)
+	}
+	if grants, err := svc.ListGrants(ctx, "missing", ""); err != nil || grants == nil || len(grants) != 0 {
+		t.Fatalf("ListGrants unknown = %#v / %v", grants, err)
+	}
+	if jobs, err := svc.ListCleanupOutbox(ctx); err != nil || jobs == nil || len(jobs) != 0 {
+		t.Fatalf("ListCleanupOutbox empty = %#v / %v", jobs, err)
+	}
+
+	u, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: "carol", Role: store.RoleUser, Password: "correct horse battery staple"})
+	if err != nil {
+		t.Fatalf("CreateUser carol: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := st.CreateSession(ctx, "sess-1", u.UserID, now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession sess-1: %v", err)
+	}
+
+	// DisableUser must revoke sessions even if request ctx cancels right after SetUserStatus commits.
+	cancelSvcCtx, cancelDisable := context.WithCancel(ctx)
+	disValidator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	cancelUserStore := &cancelOnSetStatusUserStore{UserStore: st, onAfterSet: cancelDisable}
+	svcCancelDisable := admin.NewService(admin.Dependencies{
+		Users:     cancelUserStore,
+		Sessions:  st,
+		Grants:    st,
+		Outbox:    st,
+		Hasher:    auth.NewPasswordHasherWithOptions(2, time.Second, 1024, 1, 1),
+		Manifests: pluginproxy.NewManifestCache(disValidator, obs.NewLogger(&bytes.Buffer{})),
+		Logger:    obs.NewLogger(&bytes.Buffer{}),
+	})
+	if _, err := svcCancelDisable.DisableUser(cancelSvcCtx, "carol"); err != nil {
+		t.Fatalf("DisableUser: %v", err)
+	}
+	if _, err := st.GetSession(ctx, "sess-1", now); !errors.Is(err, apperr.ErrUnauthorized) {
+		t.Fatalf("expected sess-1 revoked on DisableUser, got %v", err)
+	}
+	if _, err := svc.EnableUser(ctx, "carol"); err != nil {
+		t.Fatalf("EnableUser: %v", err)
+	}
+	if _, err := st.GetSession(ctx, "sess-1", now); !errors.Is(err, apperr.ErrUnauthorized) {
+		t.Fatalf("re-enabling user must not resurrect sess-1, got %v", err)
+	}
+
+	// ResetPassword must revoke active sessions.
+	if err := st.CreateSession(ctx, "sess-2", u.UserID, now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession sess-2: %v", err)
+	}
+	if _, err := svc.ResetPassword(ctx, "carol", "a brand new strong passphrase"); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+	if _, err := st.GetSession(ctx, "sess-2", now); !errors.Is(err, apperr.ErrUnauthorized) {
+		t.Fatalf("expected sess-2 revoked on ResetPassword, got %v", err)
+	}
+
+	// Grant note > MaxGrantNoteBytes must fail with ErrInvalidInput.
+	tooLongNote := string(bytes.Repeat([]byte("n"), config.MaxGrantNoteBytes+1))
+	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "carol", Note: tooLongNote}); !errors.Is(err, apperr.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for long grant note, got %v", err)
+	}
+
+	// ReloadPlugins hook used cleanly for in-process single-read PluginStatus(refresh=true).
+	var reloadCalls atomic.Int32
+	var allowLoad atomic.Bool
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+	manifests := pluginproxy.NewManifestCache(validator, logger)
+	singleReadCfg := config.PluginsConfig{
+		SchemaVersion: 1,
+		Plugins:       []config.PluginConfig{{ID: "private-src", Endpoint: srv.URL, Visibility: config.VisibilityAdminGated, Enabled: true}},
+	}
+	svcReload := admin.NewService(admin.Dependencies{
+		Users:     st,
+		Sessions:  st,
+		Grants:    st,
+		Outbox:    st,
+		Hasher:    auth.NewPasswordHasherWithOptions(2, time.Second, 1024, 1, 1),
+		Manifests: manifests,
+		Logger:    logger,
+		LoadPlugins: func() (config.PluginsConfig, error) {
+			if !allowLoad.Load() {
+				t.Fatal("LoadPlugins must not be called when ReloadPlugins handles refresh=true")
+			}
+			return singleReadCfg, nil
+		},
+		ReloadPlugins: func(string) (config.PluginsConfig, error) {
+			reloadCalls.Add(1)
+			manifests.InvalidateAll()
+			return singleReadCfg, nil
+		},
+	})
+	res, err := svcReload.PluginStatus(ctx, true, "")
+	if err != nil || reloadCalls.Load() != 1 || !res.AllHealthy || res.Plugins[0].Version != "0.2.0" {
+		t.Fatalf("PluginStatus ReloadPlugins = %+v calls=%d err=%v", res, reloadCalls.Load(), err)
+	}
+
+	// Cancelled PluginStatus returns ctx.Err() rather than partial zero-value slots.
+	allowLoad.Store(true)
+	canceledCtx, cancelProbe := context.WithCancel(ctx)
+	cancelProbe()
+	if _, err := svcReload.PluginStatus(canceledCtx, false, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from PluginStatus, got %v", err)
+	}
+}
+
+func TestCleanupRunnerChunkCapAndBudgetTimeout(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "chunk.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close() //nolint:errcheck // test cleanup
+	})
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for i := range 52 {
+		uname := "u_" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		u, err := st.CreateLocalUser(ctx, uname, store.RoleUser, mustAdminTestHash(t, "h"))
+		if err != nil {
+			t.Fatalf("CreateLocalUser %s: %v", uname, err)
+		}
+		if _, err := st.DeleteUserAndEnqueueCleanup(ctx, u.UserID, []string{"p1"}, now); err != nil {
+			t.Fatalf("DeleteUserAndEnqueueCleanup %s: %v", uname, err)
+		}
+	}
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	runner := admin.NewCleanupRunner(st, obs.NewLogger(&bytes.Buffer{})).WithClock(func() time.Time { return now })
+	cfg := config.PluginsConfig{
+		SchemaVersion: 1,
+		Plugins:       []config.PluginConfig{{ID: "p1", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}},
+	}
+
+	// Verify 50-job batch cap across 4-wide chunks: first pass claims/completes exactly 50, second gets remaining 2.
+	stats1, err := runner.ProcessDueOutbox(ctx, cfg)
+	if err != nil || stats1.Claimed != 50 || stats1.Succeeded != 50 || calls.Load() != 50 {
+		t.Fatalf("first batch = %+v calls=%d err=%v, want Claimed=50 Succeeded=50", stats1, calls.Load(), err)
+	}
+	stats2, err := runner.ProcessDueOutbox(ctx, cfg)
+	if err != nil || stats2.Claimed != 2 || stats2.Succeeded != 2 {
+		t.Fatalf("second batch = %+v err=%v, want Claimed=2 Succeeded=2", stats2, err)
+	}
+
+	// Simulate mid-ClaimDue flush budget expiry after 1 chunk: must return prior stats with nil error.
+	stub := &stubDeadlineOutbox{
+		jobsByCall: [][]store.CleanupJob{{
+			{CleanupID: 1, PluginID: "p1", UserID: "u1", CreatedAt: now},
+			{CleanupID: 2, PluginID: "p1", UserID: "u2", CreatedAt: now},
+			{CleanupID: 3, PluginID: "p1", UserID: "u3", CreatedAt: now},
+			{CleanupID: 4, PluginID: "p1", UserID: "u4", CreatedAt: now},
+		}},
+		waitBudgetOnSecondCall: true,
+	}
+	stubRunner := admin.NewCleanupRunner(stub, obs.NewLogger(&bytes.Buffer{})).
+		WithClock(func() time.Time { return now }).
+		WithFlushBudget(30 * time.Millisecond)
+	resStub, err := stubRunner.ProcessDueOutbox(ctx, cfg)
+	if err != nil || resStub.Claimed != 4 || resStub.Succeeded != 4 {
+		t.Fatalf("stub runner = %+v err=%v", resStub, err)
+	}
+}
+
+type stubDeadlineOutbox struct {
+	mu                     sync.Mutex
+	calls                  int
+	jobsByCall             [][]store.CleanupJob
+	waitBudgetOnSecondCall bool
+}
+
+func (s *stubDeadlineOutbox) ClaimDue(ctx context.Context, _ int, _, _ time.Time) ([]store.CleanupJob, error) {
+	s.mu.Lock()
+	idx := s.calls
+	s.calls++
+	wait := s.waitBudgetOnSecondCall
+	s.mu.Unlock()
+	if idx < len(s.jobsByCall) {
+		return s.jobsByCall[idx], nil
+	}
+	if wait {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func (s *stubDeadlineOutbox) MarkSuccess(context.Context, int64) error { return nil }
+func (s *stubDeadlineOutbox) MarkRetry(context.Context, int64, time.Time, string) error {
+	return nil
+}
+func (s *stubDeadlineOutbox) HasActiveLease(context.Context, string, string, time.Time) (bool, error) {
+	return false, nil
+}
+func (s *stubDeadlineOutbox) ListPending(context.Context) ([]store.CleanupJob, error) {
+	return nil, nil
+}
+
+type cancelOnSetStatusUserStore struct {
+	store.UserStore
+	onAfterSet func()
+}
+
+func (c *cancelOnSetStatusUserStore) SetUserStatus(ctx context.Context, userID, status string) error {
+	err := c.UserStore.SetUserStatus(ctx, userID, status)
+	if err == nil && c.onAfterSet != nil {
+		c.onAfterSet()
+	}
+	return err
 }

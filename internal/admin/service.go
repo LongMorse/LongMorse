@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/LongMorse/LongMorse/internal/apperr"
@@ -73,31 +74,33 @@ type PluginStatusResult struct {
 
 // Dependencies holds injected dependencies for constructing a Service.
 type Dependencies struct {
-	Users        store.UserStore
-	Sessions     store.SessionStore
-	Grants       store.GrantStore
-	Outbox       store.CleanupOutboxStore
-	Hasher       *auth.PasswordHasher
-	Manifests    *pluginproxy.ManifestCache
-	Logger       *obs.Logger
-	LoadPlugins  func() (config.PluginsConfig, error)
-	SignalReload func(pidfile string) error
-	Clock        func() time.Time
+	Users         store.UserStore
+	Sessions      store.SessionStore
+	Grants        store.GrantStore
+	Outbox        store.CleanupOutboxStore
+	Hasher        *auth.PasswordHasher
+	Manifests     *pluginproxy.ManifestCache
+	Logger        *obs.Logger
+	LoadPlugins   func() (config.PluginsConfig, error)
+	ReloadPlugins func(pidfile string) (config.PluginsConfig, error)
+	SignalReload  func(pidfile string) error
+	Clock         func() time.Time
 }
 
-// Service implements all administrative operations across CLI (and future HTTP Admin API).
+// Service implements all administrative operations across CLI and HTTP Admin API.
 type Service struct {
-	users        store.UserStore
-	sessions     store.SessionStore
-	grants       store.GrantStore
-	outbox       store.CleanupOutboxStore
-	hasher       *auth.PasswordHasher
-	manifests    *pluginproxy.ManifestCache
-	cleanup      *CleanupRunner
-	logger       *obs.Logger
-	loadPlugins  func() (config.PluginsConfig, error)
-	signalReload func(pidfile string) error
-	now          func() time.Time
+	users         store.UserStore
+	sessions      store.SessionStore
+	grants        store.GrantStore
+	outbox        store.CleanupOutboxStore
+	hasher        *auth.PasswordHasher
+	manifests     *pluginproxy.ManifestCache
+	cleanup       *CleanupRunner
+	logger        *obs.Logger
+	loadPlugins   func() (config.PluginsConfig, error)
+	reloadPlugins func(pidfile string) (config.PluginsConfig, error)
+	signalReload  func(pidfile string) error
+	now           func() time.Time
 }
 
 // NewService constructs a Service from deps.
@@ -112,17 +115,18 @@ func NewService(deps Dependencies) *Service {
 	}
 	runner := NewCleanupRunner(deps.Outbox, deps.Logger).WithClock(clock)
 	return &Service{
-		users:        deps.Users,
-		sessions:     deps.Sessions,
-		grants:       deps.Grants,
-		outbox:       deps.Outbox,
-		hasher:       deps.Hasher,
-		manifests:    deps.Manifests,
-		cleanup:      runner,
-		logger:       deps.Logger,
-		loadPlugins:  deps.LoadPlugins,
-		signalReload: sig,
-		now:          clock,
+		users:         deps.Users,
+		sessions:      deps.Sessions,
+		grants:        deps.Grants,
+		outbox:        deps.Outbox,
+		hasher:        deps.Hasher,
+		manifests:     deps.Manifests,
+		cleanup:       runner,
+		logger:        deps.Logger,
+		loadPlugins:   deps.LoadPlugins,
+		reloadPlugins: deps.ReloadPlugins,
+		signalReload:  sig,
+		now:           clock,
 	}
 }
 
@@ -153,7 +157,14 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (store.Use
 
 // ListUsers lists all users (SQLite-only; never blocked by invalid plugins.json).
 func (s *Service) ListUsers(ctx context.Context) ([]store.User, error) {
-	return s.users.ListUsers(ctx)
+	users, err := s.users.ListUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if users == nil {
+		users = make([]store.User, 0)
+	}
+	return users, nil
 }
 
 // DisableUser disables a user account (SQLite-only; never blocked by invalid plugins.json).
@@ -178,12 +189,17 @@ func (s *Service) setUserStatus(ctx context.Context, rawUsername, status, action
 	if err := s.users.SetUserStatus(ctx, ua.User.UserID, status); err != nil {
 		return store.User{}, err
 	}
+	if status == store.StatusDisabled {
+		if err := s.revokeAllUserSessions(ctx, ua.User.UserID); err != nil {
+			return store.User{}, err
+		}
+	}
 	ua.User.Status = status
 	s.audit(action, "userId", ua.User.UserID, "username", ua.User.Username)
 	return ua.User, nil
 }
 
-// ResetPassword replaces a user's local password hash (SQLite-only).
+// ResetPassword replaces a user's local password hash (SQLite-only) and revokes active sessions.
 func (s *Service) ResetPassword(ctx context.Context, rawUsername, newPassword string) (store.User, error) {
 	username, err := auth.NormalizeUsername(rawUsername)
 	if err != nil {
@@ -200,8 +216,20 @@ func (s *Service) ResetPassword(ctx context.Context, rawUsername, newPassword st
 	if err := s.users.UpdateLocalPassword(ctx, ua.User.UserID, hash); err != nil {
 		return store.User{}, err
 	}
+	if err := s.revokeAllUserSessions(ctx, ua.User.UserID); err != nil {
+		return store.User{}, err
+	}
 	s.audit("admin_user_reset_password", "userId", ua.User.UserID, "username", ua.User.Username)
 	return ua.User, nil
+}
+
+func (s *Service) revokeAllUserSessions(ctx context.Context, userID string) error {
+	if s.sessions == nil {
+		return nil
+	}
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.CleanupMarkTimeout)
+	defer cancel()
+	return s.sessions.RevokeOtherSessions(revokeCtx, userID, "", s.now().UTC())
 }
 
 // DeleteUser validates plugins.json, deletes the user (cascading grants/sessions/sync),
@@ -280,6 +308,9 @@ func (s *Service) needsCleanup(ctx context.Context, pluginID string, cfg *config
 // AddGrant validates plugins.json, waits up to GrantLeaseWaitTimeout for any active
 // cleanup lease to clear, and grants pluginID to username.
 func (s *Service) AddGrant(ctx context.Context, in AddGrantInput) error {
+	if len(in.Note) > config.MaxGrantNoteBytes {
+		return apperr.InvalidInput("invalid_grant_note", fmt.Sprintf("grant note must be at most %d bytes", config.MaxGrantNoteBytes))
+	}
 	pluginsCfg, err := s.loadPlugins()
 	if err != nil {
 		return err
@@ -390,9 +421,16 @@ func (s *Service) ListGrants(ctx context.Context, rawUsername, pluginID string) 
 		return nil, err
 	}
 	if !found {
-		return nil, nil
+		return make([]store.PluginGrant, 0), nil
 	}
-	return s.grants.ListGrants(ctx, store.GrantFilter{UserID: userID, PluginID: pluginID})
+	grants, err := s.grants.ListGrants(ctx, store.GrantFilter{UserID: userID, PluginID: pluginID})
+	if err != nil {
+		return nil, err
+	}
+	if grants == nil {
+		grants = make([]store.PluginGrant, 0)
+	}
+	return grants, nil
 }
 
 func (s *Service) resolveOptionalUserID(ctx context.Context, rawUsername string) (string, bool, error) {
@@ -423,40 +461,94 @@ func (s *Service) ListPlugins(ctx context.Context) (PluginListResult, error) {
 	if err != nil {
 		return PluginListResult{}, err
 	}
+	configured := pluginsCfg.Plugins
+	if configured == nil {
+		configured = make([]config.PluginConfig, 0)
+	}
+	if orphaned == nil {
+		orphaned = make([]string, 0)
+	}
 	return PluginListResult{
-		Configured: pluginsCfg.Plugins,
+		Configured: configured,
 		Orphaned:   orphaned,
 	}, nil
 }
 
-// PluginStatus validates plugins.json, optionally signals SIGHUP (--refresh), and
-// probes all enabled plugins.
+// PluginStatus validates/reloads plugins.json when requested and probes all enabled plugins.
 func (s *Service) PluginStatus(ctx context.Context, refresh bool, pidfile string) (PluginStatusResult, error) {
-	pluginsCfg, err := s.loadPlugins()
+	pluginsCfg, err := s.resolvePluginsForStatus(refresh, pidfile)
 	if err != nil {
 		return PluginStatusResult{}, err
 	}
+	items, err := s.probePluginsConcurrent(ctx, pluginsCfg.Plugins, refresh)
+	if err != nil {
+		return PluginStatusResult{}, err
+	}
+
+	res := PluginStatusResult{
+		Plugins:    items,
+		AllHealthy: true,
+	}
+	for i, cfg := range pluginsCfg.Plugins {
+		if cfg.Enabled && items[i].Status != pluginproxy.StatusReady {
+			res.AllHealthy = false
+			break
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) resolvePluginsForStatus(refresh bool, pidfile string) (config.PluginsConfig, error) {
+	if refresh && s.reloadPlugins != nil {
+		return s.reloadPlugins(pidfile)
+	}
+	pluginsCfg, err := s.loadPlugins()
+	if err != nil {
+		return config.PluginsConfig{}, err
+	}
 	if refresh {
 		if err := s.signalReload(pidfile); err != nil {
-			return PluginStatusResult{}, err
+			return config.PluginsConfig{}, err
 		}
 		if s.manifests != nil {
 			s.manifests.InvalidateAll()
 		}
 	}
+	return pluginsCfg, nil
+}
 
-	res := PluginStatusResult{
-		Plugins:    make([]PluginProbeStatus, 0, len(pluginsCfg.Plugins)),
-		AllHealthy: true,
+func (s *Service) probePluginsConcurrent(ctx context.Context, plugins []config.PluginConfig, refresh bool) ([]PluginProbeStatus, error) {
+	items := make([]PluginProbeStatus, len(plugins))
+	if len(plugins) == 0 {
+		return items, nil
 	}
-	for _, cfg := range pluginsCfg.Plugins {
-		item := s.probePluginStatus(ctx, cfg, refresh)
-		if cfg.Enabled && item.Status != pluginproxy.StatusReady {
-			res.AllHealthy = false
-		}
-		res.Plugins = append(res.Plugins, item)
+
+	jobs := make(chan int, len(plugins))
+	for i := range plugins {
+		jobs <- i
 	}
-	return res, nil
+	close(jobs)
+
+	workers := min(config.PluginProbeConcurrency, len(plugins))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				items[idx] = s.probePluginStatus(ctx, plugins[idx], refresh)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (s *Service) probePluginStatus(ctx context.Context, cfg config.PluginConfig, refresh bool) PluginProbeStatus {
@@ -504,7 +596,14 @@ func (s *Service) DeprovisionPlugin(ctx context.Context, pluginID string) (store
 
 // ListCleanupOutbox lists all pending plugin_cleanup_outbox rows (SQLite-only).
 func (s *Service) ListCleanupOutbox(ctx context.Context) ([]store.CleanupJob, error) {
-	return s.outbox.ListPending(ctx)
+	jobs, err := s.outbox.ListPending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if jobs == nil {
+		jobs = make([]store.CleanupJob, 0)
+	}
+	return jobs, nil
 }
 
 // FlushCleanupOutbox validates plugins.json and immediately runs due cleanup retries.
