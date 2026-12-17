@@ -150,11 +150,12 @@ test("sw_safety: bypasses auth/api/admin/plugin API routes and rejects redirecte
   const dispatchFetch = async (
     url: string,
     method = "GET",
+    mode = "cors",
   ): Promise<{ intercepted: boolean; response?: MockSwResponse }> => {
     let respPromise: Promise<MockSwResponse> | undefined;
     for (const fn of listeners.get("fetch") ?? []) {
       fn({
-        request: { url, method, mode: "cors" },
+        request: { url, method, mode },
         respondWith: (p: Promise<MockSwResponse>) => {
           respPromise = p;
         },
@@ -166,16 +167,51 @@ test("sw_safety: bypasses auth/api/admin/plugin API routes and rejects redirecte
     return { intercepted: true, response: await respPromise };
   };
 
-  for (const bypassUrl of [
-    "https://morse.example/auth/login",
-    "https://morse.example/api/sync/threads",
-    "https://morse.example/admin/users",
-    "https://morse.example/plugins/demo/api/browse",
-    "https://morse.example/plugins/demo/auth/callback",
-    "https://morse.example/healthz",
-  ]) {
-    const res = await dispatchFetch(bypassUrl);
-    assert.equal(res.intercepted, false, `Expected network bypass for ${bypassUrl}`);
+  for (const [bypassUrl, mode] of [
+    ["https://morse.example/auth", "cors"],
+    ["https://morse.example/auth/login", "cors"],
+    ["https://morse.example/api", "cors"],
+    ["https://morse.example/api/sync/threads", "cors"],
+    ["https://morse.example/admin", "navigate"],
+    ["https://morse.example/admin/", "navigate"],
+    ["https://morse.example/admin/users", "cors"],
+    ["https://morse.example/%61dmin/api/users", "cors"],
+    ["https://morse.example/%2e/admin/", "navigate"],
+    ["https://morse.example/foo/%2e%2e/admin/", "navigate"],
+    ["https://morse.example/admin%5c", "navigate"],
+    ["https://morse.example/%41dmin/", "navigate"],
+    ["https://morse.example/%2561dmin/", "navigate"],
+    ["https://morse.example/admin%3Fx=1", "cors"],
+    ["https://morse.example/admin%23x", "cors"],
+    ["https://morse.example//admin/", "navigate"],
+    ["https://morse.example/%ZZ", "cors"],
+    ["https://morse.example/plugins/demo/api/browse", "cors"],
+    ["https://morse.example/plugins/demo/auth/callback", "cors"],
+    ["https://morse.example/healthz", "cors"],
+  ] as const) {
+    const res = await dispatchFetch(bypassUrl, "GET", mode);
+    assert.equal(
+      res.intercepted,
+      false,
+      `Expected network bypass for ${bypassUrl} (${mode})`,
+    );
+  }
+
+  // Shell fetch with Cache-Control: no-store or private must NOT be stored in longmorse-shell-v1.
+  for (const cc of ["no-store", "public, no-store", "private", 'private="Set-Cookie"']) {
+    activeMockResponse = new MockSwResponse({
+      status: 200,
+      redirected: false,
+      headers: { "cache-control": cc },
+      body: "sensitive",
+    });
+    const pathUrl = `https://morse.example/no-cache-test-${encodeURIComponent(cc)}.html`;
+    await dispatchFetch(pathUrl);
+    assert.equal(
+      store.get("longmorse-shell-v1")?.has(pathUrl) ?? false,
+      false,
+      `Cache-Control "${cc}" must prevent shell caching`,
+    );
   }
 
   // Redirected worker bundle must NOT be cached into longmorse-workers

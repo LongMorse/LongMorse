@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LongMorse Admin</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/admin/admin.css" />
+  </head>
+  <body>
+    <header class="admin-header">
+      <div class="admin-header-title">
+        <h1>LongMorse Admin</h1>
+        <span id="admin-current-user" class="field-help">Signed in: unknown</span>
+      </div>
+      <div class="banner-actions">
+        <button id="admin-refresh-all-btn" type="button">Refresh All</button>
+        <a href="/" class="admin-back-link">Back to LongMorse</a>
+      </div>
+    </header>
+
+    <div id="admin-auth-banner" class="banner banner-error" role="alert" hidden>
+      <span id="admin-auth-msg">Authentication required.</span>
+      <a href="/" class="admin-back-link">Return to LongMorse</a>
+    </div>
+
+    <div id="admin-status-banner" class="banner banner-info" role="status" aria-live="polite" hidden>
+      <span id="admin-status-msg"></span>
+      <button id="admin-status-dismiss-btn" type="button">Dismiss</button>
+    </div>
+
+    <main id="admin-main" class="admin-main">
+      <section id="section-users" class="card-item" aria-labelledby="heading-users">
+        <h2 id="heading-users" class="admin-section-heading">Users</h2>
+        <p id="users-section-error" class="field-error" hidden></p>
+
+        <form id="create-user-form" class="admin-form-grid">
+          <div class="field-row">
+            <label for="create-user-username">Username</label>
+            <input id="create-user-username" name="username" type="text" required autocomplete="off" />
+          </div>
+          <div class="field-row">
+            <label for="create-user-role">Role</label>
+            <select id="create-user-role" name="role">
+              <option value="user">user</option>
+              <option value="admin">admin</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="create-user-password">Password (min 12 chars)</label>
+            <input id="create-user-password" name="password" type="password" minlength="12" required autocomplete="new-password" />
+          </div>
+          <div class="field-row admin-form-submit">
+            <button type="submit" class="primary-btn">Create User</button>
+          </div>
+        </form>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">Username</th>
+                <th scope="col">Role</th>
+                <th scope="col">Status</th>
+                <th scope="col">Created</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="section-grants" class="card-item" aria-labelledby="heading-grants">
+        <h2 id="heading-grants" class="admin-section-heading">Plugin Grants</h2>
+        <p id="grants-section-error" class="field-error" hidden></p>
+
+        <form id="grants-filter-form" class="admin-form-grid">
+          <div class="field-row">
+            <label for="filter-grant-user">Filter by username</label>
+            <input id="filter-grant-user" name="user" type="text" autocomplete="off" />
+          </div>
+          <div class="field-row">
+            <label for="filter-grant-plugin">Filter by plugin ID</label>
+            <input id="filter-grant-plugin" name="plugin" type="text" autocomplete="off" />
+          </div>
+          <div class="field-row admin-form-submit">
+            <button type="submit">Apply Filter</button>
+          </div>
+        </form>
+
+        <form id="add-grant-form" class="admin-form-grid">
+          <div class="field-row">
+            <label for="add-grant-plugin">Plugin ID</label>
+            <input id="add-grant-plugin" name="pluginId" type="text" required autocomplete="off" />
+          </div>
+          <div class="field-row">
+            <label for="add-grant-user">Username</label>
+            <input id="add-grant-user" name="username" type="text" required autocomplete="off" />
+          </div>
+          <div class="field-row">
+            <label for="add-grant-note">Note (optional)</label>
+            <input id="add-grant-note" name="note" type="text" maxlength="512" autocomplete="off" />
+          </div>
+          <div class="field-row admin-form-submit">
+            <button type="submit" class="primary-btn">Add Grant</button>
+          </div>
+        </form>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">Plugin ID</th>
+                <th scope="col">Username</th>
+                <th scope="col">Note</th>
+                <th scope="col">Granted</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="grants-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="section-plugins" class="card-item" aria-labelledby="heading-plugins">
+        <div class="card-item-row">
+          <h2 id="heading-plugins" class="admin-section-heading">Plugins &amp; Status</h2>
+          <button id="refresh-plugins-btn" type="button" class="primary-btn">Refresh &amp; Reload plugins.json</button>
+        </div>
+        <p id="plugins-section-error" class="field-error" hidden></p>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Endpoint</th>
+                <th scope="col">Visibility</th>
+                <th scope="col">Enabled</th>
+                <th scope="col">Status</th>
+                <th scope="col">Version</th>
+                <th scope="col">Error</th>
+              </tr>
+            </thead>
+            <tbody id="plugins-tbody"></tbody>
+          </table>
+        </div>
+
+        <div>
+          <h3 class="scope-heading">Orphaned Plugin IDs</h3>
+          <p class="field-help">
+            Retired plugins with leftover database grants or cleanup rows can only be deprovisioned from the host CLI
+            (<code>longmorse admin plugin deprovision &lt;plugin-id&gt;</code>).
+          </p>
+          <ul id="orphaned-plugins-list" class="admin-list"></ul>
+        </div>
+      </section>
+
+      <section id="section-cleanup" class="card-item" aria-labelledby="heading-cleanup">
+        <div class="card-item-row">
+          <h2 id="heading-cleanup" class="admin-section-heading">Cleanup Outbox</h2>
+          <button id="flush-cleanup-btn" type="button" class="primary-btn">Flush Due Jobs</button>
+        </div>
+        <p id="cleanup-section-error" class="field-error" hidden></p>
+        <p id="cleanup-stats-summary" class="field-help" hidden></p>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">Cleanup ID</th>
+                <th scope="col">Plugin ID</th>
+                <th scope="col">User ID</th>
+                <th scope="col">Attempts</th>
+                <th scope="col">Next Attempt</th>
+                <th scope="col">Last Error</th>
+              </tr>
+            </thead>
+            <tbody id="cleanup-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/admin/admin.js"></script>
+  </body>
+</html>

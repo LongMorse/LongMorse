@@ -52,7 +52,7 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
     assert.equal(dlg.getAttribute("aria-modal"), "true");
   }
 
-  // Admin item must be omitted in Phase 5
+  // Primary nav tabs stay clean while conditional Admin link lives in hidden footer.
   const navTabs = [...document.querySelectorAll(".nav-tab")].map((el) =>
     (el.textContent ?? "").trim(),
   );
@@ -62,6 +62,12 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
     "Account & Sync",
     "Help & About",
   ]);
+  const adminFooter = document.getElementById("nav-admin-footer");
+  const adminLink = document.getElementById("nav-admin-link") as HTMLAnchorElement | null;
+  assert.ok(adminFooter);
+  assert.equal(adminFooter.hidden, true);
+  assert.ok(adminLink);
+  assert.equal(adminLink.getAttribute("href"), "/admin/");
 
   // 5-tab Settings drawer with responsive short/long labels switching at 640px
   const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];

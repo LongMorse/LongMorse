@@ -70,6 +70,7 @@ export interface NavDrawerElements {
   closeBtn: HTMLButtonElement;
   tabButtons: HTMLButtonElement[];
   panels: Record<NavSectionId, HTMLElement>;
+  navAdminFooter?: HTMLElement;
 }
 
 export interface NavDrawerCallbacks {
@@ -147,6 +148,7 @@ export class NavDrawerController {
 
   open(state: NavDrawerState, section: NavSectionId = this.activeSection): void {
     this.state = state;
+    this.syncAdminFooterVisibility(state);
     this.el.drawer.hidden = false;
     this.el.backdrop.hidden = false;
     this.selectSection(section);
@@ -155,8 +157,15 @@ export class NavDrawerController {
 
   update(state: NavDrawerState): void {
     this.state = state;
+    this.syncAdminFooterVisibility(state);
     if (!this.el.drawer.hidden) {
       this.renderActiveSection();
+    }
+  }
+
+  private syncAdminFooterVisibility(state: NavDrawerState): void {
+    if (this.el.navAdminFooter) {
+      this.el.navAdminFooter.hidden = state.principal?.role !== "admin";
     }
   }
 

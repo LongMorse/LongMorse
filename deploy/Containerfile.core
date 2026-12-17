@@ -2,7 +2,7 @@
 FROM docker.io/library/node:26-alpine AS web-builder
 WORKDIR /src
 
-COPY package.json package-lock.json tsconfig.json tsconfig.build.json ./
+COPY package.json package-lock.json tsconfig.json tsconfig.build.json tsconfig.admin.json ./
 COPY contracts ./contracts
 COPY web ./web
 

@@ -19,6 +19,7 @@
   "include": [
     "contracts/**/*.ts",
     "web/src/**/*.ts",
+    "web/admin/**/*.ts",
     "web/test/**/*.ts"
   ],
   "exclude": [

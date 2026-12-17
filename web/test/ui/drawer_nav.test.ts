@@ -36,6 +36,7 @@ function setupNavDrawer(
         <div id="panel-sources" hidden></div>
         <div id="panel-account" hidden></div>
         <div id="panel-about" hidden></div>
+        <div id="nav-admin-footer" hidden><a id="nav-admin-link" href="/admin/">Admin</a></div>
       </aside>
     </div>
   `);
@@ -75,6 +76,7 @@ function setupNavDrawer(
         account: document.getElementById("panel-account") as HTMLElement,
         about: document.getElementById("panel-about") as HTMLElement,
       },
+      navAdminFooter: document.getElementById("nav-admin-footer") as HTMLElement,
     },
     callbacks,
   );
@@ -1031,4 +1033,45 @@ test("drawer_nav: Sources browse rows use nowrap title/action layout and inline 
   const actionBtn = row.querySelector(":scope > .banner-actions button");
   assert.ok(actionBtn);
   assert.equal(actionBtn.textContent, "Add");
+});
+
+test("drawer_nav: conditional Admin footer shows only for admin role across open() and closed update()", () => {
+  const { document, drawer, controller } = setupNavDrawer();
+  const footer = document.getElementById("nav-admin-footer")!;
+  const baseState = {
+    plugins: [],
+    catalogNodes: [],
+    online: true,
+    pendingOutboxCount: 0,
+  };
+
+  controller.open({ ...baseState, principal: null }, "library");
+  assert.equal(footer.hidden, true);
+
+  controller.close();
+  assert.equal(drawer.hidden, true);
+  controller.update({
+    ...baseState,
+    principal: { userId: "u-1", username: "bob", role: "user" },
+  });
+  assert.equal(footer.hidden, true);
+
+  // Even while closed, updating principal to admin must expose the footer link.
+  controller.update({
+    ...baseState,
+    principal: { userId: "u-2", username: "alice", role: "admin" },
+  });
+  assert.equal(footer.hidden, false);
+
+  controller.update({
+    ...baseState,
+    principal: { userId: "u-1", username: "bob", role: "user" },
+  });
+  assert.equal(footer.hidden, true);
+
+  controller.open({
+    ...baseState,
+    principal: { userId: "u-2", username: "alice", role: "admin" },
+  });
+  assert.equal(footer.hidden, false);
 });

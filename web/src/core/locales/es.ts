@@ -96,6 +96,7 @@ export const ES_LOCALE: AppLocale = {
     "nav-sources": "Fuentes",
     "nav-account": "Cuenta y sincronización",
     "nav-help": "Ayuda y acerca de",
+    "nav-admin": "Administración",
     "threads-modal-title": "Hilos de escucha",
     "threads-new-btn": "+ Nuevo hilo",
     "threads-close-btn": "Cerrar",

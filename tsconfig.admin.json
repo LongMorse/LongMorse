@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "rootDir": "web/admin",
+    "outDir": "web/dist/admin",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "sourceMap": false
+  },
+  "include": [
+    "web/admin/**/*.ts"
+  ],
+  "exclude": [
+    "docs",
+    "node_modules",
+    "dist-test",
+    "web/dist",
+    "web/test",
+    "contracts",
+    "tests"
+  ]
+}

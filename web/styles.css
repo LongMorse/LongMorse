@@ -457,6 +457,23 @@ input[type="checkbox"] {
   border-top: 1px solid var(--border);
 }
 
+.nav-admin-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--fg);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.nav-admin-link:hover {
+  border-color: var(--accent);
+}
+
 .drawer-header h2 {
   margin: 0;
   font-size: 1.15rem;

@@ -501,6 +501,9 @@ export class LongMorseApp {
           account: byId(doc, "nav-panel-account"),
           about: byId(doc, "nav-panel-about"),
         },
+        ...(doc.getElementById("nav-admin-footer")
+          ? { navAdminFooter: doc.getElementById("nav-admin-footer")! }
+          : {}),
       },
       {
         onOpenWork: (
@@ -992,12 +995,14 @@ export class LongMorseApp {
 
       if (boot.authenticated && boot.principal) {
         this.principal = boot.principal;
+        this.refreshOpenDrawers();
         this.sessionMeta = { lastSignedInUser: boot.principal };
         await this.idb.saveSessionMeta(this.sessionMeta);
         this.playerView.showAuthBanner(null);
         await this.syncNow();
       } else {
         this.principal = null;
+        this.refreshOpenDrawers();
         if (this.sessionMeta.lastSignedInUser) {
           this.playerView.showAuthBanner(
             `Session expired for ${this.sessionMeta.lastSignedInUser.username} — sign in to resume syncing.`,
@@ -2671,16 +2676,14 @@ export class LongMorseApp {
   }
 
   private refreshOpenDrawers(): void {
-    if (this.navDrawer.isOpen()) {
-      this.navDrawer.update({
-        plugins: this.plugins,
-        catalogNodes: this.catalogNodes,
-        libraryWorks: this.libraryWorks,
-        principal: this.principal,
-        online: this.isOnline(),
-        pendingOutboxCount: this.pendingOutboxCount,
-      });
-    }
+    this.navDrawer.update({
+      plugins: this.plugins,
+      catalogNodes: this.catalogNodes,
+      libraryWorks: this.libraryWorks,
+      principal: this.principal,
+      online: this.isOnline(),
+      pendingOutboxCount: this.pendingOutboxCount,
+    });
     this.settingsDrawer.update({
       device: this.deviceSettings,
       synced: this.syncedSettingsRec.settings,

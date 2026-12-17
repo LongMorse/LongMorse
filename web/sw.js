@@ -47,11 +47,43 @@ const SHELL_URLS = [
   "./js/ui/app.js",
 ];
 
-function shouldBypassCache(pathname) {
+function canonicalizeSwPath(rawPathname) {
+  if (typeof rawPathname !== "string" || rawPathname === "") return null;
+  const stripped = rawPathname.split(/[?#]/, 1)[0];
+  if (!stripped) return null;
+  let cur = stripped;
+  for (let i = 0; i < 3; i++) {
+    let next;
+    try {
+      next = decodeURIComponent(cur);
+    } catch {
+      return null;
+    }
+    if (next === cur) break;
+    cur = next;
+  }
+  if (cur.includes("%") || cur.includes("?") || cur.includes("#")) {
+    return null;
+  }
+  const stack = [];
+  for (const seg of cur.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      stack.pop();
+      continue;
+    }
+    stack.push(seg);
+  }
+  return ("/" + stack.join("/")).toLowerCase();
+}
+
+function shouldBypassCache(rawPathname) {
+  const pathname = canonicalizeSwPath(rawPathname);
+  if (pathname === null) return true;
   if (pathname === "/healthz") return true;
-  if (pathname.startsWith("/auth/")) return true;
-  if (pathname.startsWith("/api/")) return true;
-  if (pathname.startsWith("/admin/")) return true;
+  if (pathname === "/auth" || pathname.startsWith("/auth/")) return true;
+  if (pathname === "/api" || pathname.startsWith("/api/")) return true;
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) return true;
   if (/^\/plugins\/[^/]+\/(api|auth)(\/|$)/.test(pathname)) return true;
   return false;
 }
@@ -61,7 +93,21 @@ function isWorkerBundlePath(pathname) {
 }
 
 function isCacheableShellResponse(response) {
-  return Boolean(response && response.ok && !response.redirected && response.status === 200);
+  if (!response || !response.ok || response.redirected || response.status !== 200) {
+    return false;
+  }
+  const cc =
+    (response.headers &&
+      typeof response.headers.get === "function" &&
+      response.headers.get("cache-control")) ||
+    "";
+  for (const part of cc.split(",")) {
+    const dir = part.trim().toLowerCase();
+    if (dir === "no-store" || dir === "private" || dir.startsWith("private=")) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isValidWorkerResponse(pathname, response) {
