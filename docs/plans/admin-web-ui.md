@@ -234,6 +234,26 @@ Prevent `cmd/longmorse admin` and `/admin/api/*` from drifting when methods are 
 
 --------------------------------------------------------------------------------
 
+## Milestone 4b — Grants Form UX (Plugin Select & Username Combobox)
+
+*   **Files to modify:**
+    *   `web/admin/index.html`
+    *   `web/admin/admin.css`
+    *   `web/admin/admin.ts`
+    *   `web/test/admin/admin_ui.test.ts`
+*   **Plugin ID `<select>` (`#add-grant-plugin` and `#filter-grant-plugin`):**
+    *   Replace `#add-grant-plugin` `<input>` with `<select id="add-grant-plugin" name="pluginId" required>` populated strictly from `admin-gated` plugins in `state.pluginList.configured` (`visibility === "admin-gated"`). When no `admin-gated` plugins are configured (or `plugins.json` failed to load), render a disabled placeholder option (`No admin-gated plugins configured`) and disable the `#add-grant-form` submit button (re-enabling automatically when `refreshPlugins` loads at least one `admin-gated` plugin).
+    *   Replace `#filter-grant-plugin` `<input>` with `<select id="filter-grant-plugin" name="plugin">` populated with `"All plugins"` (`value=""`), sorted `admin-gated` plugins from `state.pluginList.configured`, plus any distinct `pluginId` values present in loaded grants/orphans so historical or reconfigured grants remain filterable; preserve the current selection across re-renders.
+*   **Username Accessible Combobox (Option B — `#add-grant-user` and `#filter-grant-user`):**
+    *   Wire a reusable zero-dependency ARIA combobox widget (`role="combobox"`, `aria-autocomplete="list"`, `aria-expanded`, `aria-controls`, `aria-activedescendant`) paired with `<ul role="listbox" hidden>` inside `.admin-combobox` wrappers on `#add-grant-user` and `#filter-grant-user`.
+    *   Filter `state.users` client-side by deterministic case-insensitive substring match (staying synchronized after `refreshUsers()`, including Create/Delete user).
+    *   Support keyboard navigation (`ArrowDown`/`ArrowUp` cycling options, `Enter` committing the highlighted option without prematurely submitting the form, `Escape` closing the popup), pointer selection (`mousedown`/click without blur loss), and explicit `"No matching users"` empty-match feedback inside the listbox.
+    *   Validate `#add-grant-form` on submit so it requires an exact username present in `state.users` (surfacing an inline error in `#grants-section-error` otherwise); allow blank (`""`) in `#grants-filter-form` to clear the user filter.
+    *   Style `.admin-combobox`, `[role="listbox"]`, and `[role="option"]` in `web/admin/admin.css` using existing CSS tokens (`--bg-elevated`, `--bg-subtle`, `--accent`, `--border`, `--fg`), `min-height: 44px` option targets, clear active/focus contrast, and zero inline styles.
+    *   Scaling note: when user counts grow post-closed-beta, extend `GET /admin/api/users` with optional `?q=` substring filtering + pagination behind this same combobox widget.
+
+--------------------------------------------------------------------------------
+
 ## Milestone 5 — Reverse-Proxy Docs & Verification Plan
 
 *   **Documentation Updates (`deploy/reverse-proxy/nginx.conf`, `deploy/reverse-proxy/Caddyfile`, `docs/self-hosting/deployment.md`, `docs/designs/admin-web-ui.md`):**
@@ -255,7 +275,7 @@ Prevent `cmd/longmorse admin` and `/admin/api/*` from drifting when methods are 
         *   Update `web/test/sw_safety.test.ts` to assert `/admin`, `/admin/`, `/%61dmin/api/users`, `/%2e/admin/`, `/foo/%2e%2e/admin/`, `/admin%5c`, `/%41dmin/`, `/%2561dmin/`, `/admin%3Fx=1`, `/admin%23x`, `""`, `//admin/`, `/auth`, `/api`, malformed `/%ZZ`, offline `mode: "navigate"` on `/admin/`, and lowercase `cache-control: no-store` / `private` directive responses never hit or pollute `longmorse-shell-*`.
         *   Update `web/test/ui/wcag_controls.test.ts` (replacing obsolete Phase 5 comment on line 55) to verify `#nav-admin-footer` stays hidden for unauthenticated / `"user"` sessions and renders outside `.nav-tab` when `role === "admin"`.
         *   `web/test/ui/drawer_nav.test.ts`: asserts `#nav-admin-footer` toggles across `open()` and `update()` even when drawer is closed.
-        *   Add `web/test/admin/admin_ui.test.ts`: tests `await mountAdminApp(doc, api)` with mocked `fetchFn` under `linkedom` (`currentUsername` badge & disabled self-Disable/self-Delete buttons, `Promise.allSettled` partial failure when `plugins.json` is invalid, `AdminApiError` surfacing, `sessionCleared` re-auth prompt on self-reset, `X-LongMorse-CSRF: 1` header, `Content-Type` omitted on bodyless `POST`/`DELETE`, inline two-step Delete, inline Reset Password validation, exact `CleanupStats` display, zero `innerHTML`).
+        *   Add/update `web/test/admin/admin_ui.test.ts`: tests `await mountAdminApp(doc, api)` with mocked `fetchFn` under `linkedom` (`currentUsername` badge & disabled self-Disable/self-Delete buttons, `Promise.allSettled` partial failure when `plugins.json` is invalid, `AdminApiError` surfacing, `sessionCleared` re-auth prompt on self-reset, `X-LongMorse-CSRF: 1` header, `Content-Type` omitted on bodyless `POST`/`DELETE`, inline two-step Delete, inline Reset Password validation, exact `CleanupStats` display, zero `innerHTML`, plus Milestone 4b admin-gated-only `#add-grant-plugin` `<select>` including empty/disabled state, `#filter-grant-plugin` union with loaded grants, and username combobox substring filtering, `ArrowDown`/`ArrowUp`/`Enter`/`Escape`, pointer selection, empty-match feedback, and exact-username submit validation).
     3.  **Hygiene, Container Build & Compose Smoke Test:**
         *   Run `make hygiene` and `make container` in `LongMorse` (verifying `deploy/Containerfile.core` compiles `web/admin` cleanly via `tsconfig.admin.json`).
         *   Start Compose stack, sign in as an admin user, verify the **Admin** link opens `/admin/`, exercise Create/Disable/Reset Password/Grant/Plugin Status Refresh/Cleanup Flush, verify non-admin and signed-out sessions receive `403`/`401`, and verify `longmorse admin plugin deprovision` works from CLI only.

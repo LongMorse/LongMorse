@@ -78,11 +78,32 @@
         <form id="grants-filter-form" class="admin-form-grid">
           <div class="field-row">
             <label for="filter-grant-user">Filter by username</label>
-            <input id="filter-grant-user" name="user" type="text" autocomplete="off" />
+            <div class="admin-combobox">
+              <input
+                id="filter-grant-user"
+                name="user"
+                type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="filter-grant-user-listbox"
+                placeholder="Type to search users..."
+                autocomplete="off"
+              />
+              <ul
+                id="filter-grant-user-listbox"
+                class="admin-combobox-list"
+                role="listbox"
+                aria-label="Matching usernames"
+                hidden
+              ></ul>
+            </div>
           </div>
           <div class="field-row">
             <label for="filter-grant-plugin">Filter by plugin ID</label>
-            <input id="filter-grant-plugin" name="plugin" type="text" autocomplete="off" />
+            <select id="filter-grant-plugin" name="plugin">
+              <option value="">All plugins</option>
+            </select>
           </div>
           <div class="field-row admin-form-submit">
             <button type="submit">Apply Filter</button>
@@ -92,18 +113,38 @@
         <form id="add-grant-form" class="admin-form-grid">
           <div class="field-row">
             <label for="add-grant-plugin">Plugin ID</label>
-            <input id="add-grant-plugin" name="pluginId" type="text" required autocomplete="off" />
+            <select id="add-grant-plugin" name="pluginId" required></select>
           </div>
           <div class="field-row">
             <label for="add-grant-user">Username</label>
-            <input id="add-grant-user" name="username" type="text" required autocomplete="off" />
+            <div class="admin-combobox">
+              <input
+                id="add-grant-user"
+                name="username"
+                type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="add-grant-user-listbox"
+                placeholder="Type to search users..."
+                required
+                autocomplete="off"
+              />
+              <ul
+                id="add-grant-user-listbox"
+                class="admin-combobox-list"
+                role="listbox"
+                aria-label="Matching usernames"
+                hidden
+              ></ul>
+            </div>
           </div>
           <div class="field-row">
             <label for="add-grant-note">Note (optional)</label>
             <input id="add-grant-note" name="note" type="text" maxlength="512" autocomplete="off" />
           </div>
           <div class="field-row admin-form-submit">
-            <button type="submit" class="primary-btn">Add Grant</button>
+            <button id="add-grant-submit-btn" type="submit" class="primary-btn">Add Grant</button>
           </div>
         </form>
 

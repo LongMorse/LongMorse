@@ -248,3 +248,324 @@ test("admin_ui: loads via Promise.allSettled, enforces self-lockout UI, CSRF/Con
   assert.equal(resetCall.headers["Content-Type"], "application/json");
   assert.equal(doc.getElementById("admin-auth-banner")?.hidden, false);
 });
+
+function selectOptionValue(selectEl: HTMLSelectElement, value: string): void {
+  let target: HTMLOptionElement | null = null;
+  for (const opt of selectEl.options) {
+    if (opt.value === value) {
+      target = opt;
+    } else {
+      opt.selected = false;
+    }
+  }
+  if (target) {
+    target.selected = true;
+  }
+}
+
+function dispatchKey(doc: Document, target: EventTarget, key: string): Event {
+  const ev = new doc.defaultView!.Event("keydown", {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(ev, "key", { value: key });
+  target.dispatchEvent(ev);
+  return ev;
+}
+
+test("admin_ui: Grants plugin <select> filters to admin-gated plugins and username combobox supports substring search & validation", async () => {
+  const doc = loadAdminDocument();
+  const calls: RecordedCall[] = [];
+  let pluginPhase: "publicOnly" | "withAdminGated" = "publicOnly";
+
+  const fetchMock: FetchLike = async (input, init) => {
+    const url = typeof input === "string" ? input : String(input);
+    const method = init?.method ?? "GET";
+    const rawHeaders = (init?.headers ?? {}) as Record<string, string>;
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      headers[k] = v;
+    }
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ method, url, headers, body });
+
+    if (method === "GET" && url === "/admin/api/users") {
+      return mockResp(200, {
+        currentUsername: "alice",
+        users: [
+          {
+            userId: "u-alice",
+            username: "alice",
+            role: "admin",
+            status: "active",
+            createdAt: "2026-12-16T00:00:00Z",
+            updatedAt: "2026-12-16T00:00:00Z",
+          },
+          {
+            userId: "u-bob",
+            username: "bob",
+            role: "user",
+            status: "active",
+            createdAt: "2026-12-16T00:00:00Z",
+            updatedAt: "2026-12-16T00:00:00Z",
+          },
+          {
+            userId: "u-malcolm",
+            username: "malcolm",
+            role: "user",
+            status: "active",
+            createdAt: "2026-12-16T00:00:00Z",
+            updatedAt: "2026-12-16T00:00:00Z",
+          },
+        ],
+      });
+    }
+    if (method === "GET" && url.startsWith("/admin/api/grants")) {
+      return mockResp(200, {
+        grants: [
+          {
+            pluginId: "legacy-rss",
+            userId: "u-bob",
+            username: "bob",
+            note: "grandfathered",
+            grantedAt: "2026-12-16T00:00:00Z",
+          },
+        ],
+      });
+    }
+    if (method === "GET" && url === "/admin/api/plugins") {
+      if (pluginPhase === "publicOnly") {
+        return mockResp(200, {
+          configured: [
+            {
+              id: "epub",
+              endpoint: "http://longmorse-epub:8080",
+              visibility: "public",
+              enabled: true,
+            },
+          ],
+          orphaned: ["old-plugin"],
+        });
+      }
+      return mockResp(200, {
+        configured: [
+          {
+            id: "epub",
+            endpoint: "http://longmorse-epub:8080",
+            visibility: "public",
+            enabled: true,
+          },
+          {
+            id: "premium",
+            endpoint: "http://longmorse-premium:8080",
+            visibility: "admin-gated",
+            enabled: true,
+          },
+          {
+            id: "bible",
+            endpoint: "http://longmorse-bible:8080",
+            visibility: "admin-gated",
+            enabled: true,
+          },
+        ],
+        orphaned: ["old-plugin"],
+      });
+    }
+    if (
+      method === "GET" &&
+      (url === "/admin/api/plugins/status" ||
+        url === "/admin/api/plugins/status/refresh")
+    ) {
+      return mockResp(200, { plugins: [], allHealthy: true });
+    }
+    if (method === "POST" && url === "/admin/api/plugins/status/refresh") {
+      return mockResp(200, { plugins: [], allHealthy: true });
+    }
+    if (method === "GET" && url === "/admin/api/cleanup") {
+      return mockResp(200, { jobs: [] });
+    }
+    if (method === "POST" && url === "/admin/api/grants") {
+      const parsed = JSON.parse(body ?? "{}") as {
+        pluginId: string;
+        username: string;
+        note: string;
+      };
+      return mockResp(201, {
+        pluginId: parsed.pluginId,
+        userId: "u-malcolm",
+        username: parsed.username,
+        note: parsed.note,
+        grantedAt: "2026-12-17T00:00:00Z",
+      });
+    }
+    return mockResp(404, { error: { code: "not_found", message: "not found" } });
+  };
+
+  await mountAdminApp(doc, new AdminApiClient(fetchMock));
+
+  const addPluginSelect = doc.getElementById(
+    "add-grant-plugin",
+  ) as HTMLSelectElement;
+  const addSubmitBtn = doc.getElementById(
+    "add-grant-submit-btn",
+  ) as HTMLButtonElement;
+  const filterPluginSelect = doc.getElementById(
+    "filter-grant-plugin",
+  ) as HTMLSelectElement;
+  const addUserInput = doc.getElementById("add-grant-user") as HTMLInputElement;
+  const addUserListbox = doc.getElementById("add-grant-user-listbox")!;
+  const filterUserInput = doc.getElementById(
+    "filter-grant-user",
+  ) as HTMLInputElement;
+  const filterUserListbox = doc.getElementById("filter-grant-user-listbox")!;
+
+  // With only "public" plugins configured, Add Grant plugin select and submit are disabled.
+  assert.equal(addPluginSelect.disabled, true);
+  assert.equal(addSubmitBtn.disabled, true);
+  assert.equal(addPluginSelect.options.length, 1);
+  assert.match(
+    addPluginSelect.options[0]?.textContent ?? "",
+    /No admin-gated plugins configured/,
+  );
+
+  // Filter select includes All plugins + distinct grants/orphaned plugin IDs.
+  assert.deepEqual(
+    [...filterPluginSelect.options].map((o) => o.value),
+    ["", "legacy-rss", "old-plugin"],
+  );
+
+  // Refresh plugins to load two admin-gated plugins ("bible", "premium") + "epub" (public).
+  pluginPhase = "withAdminGated";
+  (doc.getElementById("refresh-plugins-btn") as HTMLButtonElement).click();
+  await flush();
+
+  assert.equal(addPluginSelect.disabled, false);
+  assert.equal(addSubmitBtn.disabled, false);
+  assert.deepEqual(
+    [...addPluginSelect.options].map((o) => o.value),
+    ["bible", "premium"],
+  );
+  assert.deepEqual(
+    [...filterPluginSelect.options].map((o) => o.value),
+    ["", "bible", "legacy-rss", "old-plugin", "premium"],
+  );
+
+  // Case-insensitive substring filtering in Add Grant username combobox.
+  addUserInput.value = "AL";
+  addUserInput.dispatchEvent(new doc.defaultView!.Event("input"));
+  assert.equal(addUserListbox.hidden, false);
+  assert.equal(addUserInput.getAttribute("aria-expanded"), "true");
+  const matchedOpts = [
+    ...addUserListbox.querySelectorAll('[role="option"]'),
+  ].map((el) => el.textContent);
+  assert.deepEqual(matchedOpts, ["alice", "malcolm"]);
+
+  // ArrowDown / ArrowUp wrap and track aria-activedescendant / aria-selected; Enter commits without form submit.
+  dispatchKey(doc, addUserInput, "ArrowDown");
+  assert.equal(
+    addUserInput.getAttribute("aria-activedescendant"),
+    "add-grant-user-listbox-opt-0",
+  );
+  dispatchKey(doc, addUserInput, "ArrowUp");
+  assert.equal(
+    addUserInput.getAttribute("aria-activedescendant"),
+    "add-grant-user-listbox-opt-1",
+  );
+  assert.equal(
+    doc
+      .getElementById("add-grant-user-listbox-opt-1")
+      ?.getAttribute("aria-selected"),
+    "true",
+  );
+  const enterEv = dispatchKey(doc, addUserInput, "Enter");
+  assert.equal(enterEv.defaultPrevented, true);
+  assert.equal(addUserInput.value, "malcolm");
+  assert.equal(addUserListbox.hidden, true);
+  assert.equal(
+    calls.some((c) => c.method === "POST" && c.url === "/admin/api/grants"),
+    false,
+  );
+
+  // Empty-match feedback & Escape closes popup without clearing input value.
+  addUserInput.value = "zzz";
+  addUserInput.dispatchEvent(new doc.defaultView!.Event("input"));
+  assert.equal(addUserListbox.hidden, false);
+  assert.equal(addUserListbox.querySelectorAll('[role="option"]').length, 0);
+  assert.match(addUserListbox.textContent ?? "", /No matching users/);
+  const escEv = dispatchKey(doc, addUserInput, "Escape");
+  assert.equal(escEv.defaultPrevented, true);
+  assert.equal(addUserListbox.hidden, true);
+  assert.equal(addUserInput.value, "zzz");
+
+  // Exact-username validation blocks submit when input is not an existing user.
+  const addGrantForm = doc.getElementById("add-grant-form") as HTMLFormElement;
+  addGrantForm.dispatchEvent(
+    new doc.defaultView!.Event("submit", { cancelable: true }),
+  );
+  await flush();
+  assert.equal(doc.getElementById("grants-section-error")?.hidden, false);
+  assert.match(
+    doc.getElementById("grants-section-error")?.textContent ?? "",
+    /existing username/i,
+  );
+  assert.equal(
+    calls.some((c) => c.method === "POST" && c.url === "/admin/api/grants"),
+    false,
+  );
+
+  // Pointer click selects option and valid Add Grant submits CSRF + JSON payload.
+  addUserInput.value = "mal";
+  addUserInput.dispatchEvent(new doc.defaultView!.Event("input"));
+  (
+    addUserListbox.querySelector('[role="option"]') as HTMLElement
+  ).click();
+  assert.equal(addUserInput.value, "malcolm");
+  assert.equal(addUserListbox.hidden, true);
+
+  selectOptionValue(addPluginSelect, "premium");
+  (doc.getElementById("add-grant-note") as HTMLInputElement).value = "beta";
+  addGrantForm.dispatchEvent(
+    new doc.defaultView!.Event("submit", { cancelable: true }),
+  );
+  await flush();
+
+  const addCall = calls.find(
+    (c) => c.method === "POST" && c.url === "/admin/api/grants",
+  );
+  assert.ok(addCall);
+  assert.equal(addCall.headers["X-LongMorse-CSRF"], "1");
+  assert.equal(addCall.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(addCall.body ?? "{}"), {
+    pluginId: "premium",
+    username: "malcolm",
+    note: "beta",
+  });
+
+  // Filter combobox + plugin select submits query params and preserves selected filter across refresh.
+  filterUserInput.value = "ob";
+  filterUserInput.dispatchEvent(new doc.defaultView!.Event("input"));
+  (
+    filterUserListbox.querySelector('[role="option"]') as HTMLElement
+  ).click();
+  assert.equal(filterUserInput.value, "bob");
+  selectOptionValue(filterPluginSelect, "legacy-rss");
+  const filterForm = doc.getElementById("grants-filter-form") as HTMLFormElement;
+  filterForm.dispatchEvent(
+    new doc.defaultView!.Event("submit", { cancelable: true }),
+  );
+  await flush();
+
+  const filterCall = calls.find(
+    (c) =>
+      c.method === "GET" &&
+      c.url === "/admin/api/grants?user=bob&plugin=legacy-rss",
+  );
+  assert.ok(
+    filterCall,
+    `Expected filtered grants call, got: ${JSON.stringify(calls.filter((c) => c.url.includes("grants")).map((c) => `${c.method} ${c.url}`))}`,
+  );
+  assert.equal(
+    [...filterPluginSelect.options].find((o) => o.selected)?.value,
+    "legacy-rss",
+  );
+});

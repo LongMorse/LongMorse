@@ -67,6 +67,198 @@ function isAuthError(err: unknown): boolean {
   );
 }
 
+interface ComboboxHandle {
+  sync(): void;
+  close(): void;
+}
+
+function attachUserCombobox(
+  doc: Document,
+  input: HTMLInputElement,
+  listbox: HTMLElement,
+  getUsernames: () => string[],
+): ComboboxHandle {
+  let isOpen = false;
+  let matches: string[] = [];
+  let activeIndex = -1;
+
+  function computeMatches(): string[] {
+    const query = input.value.trim().toLowerCase();
+    const usernames = getUsernames();
+    return query === ""
+      ? usernames
+      : usernames.filter((u) => u.toLowerCase().includes(query));
+  }
+
+  function close(): void {
+    isOpen = false;
+    activeIndex = -1;
+    listbox.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    clearChildren(listbox);
+  }
+
+  function commitSelection(username: string): void {
+    input.value = username;
+    close();
+  }
+
+  function render(): void {
+    if (!isOpen) {
+      close();
+      return;
+    }
+    matches = computeMatches();
+    clearChildren(listbox);
+    listbox.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+
+    if (matches.length === 0) {
+      activeIndex = -1;
+      input.removeAttribute("aria-activedescendant");
+      const emptyItem = doc.createElement("li");
+      emptyItem.className = "admin-combobox-empty";
+      emptyItem.setAttribute("role", "presentation");
+      emptyItem.textContent = "No matching users";
+      listbox.appendChild(emptyItem);
+      return;
+    }
+
+    if (activeIndex >= matches.length) {
+      activeIndex = -1;
+    }
+
+    let activeId: string | null = null;
+    for (let i = 0; i < matches.length; i++) {
+      const username = matches[i]!;
+      const optionId = `${listbox.id}-opt-${i}`;
+      const isSelected = i === activeIndex;
+      const li = doc.createElement("li");
+      li.id = optionId;
+      li.className = isSelected
+        ? "admin-combobox-option is-active"
+        : "admin-combobox-option";
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", isSelected ? "true" : "false");
+      li.textContent = username;
+      li.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        commitSelection(username);
+      });
+      li.addEventListener("click", () => {
+        commitSelection(username);
+      });
+      listbox.appendChild(li);
+      if (isSelected) {
+        activeId = optionId;
+      }
+    }
+
+    if (activeId) {
+      input.setAttribute("aria-activedescendant", activeId);
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  input.addEventListener("focus", () => {
+    isOpen = true;
+    activeIndex = -1;
+    render();
+  });
+
+  input.addEventListener("input", () => {
+    isOpen = true;
+    activeIndex = -1;
+    render();
+  });
+
+  input.addEventListener("blur", () => {
+    close();
+  });
+
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (!isOpen) {
+        isOpen = true;
+        matches = computeMatches();
+        activeIndex = matches.length > 0 ? 0 : -1;
+      } else if (matches.length > 0) {
+        activeIndex = (activeIndex + 1) % matches.length;
+      }
+      render();
+      return;
+    }
+    if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (!isOpen) {
+        isOpen = true;
+        matches = computeMatches();
+        activeIndex = matches.length - 1;
+      } else if (matches.length > 0) {
+        activeIndex = (activeIndex - 1 + matches.length) % matches.length;
+      }
+      render();
+      return;
+    }
+    if (ev.key === "Enter") {
+      if (isOpen && activeIndex >= 0 && matches[activeIndex] !== undefined) {
+        ev.preventDefault();
+        commitSelection(matches[activeIndex]!);
+      }
+      return;
+    }
+    if (ev.key === "Escape" && isOpen) {
+      ev.preventDefault();
+      close();
+    }
+  });
+
+  return {
+    sync(): void {
+      if (isOpen) {
+        render();
+      }
+    },
+    close,
+  };
+}
+
+function getSelectValue(select: HTMLSelectElement): string {
+  const selectedOpt = [...select.options].find((opt) => opt.selected);
+  if (selectedOpt) {
+    return selectedOpt.value;
+  }
+  return typeof select.value === "string" ? select.value : "";
+}
+
+function setSelectOptions(
+  doc: Document,
+  select: HTMLSelectElement,
+  items: ReadonlyArray<{ value: string; label: string; disabled?: boolean }>,
+  selectedValue: string,
+): void {
+  clearChildren(select);
+  let targetOption: HTMLOptionElement | null = null;
+  for (const item of items) {
+    const opt = doc.createElement("option");
+    opt.value = item.value;
+    opt.textContent = item.label;
+    if (item.disabled) {
+      opt.disabled = true;
+    }
+    select.appendChild(opt);
+    if (item.value === selectedValue) {
+      targetOption = opt;
+    }
+  }
+  if (targetOption) {
+    targetOption.selected = true;
+  }
+}
+
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length;
 }
@@ -117,12 +309,35 @@ export async function mountAdminApp(
   const grantsErrEl = byId<HTMLElement>(doc, "grants-section-error");
   const grantsFilterForm = byId<HTMLFormElement>(doc, "grants-filter-form");
   const filterGrantUser = byId<HTMLInputElement>(doc, "filter-grant-user");
-  const filterGrantPlugin = byId<HTMLInputElement>(doc, "filter-grant-plugin");
+  const filterGrantUserListbox = byId<HTMLElement>(
+    doc,
+    "filter-grant-user-listbox",
+  );
+  const filterGrantPlugin = byId<HTMLSelectElement>(doc, "filter-grant-plugin");
   const addGrantForm = byId<HTMLFormElement>(doc, "add-grant-form");
-  const addGrantPlugin = byId<HTMLInputElement>(doc, "add-grant-plugin");
+  const addGrantPlugin = byId<HTMLSelectElement>(doc, "add-grant-plugin");
   const addGrantUser = byId<HTMLInputElement>(doc, "add-grant-user");
+  const addGrantUserListbox = byId<HTMLElement>(doc, "add-grant-user-listbox");
   const addGrantNote = byId<HTMLInputElement>(doc, "add-grant-note");
+  const addGrantSubmitBtn = byId<HTMLButtonElement>(
+    doc,
+    "add-grant-submit-btn",
+  );
   const grantsTbody = byId<HTMLElement>(doc, "grants-tbody");
+
+  const getUsernames = (): string[] => state.users.map((u) => u.username);
+  const filterUserCombobox = attachUserCombobox(
+    doc,
+    filterGrantUser,
+    filterGrantUserListbox,
+    getUsernames,
+  );
+  const addUserCombobox = attachUserCombobox(
+    doc,
+    addGrantUser,
+    addGrantUserListbox,
+    getUsernames,
+  );
 
   const pluginsErrEl = byId<HTMLElement>(doc, "plugins-section-error");
   const refreshPluginsBtn = byId<HTMLButtonElement>(doc, "refresh-plugins-btn");
@@ -185,6 +400,8 @@ export async function mountAdminApp(
       td.textContent = "No users found.";
       tr.appendChild(td);
       usersTbody.appendChild(tr);
+      filterUserCombobox.sync();
+      addUserCombobox.sync();
       return;
     }
 
@@ -266,6 +483,8 @@ export async function mountAdminApp(
         usersTbody.appendChild(renderInlineDeleteRow(u));
       }
     }
+    filterUserCombobox.sync();
+    addUserCombobox.sync();
   }
 
   function renderInlineResetRow(u: AdminUser): HTMLTableRowElement {
@@ -403,7 +622,73 @@ export async function mountAdminApp(
     return tr;
   }
 
+  function getAdminGatedPluginIds(): string[] {
+    return [
+      ...new Set(
+        state.pluginList.configured
+          .filter((p) => p.visibility === "admin-gated")
+          .map((p) => p.id),
+      ),
+    ].sort((a, b) => a.localeCompare(b));
+  }
+
+  function renderGrantPluginSelects(): void {
+    const adminGatedIds = getAdminGatedPluginIds();
+    const prevAdd = getSelectValue(addGrantPlugin);
+    if (adminGatedIds.length === 0) {
+      setSelectOptions(
+        doc,
+        addGrantPlugin,
+        [
+          {
+            value: "",
+            label: "No admin-gated plugins configured",
+            disabled: true,
+          },
+        ],
+        "",
+      );
+      addGrantPlugin.disabled = true;
+      addGrantSubmitBtn.disabled = true;
+    } else {
+      const nextAdd = adminGatedIds.includes(prevAdd)
+        ? prevAdd
+        : adminGatedIds[0]!;
+      setSelectOptions(
+        doc,
+        addGrantPlugin,
+        adminGatedIds.map((id) => ({ value: id, label: id })),
+        nextAdd,
+      );
+      addGrantPlugin.disabled = false;
+      addGrantSubmitBtn.disabled = false;
+    }
+
+    const filterIds = [
+      ...new Set(
+        [
+          ...adminGatedIds,
+          ...state.pluginList.orphaned,
+          ...state.grants.map((g) => g.pluginId),
+          ...(state.grantFilterPlugin ? [state.grantFilterPlugin] : []),
+        ].filter((id) => id !== ""),
+      ),
+    ].sort((a, b) => a.localeCompare(b));
+    const prevFilter = getSelectValue(filterGrantPlugin) || state.grantFilterPlugin;
+    const nextFilter = filterIds.includes(prevFilter) ? prevFilter : "";
+    setSelectOptions(
+      doc,
+      filterGrantPlugin,
+      [
+        { value: "", label: "All plugins" },
+        ...filterIds.map((id) => ({ value: id, label: id })),
+      ],
+      nextFilter,
+    );
+  }
+
   function renderGrants(): void {
+    renderGrantPluginSelects();
     clearChildren(grantsTbody);
     if (state.grants.length === 0) {
       const tr = doc.createElement("tr");
@@ -493,6 +778,7 @@ export async function mountAdminApp(
         orphanedPluginsList.appendChild(li);
       }
     }
+    renderGrantPluginSelects();
   }
 
   function renderCleanup(): void {
@@ -625,10 +911,11 @@ export async function mountAdminApp(
 
   grantsFilterForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    filterUserCombobox.close();
     void (async () => {
       setSectionError(grantsErrEl, null);
       state.grantFilterUser = filterGrantUser.value.trim();
-      state.grantFilterPlugin = filterGrantPlugin.value.trim();
+      state.grantFilterPlugin = getSelectValue(filterGrantPlugin).trim();
       try {
         await refreshGrants();
       } catch (err) {
@@ -639,8 +926,26 @@ export async function mountAdminApp(
 
   addGrantForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    addUserCombobox.close();
     void (async () => {
       setSectionError(grantsErrEl, null);
+      const pluginId = getSelectValue(addGrantPlugin).trim();
+      const adminGatedIds = getAdminGatedPluginIds();
+      if (!pluginId || !adminGatedIds.includes(pluginId)) {
+        setSectionError(
+          grantsErrEl,
+          new Error("Select a configured admin-gated plugin."),
+        );
+        return;
+      }
+      const username = addGrantUser.value.trim();
+      if (!username || !state.users.some((u) => u.username === username)) {
+        setSectionError(
+          grantsErrEl,
+          new Error("Select an existing username from the list."),
+        );
+        return;
+      }
       const note = addGrantNote.value;
       if (utf8ByteLength(note) > MAX_GRANT_NOTE_BYTES) {
         setSectionError(
@@ -650,11 +955,7 @@ export async function mountAdminApp(
         return;
       }
       try {
-        const added = await api.addGrant(
-          addGrantPlugin.value,
-          addGrantUser.value,
-          note,
-        );
+        const added = await api.addGrant(pluginId, username, note);
         addGrantNote.value = "";
         setStatus(`Granted "${added.pluginId}" to "${added.username}".`);
         await refreshGrants();
@@ -691,6 +992,7 @@ export async function mountAdminApp(
     })();
   });
 
+  renderGrantPluginSelects();
   await loadAll();
 }
 

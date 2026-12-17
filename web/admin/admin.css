@@ -130,3 +130,50 @@ body {
   font-size: 0.85rem;
   color: var(--fg-muted);
 }
+
+.admin-combobox {
+  position: relative;
+}
+
+.admin-combobox input {
+  width: 100%;
+}
+
+.admin-combobox-list {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  max-height: 15rem;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.admin-combobox-option {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+  color: var(--fg);
+}
+
+.admin-combobox-option:hover,
+.admin-combobox-option.is-active {
+  background: var(--bg-subtle);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.admin-combobox-empty {
+  padding: 0.6rem 0.75rem;
+  color: var(--fg-muted);
+  font-size: 0.9rem;
+}
