@@ -1326,9 +1326,7 @@ export class SettingsDrawerController {
 
   private getContextAbbrevLanguage(st: SettingsDrawerState): string {
     return normalizeAbbreviationLanguage(
-      st.documentLanguage ??
-        st.thread?.language ??
-        st.device.defaultThreadPrefs.language,
+      st.documentLanguage || st.device.defaultThreadPrefs.language,
     );
   }
 
@@ -1592,15 +1590,29 @@ export class SettingsDrawerController {
       locale.staticAriaLabels["cw-abbreviations-lang-select"] ??
         "CW Abbreviations language",
     );
-    const abbrevSelectDoc = this.cwAbbrevLangSelect.ownerDocument;
-    this.cwAbbrevLangSelect.replaceChildren(
-      ...abbrevLangChoices.map((code) => {
-        const opt = abbrevSelectDoc.createElement("option");
-        opt.value = code;
-        opt.textContent = locale.settings.abbrevLanguageName(code);
-        return opt;
-      }),
-    );
+    const desiredAbbrevOpts = abbrevLangChoices.map((code) => ({
+      value: code,
+      label: locale.settings.abbrevLanguageName(code),
+    }));
+    const currentAbbrevOpts = [...this.cwAbbrevLangSelect.options];
+    const abbrevOptsChanged =
+      currentAbbrevOpts.length !== desiredAbbrevOpts.length ||
+      desiredAbbrevOpts.some(
+        (item, idx) =>
+          currentAbbrevOpts[idx]?.value !== item.value ||
+          currentAbbrevOpts[idx]?.textContent !== item.label,
+      );
+    if (abbrevOptsChanged) {
+      const abbrevSelectDoc = this.cwAbbrevLangSelect.ownerDocument;
+      this.cwAbbrevLangSelect.replaceChildren(
+        ...desiredAbbrevOpts.map((item) => {
+          const opt = abbrevSelectDoc.createElement("option");
+          opt.value = item.value;
+          opt.textContent = item.label;
+          return opt;
+        }),
+      );
+    }
     setSelectValueSafe(this.cwAbbrevLangSelect, lang);
 
     const supported = hasCwAbbreviationCatalog(lang);

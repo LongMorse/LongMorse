@@ -769,3 +769,47 @@ test("wcag_controls: CW Abbreviations selector lets user switch languages while 
   assert.equal(togglePatch?.["es"]?.enabled, true);
   assert.equal(togglePatch?.["es-MX"], undefined);
 });
+
+test("wcag_controls: CW Abbreviations ignores stale thread.language when documentLanguage is omitted under English UI", () => {
+  const { document, controller } = createControllerHarness();
+  const device = createDefaultDeviceSettings("", "en");
+  const synced = createDefaultSyncedSettings();
+  const thread = createDefaultListeningThread({
+    id: "t-stale-lang",
+    name: "English Work",
+    pluginId: "text",
+    workId: "en/gettysburg-address",
+    workTitle: "Gettysburg Address",
+    pluginRef: "en/gettysburg-address",
+    unitId: "en/gettysburg-address",
+    language: "es",
+    lastUsedAt: "2026-12-17T00:00:00.000Z",
+  });
+
+  controller.open(
+    {
+      device,
+      synced,
+      thread,
+      activePlugin: null,
+      swStatusLabel: "Active",
+    },
+    "text",
+  );
+
+  const langSelect = document.getElementById("set-cw-abbr-lang") as HTMLSelectElement;
+  const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
+  const modalTitle = document.getElementById("cw-abbreviations-modal-title") as HTMLElement;
+
+  assert.equal(
+    [...langSelect.options].find((o) => o.selected)?.value,
+    "en",
+  );
+  assert.equal(cfgBtn.textContent, "Configure (41/41)");
+  cfgBtn.click();
+  assert.equal(modalTitle.textContent, "CW Abbreviations — English");
+  assert.match(
+    document.getElementById("cw-abbreviations-list")?.textContent ?? "",
+    /ABOUT → ABT/,
+  );
+});

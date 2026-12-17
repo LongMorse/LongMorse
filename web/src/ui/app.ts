@@ -878,6 +878,12 @@ export class LongMorseApp {
     return this.deviceSettings?.defaultThreadPrefs.language || "en";
   }
 
+  private getActiveDocumentLanguage(): string | undefined {
+    return (
+      this.activeDocument?.language || this.getActiveWork()?.language || undefined
+    );
+  }
+
   private getActiveWork(): LibraryWorkRecord | undefined {
     const active = this.getActiveThread()?.currentThread;
     if (!active) return undefined;
@@ -1264,6 +1270,7 @@ export class LongMorseApp {
       this.playback = createPlaybackState(EMPTY_TIMELINE);
       this.playerView.setEmptyState(true);
       this.renderPlayer();
+      this.refreshOpenDrawers();
       return;
     }
 
@@ -1276,6 +1283,7 @@ export class LongMorseApp {
       this.playback = createPlaybackState(EMPTY_TIMELINE);
       this.playerView.setEmptyState(true);
       this.renderPlayer();
+      this.refreshOpenDrawers();
       return;
     }
 
@@ -1285,6 +1293,7 @@ export class LongMorseApp {
       carryoverContext && carryoverContext.length > 0 ? carryoverContext : null;
     this.playerView.setEmptyState(false);
     this.renderPlayer();
+    this.refreshOpenDrawers();
     if (loadedDoc.blocks.length >= 0 && t.workId) {
       void this.ensureRemoteWorkOutline(t.pluginId, t.workId);
     }
@@ -1306,7 +1315,7 @@ export class LongMorseApp {
       active,
     );
     const abbrLang = normalizeAbbreviationLanguage(
-      doc.language || active.language || this.getUiLanguage(),
+      doc.language || this.getActiveWork()?.language || this.getUiLanguage(),
     );
     const langCfg = getAbbreviationSettingsForLanguage(
       this.syncedSettingsRec.settings.cwAbbreviationsByLanguage,
@@ -2645,6 +2654,7 @@ export class LongMorseApp {
   }
 
   private openSettingsDrawer(): void {
+    const docLang = this.getActiveDocumentLanguage();
     this.settingsDrawer.open({
       device: this.deviceSettings,
       synced: this.syncedSettingsRec.settings,
@@ -2653,9 +2663,7 @@ export class LongMorseApp {
       swStatusLabel: this.swStatusLabel,
       alignedEditions: this.getAlignedEditionsForActive(),
       ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
-      ...(this.activeDocument?.language
-        ? { documentLanguage: this.activeDocument.language }
-        : {}),
+      ...(docLang ? { documentLanguage: docLang } : {}),
     });
   }
 
@@ -2687,6 +2695,7 @@ export class LongMorseApp {
       online: this.isOnline(),
       pendingOutboxCount: this.pendingOutboxCount,
     });
+    const docLang = this.getActiveDocumentLanguage();
     this.settingsDrawer.update({
       device: this.deviceSettings,
       synced: this.syncedSettingsRec.settings,
@@ -2695,9 +2704,7 @@ export class LongMorseApp {
       swStatusLabel: this.swStatusLabel,
       alignedEditions: this.getAlignedEditionsForActive(),
       ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
-      ...(this.activeDocument?.language
-        ? { documentLanguage: this.activeDocument.language }
-        : {}),
+      ...(docLang ? { documentLanguage: docLang } : {}),
     });
     const downloadedWorkIds = new Set<string>([
       ...this.libraryWorks.map((w) => w.workId),
