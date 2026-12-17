@@ -8,8 +8,20 @@ morse.example.com {
 		X-Content-Type-Options "nosniff"
 	}
 
-	# Future operator Admin Web UI restriction:
-	# @admin path /admin*
+	# Optional operator Admin Web UI restriction:
+	# Option A: Allow only an admin VPN/LAN CIDR (requires Caddy >= v2.11.1;
+	# use `client_ip` with `trusted_proxies` instead of `remote_ip` if Caddy sits
+	# behind another proxy/CDN):
+	# @admin_denied {
+	# 	path /admin /admin/*
+	# 	not remote_ip 10.8.0.0/24
+	# }
+	# respond @admin_denied 403
+	#
+	# Option B: Disable remote HTTP admin completely while keeping host CLI:
+	# @admin {
+	# 	path /admin /admin/*
+	# }
 	# respond @admin 403
 
 	reverse_proxy longmorse-core:8080

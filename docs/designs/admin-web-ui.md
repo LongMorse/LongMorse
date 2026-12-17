@@ -1,6 +1,6 @@
 # LongMorse — Admin Web UI & HTTP Admin API
 
-*   **Status:** Approved (Target: Closed Beta — Implementation Planned)
+*   **Status:** Implemented (Target: Closed Beta)
 *   **Date:** 2026-12-10
 *   **Parent Design:** [LongMorse Technical Design Document](./longmorse.md)
 

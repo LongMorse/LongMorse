@@ -6,7 +6,7 @@ For local development, building `:local` test images without version tags, or ru
 
 ## Architecture Summary
 
-*   `longmorse-core` serves the embedded PWA shell, `/auth/*`, `/api/*`, and `/plugins/{id}/*` proxy routes on `:8080` behind a TLS-terminating reverse proxy.
+*   `longmorse-core` serves the embedded PWA shell, `/admin/*` Web UI & HTTP Admin API, `/auth/*`, `/api/*`, and `/plugins/{id}/*` proxy routes on `:8080` behind a TLS-terminating reverse proxy.
 *   Runtime state lives in a single WAL-mode SQLite database (`/data/longmorse.db` by default).
 *   External server plugins run on an isolated `internal: true` network (zero published host ports) and are reachable only over HTTP endpoints matching `LONGMORSE_PLUGIN_URL_ALLOWLIST`.
 
@@ -152,6 +152,9 @@ Templates are provided at [nginx.conf](../../deploy/reverse-proxy/nginx.conf) an
 
 *   Terminate HTTPS at the reverse proxy (for local HTTP development without TLS, see [Local Development Deployment](../development/local-deployment.md)).
 *   Set `client_max_body_size` >= `52m` in nginx so streamed 50 MB plugin archives succeed.
+*   Preserve `Host $http_host` (so non-443 ports keep exact `Origin` matching on admin CSRF checks), `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, and `proxy_read_timeout 60s`.
+*   **Hardening `/admin` at the reverse proxy:** Both templates include commented examples to either allow only an admin VPN/LAN CIDR (`10.8.0.0/24`) or fail-close with `403` (keeping `podman exec` CLI administration active). Keep nginx `merge_slashes on` (default) enabled and `location ^~ /admin` without a trailing slash so `//admin` or regex asset rules cannot bypass the block. On Caddy (`>= v2.11.1`), use multiline matcher blocks with `remote_ip` (or `client_ip` + `trusted_proxies` when behind an upstream proxy/CDN).
+*   **`X-Forwarded-For` spoofing protection:** Keep `LONGMORSE_TRUSTED_PROXIES` scoped strictly to the reverse proxy's own IP/subnet (never client or VPN CIDRs such as `10.8.0.0/24`). Edge allowlists (`allow`/`deny` without `ngx_http_realip_module`, Caddy `remote_ip`) inspect the TCP peer IP, and `server core` parses `X-Forwarded-For` right-to-left across all header values so forged leftmost addresses cannot spoof audit log `"ip"` attribution or per-IP rate limits (`/admin` authorization relies strictly on authenticated session cookies and `role == "admin"`, never IP headers).
 *   **Important — Do NOT set a proxy-wide `Content-Security-Policy` header:** `server core` sets a strict shell CSP (`script-src 'self'`) on main HTML pages while serving `/plugins/{id}/client/{hash}/*` Web Workers with `'wasm-unsafe-eval'` and `connect-src 'none'`. An outer proxy CSP header would intersect and break Worker parsing/WASM execution.
 
 ---
@@ -168,6 +171,17 @@ Templates are provided at [nginx.conf](../../deploy/reverse-proxy/nginx.conf) an
 | `--trusted-proxies` | `LONGMORSE_TRUSTED_PROXIES` | `""` | Trusted reverse-proxy CIDRs |
 | `--insecure-dev-cookies` | `LONGMORSE_INSECURE_DEV_COOKIES` | `false` | Local HTTP development only |
 | `--max-active-threads` | `LONGMORSE_MAX_ACTIVE_THREADS` | `1000` | Active thread cap per user |
+
+---
+
+## Admin Web UI (`/admin/`)
+
+Signed-in `"admin"` accounts see an **Admin** link at the bottom of the `☰` navigation drawer opening `/admin/` on `:8080`, authenticated via the existing `longmorse_session` cookie (non-admin and anonymous requests receive `403`/`401`):
+
+*   **Users:** List, create, disable/enable, reset passwords, and delete users. Disabling or deleting your own active admin account is blocked over HTTP (`409 cannot_modify_self`) to prevent remote self-lockout; use `longmorse admin user ...` via `podman exec` for emergency recovery.
+*   **Plugin Grants:** Filter existing grants (`All plugins` or by plugin ID/username) and add/revoke grants for `admin-gated` plugins with username substring search.
+*   **Plugins & Status:** View configured plugins and live health probes, or reload `plugins.json` in-process and re-probe (`Refresh & Reload plugins.json`). Removing database grants/cleanup rows for retired plugins (`longmorse admin plugin deprovision <plugin-id>`) remains CLI-only on the host.
+*   **Cleanup Outbox:** Inspect queued deletion jobs and flush due cleanup jobs immediately.
 
 ---
 

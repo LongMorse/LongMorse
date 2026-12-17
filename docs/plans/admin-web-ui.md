@@ -1,6 +1,6 @@
 # Plan: Admin Web UI & HTTP Admin API
 
-*   **Status:** Approved (Target: Closed Beta — Ready for Implementation)
+*   **Status:** Implemented (Target: Closed Beta)
 *   **Date:** 2026-12-16
 *   **Related Design:** [Admin Web UI & HTTP Admin API](../designs/admin-web-ui.md), [LongMorse Technical Design Document](../designs/longmorse.md)
 *   **Related Plans:** [Core HTTP API, Store & CLI Plan](./core-api-and-cli.md), [Engineering Standards & Testing Strategy](./engineering-standards.md), [Repository Bootstrap & Deployment Plan](./repo-bootstrap.md)
