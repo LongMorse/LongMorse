@@ -88,7 +88,7 @@ When iterating rapidly without building container images:
     {
       "schemaVersion": 1,
       "plugins": [
-        { "id": "longmorse-text", "endpoint": "http://127.0.0.1:8081", "visibility": "public", "enabled": true }
+        { "id": "text", "endpoint": "http://127.0.0.1:8081", "visibility": "public", "enabled": true }
       ]
     }
     EOF

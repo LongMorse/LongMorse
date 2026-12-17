@@ -24,7 +24,7 @@ Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using e
     cp deploy/examples/plugins.json "$DEPLOY_DIR/config/plugins.json"
     cd "$DEPLOY_DIR"
     ```
-    The starter [plugins.json](../../deploy/examples/plugins.json) and [podman-compose.yml](../../deploy/podman-compose.yml) wire the `longmorse-text` sample and plain-text plugin (`http://longmorse-text:8081`); remove that plugin entry and service if you prefer running core with `"plugins": []`.
+    The starter [plugins.json](../../deploy/examples/plugins.json) and [podman-compose.yml](../../deploy/podman-compose.yml) wire the `text` sample and plain-text plugin (`http://longmorse-text:8081`); remove that plugin entry and service if you prefer running core with `"plugins": []`.
 
 2.  **Pin versioned image tags (or build with explicit version tags):**
     Set `LONGMORSE_IMAGE` and `LONGMORSE_TEXT_IMAGE` (for example in `$DEPLOY_DIR/.env` or directly in `$DEPLOY_DIR/podman-compose.yml`):

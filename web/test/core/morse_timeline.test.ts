@@ -668,7 +668,7 @@ test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcr
 test("playback: stepWord skips separators, reveals final word, and tracks word-level unit boundaries", () => {
   const poetryDoc: LongMorseDocument = {
     schemaVersion: 1,
-    pluginId: "longmorse-text",
+    pluginId: "text",
     unitId: "en/poetry/sample",
     parserVersion: 1,
     language: "en",

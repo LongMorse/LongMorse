@@ -86,7 +86,7 @@ function setupNavDrawer(
 
 function makeReadyPlugin(): BootstrapPlugin {
   return {
-    id: "longmorse-text",
+    id: "text",
     displayName: "Sample & Plain Text",
     status: "ready",
     capabilities: {
@@ -209,7 +209,7 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
 
   // Once Gettysburg Address is cached locally, it shows Open (primary-btn) while Classic Poetry still shows Browse.
   const downloadedGettysburg: CatalogNodeRecord = {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     nodeId: "gettysburg-address:en/gettysburg-address",
     parentId: null,
     orderIndex: 0,
@@ -258,7 +258,7 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
   assert.equal(drawer.hidden, true);
   assert.deepEqual(openCalls, [
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       workId: "gettysburg-address",
       workTitle: "Gettysburg Address",
       unitId: "en/gettysburg-address",
@@ -272,13 +272,13 @@ test("drawer_nav: Browse group shows Browse/Explorar and unit shows Add then Ope
   rowButtonMap().get("Classic Poetry — 2 classic poems")?.click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(browseCalls.at(-1), {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: "classic-poetry",
     query: "",
   });
 
   const ozymandiasCached: CatalogNodeRecord = {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     nodeId: "classic-poetry:en/poetry/ozymandias",
     parentId: null,
     orderIndex: 0,
@@ -550,7 +550,7 @@ test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for 
   };
   const unpackedCatalogNodes: CatalogNodeRecord[] = [
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "sample-book:titlepage",
       parentId: null,
       orderIndex: 0,
@@ -564,7 +564,7 @@ test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for 
       pluginRef: "samples/book",
     },
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "sample-book:ch1",
       parentId: null,
       orderIndex: 1,
@@ -580,7 +580,7 @@ test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for 
   ];
 
   const resolvedArchive = findDownloadedUnitForBrowseNode(
-    "longmorse-text",
+    "text",
     archiveBrowseNode,
     unpackedCatalogNodes,
   );
@@ -595,7 +595,7 @@ test("drawer_nav: findDownloadedUnitForBrowseNode and Open skip frontmatter for 
     downloadable: true,
   };
   const resolvedExact = findDownloadedUnitForBrowseNode(
-    "longmorse-text",
+    "text",
     exactUnitNode,
     unpackedCatalogNodes,
   );
@@ -704,7 +704,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   browseSourceBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[0], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: undefined,
     query: "",
     noCache: false,
@@ -718,7 +718,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   refreshAtRootBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[1], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: undefined,
     query: "",
     noCache: true,
@@ -732,7 +732,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   folderBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[2], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: "folder-1",
     query: "",
     noCache: false,
@@ -745,7 +745,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   refreshInFolderBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[3], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: "folder-1",
     query: "",
     noCache: true,
@@ -762,7 +762,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   );
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[4], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: undefined,
     query: "Usher",
     noCache: false,
@@ -775,7 +775,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   refreshInSearchBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[5], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: undefined,
     query: "Usher",
     noCache: true,
@@ -785,7 +785,7 @@ test("drawer_nav: Refresh catalog sends noCache=true while preserving active fol
   controller.invalidateBrowseCache();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls[6], {
-    pluginId: "longmorse-text",
+    pluginId: "text",
     parentId: undefined,
     query: "Usher",
     noCache: false,

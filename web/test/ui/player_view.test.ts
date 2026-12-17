@@ -156,7 +156,7 @@ function setupPlayerView(
 function makePoetryTimeline() {
   const doc: LongMorseDocument = {
     schemaVersion: 1,
-    pluginId: "longmorse-text",
+    pluginId: "text",
     unitId: "en/poetry/ozymandias",
     parserVersion: 1,
     language: "en",
@@ -437,7 +437,7 @@ test("styles.css: carryover clip reverses flex direction to retain trailing line
 function makeTwoSentenceTimeline(unitId: string, firstText: string, secondText: string) {
   const doc: LongMorseDocument = {
     schemaVersion: 1,
-    pluginId: "longmorse-text",
+    pluginId: "text",
     unitId,
     parserVersion: 1,
     language: "en",
@@ -490,7 +490,7 @@ test("app: resolveUnitStartTokenIndex resolves last-sentence and numeric targets
 test("app: planCrossUnitSentenceStep handles prev/next boundary transitions across units", () => {
   const units: CatalogNodeRecord[] = [
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "u1",
       parentId: null,
       orderIndex: 0,
@@ -503,7 +503,7 @@ test("app: planCrossUnitSentenceStep handles prev/next boundary transitions acro
       pluginRef: "u1",
     },
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "u2",
       parentId: null,
       orderIndex: 1,
@@ -565,7 +565,7 @@ test("app: planCrossUnitSentenceStep handles prev/next boundary transitions acro
 test("player_view + app: stepping Next into a unit and then Next within it retains dimmed carryover context", () => {
   const units: CatalogNodeRecord[] = [
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "u1",
       parentId: null,
       orderIndex: 0,
@@ -578,7 +578,7 @@ test("player_view + app: stepping Next into a unit and then Next within it retai
       pluginRef: "u1",
     },
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "u2",
       parentId: null,
       orderIndex: 1,
@@ -886,7 +886,7 @@ test("app: resolves desktop keyboard navigation actions, Home behavior, and cros
   // 3. Cross-unit word stepping
   const units: CatalogNodeRecord[] = [
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "u1",
       parentId: null,
       orderIndex: 0,
@@ -899,7 +899,7 @@ test("app: resolves desktop keyboard navigation actions, Home behavior, and cros
       pluginRef: "u1",
     },
     {
-      pluginId: "longmorse-text",
+      pluginId: "text",
       nodeId: "u2",
       parentId: null,
       orderIndex: 1,
