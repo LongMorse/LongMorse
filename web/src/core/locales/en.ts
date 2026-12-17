@@ -137,6 +137,7 @@ export const EN_LOCALE: AppLocale = {
     "expose-lead-value": "Early Expose Lead in ms",
     "auto-advance-max-input": "Max Auto-Advance Units",
     "font-size-value": "Font Size in px",
+    "cw-abbreviations-lang-select": "CW Abbreviations language",
   },
   staticPlaceholders: {
     "poetry-sep-input": "Word space (empty)",
@@ -156,6 +157,12 @@ export const EN_LOCALE: AppLocale = {
   },
   settings: {
     configureAbbrevLabel: (enabled, total) => `Configure (${enabled}/${total})`,
+    abbrevLanguageName: (langCode) => {
+      if (langCode === "en") return "English";
+      if (langCode === "es") return "Spanish";
+      return langCode.toUpperCase();
+    },
+    abbrevModalTitle: (langName) => `CW Abbreviations — ${langName}`,
     toneRampCap: (effectiveMs, wpm) =>
       `Capped at ${effectiveMs} ms (${wpm} WPM)`,
     effectiveWpmCapped: (wpm) => `Capped at character speed (${wpm} WPM)`,

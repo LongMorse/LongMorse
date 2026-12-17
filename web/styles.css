@@ -727,6 +727,7 @@ input[type="checkbox"] {
   min-height: 38px;
   padding: 0 12px;
   font-size: 0.85rem;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
@@ -741,6 +742,27 @@ input[type="checkbox"] {
   width: auto;
   min-width: 112px;
   max-width: 58%;
+  flex-shrink: 0;
+}
+
+.setting-abbrev-line {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.setting-abbrev-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.setting-compact-select {
+  width: auto;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 8px;
+  font-size: 0.85rem;
   flex-shrink: 0;
 }
 

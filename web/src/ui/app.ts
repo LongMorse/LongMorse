@@ -1,5 +1,6 @@
 import {
-  defaultAbbreviationSettingsForLanguage,
+  getAbbreviationSettingsForLanguage,
+  normalizeAbbreviationLanguage,
   resolveSessionAbbreviations,
 } from "../core/abbreviations.js";
 import {
@@ -1304,12 +1305,14 @@ export class LongMorseApp {
       this.syncedSettingsRec.settings,
       active,
     );
-    const abbrLang = doc.language || active.language || this.getUiLanguage();
-    const langCfg =
-      this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[abbrLang];
-    const abbrEnabled = langCfg
-      ? langCfg.enabled
-      : defaultAbbreviationSettingsForLanguage(abbrLang).enabled;
+    const abbrLang = normalizeAbbreviationLanguage(
+      doc.language || active.language || this.getUiLanguage(),
+    );
+    const langCfg = getAbbreviationSettingsForLanguage(
+      this.syncedSettingsRec.settings.cwAbbreviationsByLanguage,
+      abbrLang,
+    );
+    const abbrEnabled = langCfg.enabled;
     const sessionMap = abbrEnabled
       ? resolveSessionAbbreviations(
           langCfg?.disabledIds ?? [],
@@ -3223,19 +3226,20 @@ export class LongMorseApp {
       const targetPlugin = this.plugins.find((p) => p.id === targetPluginId);
       const nextPluginSettings =
         targetPluginId === prevThread.pluginId ? prevThread.pluginSettings : {};
-      const abbrLang =
+      const rawTargetLang =
         targetDoc.language || targetWork.language || this.getUiLanguage();
+      const abbrLang = normalizeAbbreviationLanguage(rawTargetLang);
       const presentationStates = resolvePresentationStates(
         targetPluginId,
         targetPlugin?.settingsSchema,
         this.syncedSettingsRec.settings,
-        { language: abbrLang, pluginSettings: nextPluginSettings },
+        { language: rawTargetLang, pluginSettings: nextPluginSettings },
       );
-      const langCfg =
-        this.syncedSettingsRec.settings.cwAbbreviationsByLanguage[abbrLang];
-      const abbrEnabled = langCfg
-        ? langCfg.enabled
-        : defaultAbbreviationSettingsForLanguage(abbrLang).enabled;
+      const langCfg = getAbbreviationSettingsForLanguage(
+        this.syncedSettingsRec.settings.cwAbbreviationsByLanguage,
+        abbrLang,
+      );
+      const abbrEnabled = langCfg.enabled;
       const sessionMap = abbrEnabled
         ? resolveSessionAbbreviations(
             langCfg?.disabledIds ?? [],

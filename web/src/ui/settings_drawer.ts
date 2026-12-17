@@ -1,8 +1,11 @@
 import {
-  defaultAbbreviationSettingsForLanguage,
+  getAbbreviationSettingsForLanguage,
   getCwAbbreviationCatalog,
   hasCwAbbreviationCatalog,
+  normalizeAbbreviationLanguage,
   normalizeDisabledAbbreviationIds,
+  SUPPORTED_CW_ABBREVIATION_LANGUAGES,
+  withAbbreviationSettingsForLanguage,
 } from "../core/abbreviations.js";
 import {
   formatSeparatorValidationError,
@@ -357,9 +360,22 @@ interface SeparatorControlRow {
 }
 
 function setSelectValueSafe(selectEl: HTMLSelectElement, value: string): void {
+  let target: HTMLOptionElement | null = null;
   for (const opt of [...selectEl.options]) {
-    opt.selected = opt.value === value;
+    if (opt.value === value) {
+      target = opt;
+    } else {
+      opt.selected = false;
+    }
   }
+  if (target) {
+    target.selected = true;
+  }
+}
+
+function getSelectValueSafe(selectEl: HTMLSelectElement): string {
+  const selectedOpt = [...selectEl.options].find((opt) => opt.selected);
+  return selectedOpt ? selectedOpt.value : selectEl.value;
 }
 
 function setElementDisabled(
@@ -565,6 +581,8 @@ export class SettingsDrawerController {
   private currentLocale: AppLocale = getLocale("en");
   private modalBoxes: Array<{ id: string; checkbox: HTMLInputElement }> = [];
   private modalLang = "en";
+  private selectedAbbrevLang: string | null = null;
+  private lastContextAbbrevLang: string | null = null;
 
   // CW panel controls
   private readonly cwThreadHeading: HTMLElement;
@@ -599,6 +617,7 @@ export class SettingsDrawerController {
   private readonly cwAbbrevRow: HTMLElement;
   private readonly cwAbbrevToggleCheck: HTMLInputElement;
   private readonly cwAbbrevToggleLabel: HTMLElement;
+  private readonly cwAbbrevLangSelect: HTMLSelectElement;
   private readonly cwAbbrevConfigureBtn: HTMLButtonElement;
   private readonly cwAbbrevShowControl: CheckboxControlRow;
   private readonly cwAbbrevUnsupportedEl: HTMLElement;
@@ -906,11 +925,11 @@ export class SettingsDrawerController {
         this.cb.onSyncedChange({ poetryLineSeparator }),
     );
 
-    // CW Abbreviations toggle + Configure button (opens 2nd modal) + Show abbreviated sub-toggle
+    // CW Abbreviations toggle + language selector + Configure button + Show abbreviated sub-toggle
     this.cwAbbrevRow = textDoc.createElement("div");
     this.cwAbbrevRow.className = "setting-row";
     const abbrevLine = textDoc.createElement("div");
-    abbrevLine.className = "setting-label-line";
+    abbrevLine.className = "setting-label-line setting-abbrev-line";
     const abbrevToggleLabel = textDoc.createElement("label");
     abbrevToggleLabel.className = "setting-inline-toggle";
     abbrevToggleLabel.htmlFor = "set-cw-abbr-lang-enabled";
@@ -923,11 +942,17 @@ export class SettingsDrawerController {
       this.cwAbbrevToggleCheck,
       this.cwAbbrevToggleLabel,
     );
+    const abbrevControls = textDoc.createElement("div");
+    abbrevControls.className = "setting-abbrev-controls";
+    this.cwAbbrevLangSelect = textDoc.createElement("select");
+    this.cwAbbrevLangSelect.id = "set-cw-abbr-lang";
+    this.cwAbbrevLangSelect.className = "setting-compact-select";
     this.cwAbbrevConfigureBtn = textDoc.createElement("button");
     this.cwAbbrevConfigureBtn.id = "cw-abbreviations-configure-btn";
     this.cwAbbrevConfigureBtn.type = "button";
     this.cwAbbrevConfigureBtn.className = "setting-action-btn";
-    abbrevLine.append(abbrevToggleLabel, this.cwAbbrevConfigureBtn);
+    abbrevControls.append(this.cwAbbrevLangSelect, this.cwAbbrevConfigureBtn);
+    abbrevLine.append(abbrevToggleLabel, abbrevControls);
     this.cwAbbrevRow.appendChild(abbrevLine);
 
     this.cwAbbrevShowControl = createCheckboxRow(
@@ -945,18 +970,27 @@ export class SettingsDrawerController {
     this.cwAbbrevRow.appendChild(this.cwAbbrevUnsupportedEl);
     textPanel.appendChild(this.cwAbbrevRow);
 
+    this.cwAbbrevLangSelect.addEventListener("change", () => {
+      if (!this.state) return;
+      this.selectedAbbrevLang = normalizeAbbreviationLanguage(
+        getSelectValueSafe(this.cwAbbrevLangSelect),
+      );
+      this.syncControls(this.state);
+    });
     this.cwAbbrevToggleCheck.addEventListener("change", () => {
       const st = this.state;
       if (!st) return;
-      const lang = this.getActiveLanguage(st);
-      const current =
-        st.synced.cwAbbreviationsByLanguage[lang] ??
-        defaultAbbreviationSettingsForLanguage(lang);
+      const lang = this.getAbbrevEditorLanguage(st);
+      const current = getAbbreviationSettingsForLanguage(
+        st.synced.cwAbbreviationsByLanguage,
+        lang,
+      );
       this.cb.onSyncedChange({
-        cwAbbreviationsByLanguage: {
-          ...st.synced.cwAbbreviationsByLanguage,
-          [lang]: { ...current, enabled: this.cwAbbrevToggleCheck.checked },
-        },
+        cwAbbreviationsByLanguage: withAbbreviationSettingsForLanguage(
+          st.synced.cwAbbreviationsByLanguage,
+          lang,
+          { ...current, enabled: this.cwAbbrevToggleCheck.checked },
+        ),
       });
     });
     this.cwAbbrevConfigureBtn.addEventListener("click", () =>
@@ -1290,12 +1324,24 @@ export class SettingsDrawerController {
     return st.thread ?? st.device.defaultThreadPrefs;
   }
 
-  private getActiveLanguage(st: SettingsDrawerState): string {
-    return (
+  private getContextAbbrevLanguage(st: SettingsDrawerState): string {
+    return normalizeAbbreviationLanguage(
       st.documentLanguage ??
-      st.thread?.language ??
-      st.device.defaultThreadPrefs.language
+        st.thread?.language ??
+        st.device.defaultThreadPrefs.language,
     );
+  }
+
+  private getAbbrevEditorLanguage(st: SettingsDrawerState): string {
+    const contextLang = this.getContextAbbrevLanguage(st);
+    if (
+      this.lastContextAbbrevLang !== null &&
+      this.lastContextAbbrevLang !== contextLang
+    ) {
+      this.selectedAbbrevLang = null;
+    }
+    this.lastContextAbbrevLang = contextLang;
+    return this.selectedAbbrevLang ?? contextLang;
   }
 
   private getUiLanguage(st: SettingsDrawerState): string {
@@ -1303,6 +1349,8 @@ export class SettingsDrawerController {
   }
 
   open(state: SettingsDrawerState, tab: SettingsTabId = this.activeTab): void {
+    this.selectedAbbrevLang = null;
+    this.lastContextAbbrevLang = null;
     this.state = state;
     this.el.drawer.hidden = false;
     this.el.backdrop.hidden = false;
@@ -1359,7 +1407,7 @@ export class SettingsDrawerController {
 
   private syncControls(st: SettingsDrawerState): void {
     const prefs = st.thread ?? st.device.defaultThreadPrefs;
-    const lang = this.getActiveLanguage(st);
+    const lang = this.getAbbrevEditorLanguage(st);
     const uiLang = this.getUiLanguage(st);
     const locale = getLocale(uiLang);
     this.currentLocale = locale;
@@ -1536,11 +1584,31 @@ export class SettingsDrawerController {
       t["text-cw-abbreviations-unsupported"] ??
       "No built-in CW abbreviations for this language.";
 
+    const abbrevLangChoices = SUPPORTED_CW_ABBREVIATION_LANGUAGES.includes(lang)
+      ? [...SUPPORTED_CW_ABBREVIATION_LANGUAGES]
+      : [...SUPPORTED_CW_ABBREVIATION_LANGUAGES, lang];
+    this.cwAbbrevLangSelect.setAttribute(
+      "aria-label",
+      locale.staticAriaLabels["cw-abbreviations-lang-select"] ??
+        "CW Abbreviations language",
+    );
+    const abbrevSelectDoc = this.cwAbbrevLangSelect.ownerDocument;
+    this.cwAbbrevLangSelect.replaceChildren(
+      ...abbrevLangChoices.map((code) => {
+        const opt = abbrevSelectDoc.createElement("option");
+        opt.value = code;
+        opt.textContent = locale.settings.abbrevLanguageName(code);
+        return opt;
+      }),
+    );
+    setSelectValueSafe(this.cwAbbrevLangSelect, lang);
+
     const supported = hasCwAbbreviationCatalog(lang);
     const catalog = supported ? getCwAbbreviationCatalog(lang) : [];
-    const abbrCfg =
-      st.synced.cwAbbreviationsByLanguage[lang] ??
-      defaultAbbreviationSettingsForLanguage(lang);
+    const abbrCfg = getAbbreviationSettingsForLanguage(
+      st.synced.cwAbbreviationsByLanguage,
+      lang,
+    );
     const disabledIds = supported
       ? normalizeDisabledAbbreviationIds(abbrCfg.disabledIds, lang)
       : [];
@@ -1556,6 +1624,11 @@ export class SettingsDrawerController {
       st.synced.cwAbbreviationsShowInTranscript;
     this.cwAbbrevShowControl.setDisabled(!supported || !abbrCfg.enabled);
     this.cwAbbrevUnsupportedEl.hidden = supported;
+    if (this.isAbbrevModalOpen() && this.el.abbrevModalTitle) {
+      this.el.abbrevModalTitle.textContent = locale.settings.abbrevModalTitle(
+        locale.settings.abbrevLanguageName(this.modalLang),
+      );
+    }
 
     // Style controls
     this.themeControl.labelEl.textContent = t["style-theme-label"] ?? "Theme";
@@ -1633,13 +1706,14 @@ export class SettingsDrawerController {
   private openAbbrevModal(): void {
     const st = this.state;
     if (!st) return;
-    const lang = this.getActiveLanguage(st);
+    const lang = this.getAbbrevEditorLanguage(st);
     if (!hasCwAbbreviationCatalog(lang)) return;
 
     const catalog = getCwAbbreviationCatalog(lang);
-    const abbrCfg =
-      st.synced.cwAbbreviationsByLanguage[lang] ??
-      defaultAbbreviationSettingsForLanguage(lang);
+    const abbrCfg = getAbbreviationSettingsForLanguage(
+      st.synced.cwAbbreviationsByLanguage,
+      lang,
+    );
     const disabledSet = new Set(
       normalizeDisabledAbbreviationIds(abbrCfg.disabledIds, lang),
     );
@@ -1665,6 +1739,12 @@ export class SettingsDrawerController {
     this.modalBoxes = boxes;
     this.el.abbrevList.replaceChildren(...items);
     this.el.abbrevList.scrollTop = 0;
+    if (this.el.abbrevModalTitle) {
+      this.el.abbrevModalTitle.textContent =
+        this.currentLocale.settings.abbrevModalTitle(
+          this.currentLocale.settings.abbrevLanguageName(lang),
+        );
+    }
     this.updateAbbrevModalCount();
 
     this.el.abbrevBackdrop.hidden = false;
@@ -1701,14 +1781,16 @@ export class SettingsDrawerController {
     this.dismissAbbrevModal();
 
     if (st) {
-      const current =
-        st.synced.cwAbbreviationsByLanguage[lang] ??
-        defaultAbbreviationSettingsForLanguage(lang);
+      const current = getAbbreviationSettingsForLanguage(
+        st.synced.cwAbbreviationsByLanguage,
+        lang,
+      );
       this.cb.onSyncedChange({
-        cwAbbreviationsByLanguage: {
-          ...st.synced.cwAbbreviationsByLanguage,
-          [lang]: { enabled: current.enabled, disabledIds: nextDisabled },
-        },
+        cwAbbreviationsByLanguage: withAbbreviationSettingsForLanguage(
+          st.synced.cwAbbreviationsByLanguage,
+          lang,
+          { enabled: current.enabled, disabledIds: nextDisabled },
+        ),
       });
     }
     this.cwAbbrevConfigureBtn.focus();

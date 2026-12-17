@@ -135,6 +135,7 @@ function createControllerHarness() {
       } as Record<SettingsTabId, HTMLElement>,
       abbrevBackdrop: document.getElementById("cw-abbreviations-backdrop") as HTMLElement,
       abbrevModal: document.getElementById("cw-abbreviations-modal") as HTMLElement,
+      abbrevModalTitle: document.getElementById("cw-abbreviations-modal-title") as HTMLElement,
       abbrevModalCount: document.getElementById("cw-abbreviations-modal-count") as HTMLElement,
       abbrevSelectAllBtn: document.getElementById("cw-abbreviations-select-all-btn") as HTMLButtonElement,
       abbrevSelectNoneBtn: document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement,
@@ -666,4 +667,105 @@ test("wcag_controls: SettingsDrawerController shows edition selector for >=2 ali
   controller.selectTab("text");
   const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
   assert.match(cfgBtn.textContent ?? "", /^Configure \(\d+\/\d+\)$/);
+});
+
+test("wcag_controls: CW Abbreviations selector lets user switch languages while defaulting to documentLanguage and normalizing keys", () => {
+  const { document, controller, syncedPatches } = createControllerHarness();
+  const device = createDefaultDeviceSettings("", "es");
+  const synced = createDefaultSyncedSettings();
+
+  controller.open(
+    {
+      device,
+      synced,
+      thread: null,
+      activePlugin: null,
+      swStatusLabel: "Active",
+      documentLanguage: "en-US",
+    },
+    "text",
+  );
+
+  const langSelect = document.getElementById("set-cw-abbr-lang") as HTMLSelectElement;
+  const cfgBtn = document.getElementById("cw-abbreviations-configure-btn") as HTMLButtonElement;
+  const modalTitle = document.getElementById("cw-abbreviations-modal-title") as HTMLElement;
+  const doneBtn = document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement;
+  const abbrevLine = document.querySelector(".setting-abbrev-line") as HTMLElement;
+  assert.ok(abbrevLine);
+  assert.ok(abbrevLine.contains(document.getElementById("set-cw-abbr-lang-enabled")));
+  assert.ok(abbrevLine.contains(langSelect));
+  assert.ok(abbrevLine.contains(cfgBtn));
+
+  // Defaults to normalized active document language ("en-US" -> "en") even when UI is Spanish.
+  assert.equal(
+    [...langSelect.options].find((o) => o.selected)?.value,
+    "en",
+  );
+  assert.deepEqual(
+    [...langSelect.options].map((o) => [o.value, o.textContent]),
+    [
+      ["en", "Inglés"],
+      ["es", "Español"],
+    ],
+  );
+  assert.equal(cfgBtn.textContent, "Configurar (41/41)");
+
+  cfgBtn.click();
+  assert.equal(modalTitle.textContent, "Abreviaturas CW — Inglés");
+  assert.match(
+    document.getElementById("cw-abbreviations-list")?.textContent ?? "",
+    /ABOUT → ABT/,
+  );
+  doneBtn.click();
+
+  // Switching selector to Spanish lets user browse/configure Spanish abbreviations while viewing English work.
+  for (const opt of langSelect.options) {
+    if (opt.value !== "es") opt.selected = false;
+  }
+  [...langSelect.options].find((o) => o.value === "es")!.selected = true;
+  langSelect.dispatchEvent(new document.defaultView!.Event("change"));
+
+  assert.equal(cfgBtn.textContent, "Configurar (14/14)");
+  cfgBtn.click();
+  assert.equal(modalTitle.textContent, "Abreviaturas CW — Español");
+  assert.match(
+    document.getElementById("cw-abbreviations-list")?.textContent ?? "",
+    /ADIÓS → ADS/,
+  );
+  (document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement).click();
+  doneBtn.click();
+
+  const abbrPatch = syncedPatches[syncedPatches.length - 1]?.["cwAbbreviationsByLanguage"] as
+    | Record<string, { enabled: boolean; disabledIds: string[] }>
+    | undefined;
+  assert.ok(abbrPatch?.["es"]);
+  assert.equal(abbrPatch["es"]!.disabledIds.length, 14);
+
+  // Switching documentLanguage via update() resets the selector to the new document's normalized language.
+  controller.update({
+    device,
+    synced: {
+      ...synced,
+      cwAbbreviationsByLanguage: abbrPatch,
+    },
+    thread: null,
+    activePlugin: null,
+    swStatusLabel: "Active",
+    documentLanguage: "es-MX",
+  });
+  assert.equal(
+    [...langSelect.options].find((o) => o.selected)?.value,
+    "es",
+  );
+  assert.equal(cfgBtn.textContent, "Configurar (0/14)");
+
+  // Toggling enabled while documentLanguage is "es-MX" stores under canonical key "es".
+  const toggleCheck = document.getElementById("set-cw-abbr-lang-enabled") as HTMLInputElement;
+  toggleCheck.checked = true;
+  toggleCheck.dispatchEvent(new document.defaultView!.Event("change"));
+  const togglePatch = syncedPatches[syncedPatches.length - 1]?.["cwAbbreviationsByLanguage"] as
+    | Record<string, { enabled: boolean; disabledIds: string[] }>
+    | undefined;
+  assert.equal(togglePatch?.["es"]?.enabled, true);
+  assert.equal(togglePatch?.["es-MX"], undefined);
 });

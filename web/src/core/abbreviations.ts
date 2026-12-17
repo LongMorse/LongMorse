@@ -89,6 +89,9 @@ export const CW_ABBREVIATION_CATALOG_BY_LANGUAGE: Readonly<
   es: CW_ABBREVIATION_CATALOG_ES,
 });
 
+export const SUPPORTED_CW_ABBREVIATION_LANGUAGES: readonly string[] =
+  Object.freeze(Object.keys(CW_ABBREVIATION_CATALOG_BY_LANGUAGE));
+
 const CW_ABBREVIATION_ID_SET_BY_LANGUAGE: Readonly<
   Record<string, ReadonlySet<string>>
 > = {
@@ -152,6 +155,49 @@ export function defaultAbbreviationSettingsForLanguage(
 ): LanguageCwAbbreviationSettings {
   void language;
   return { enabled: false, disabledIds: [] };
+}
+
+/**
+ * Looks up per-language CW abbreviation settings using the normalized primary
+ * subtag, with fallback to legacy regional-tag entries.
+ */
+export function getAbbreviationSettingsForLanguage(
+  byLanguage: Readonly<Record<string, LanguageCwAbbreviationSettings>>,
+  language: string,
+): LanguageCwAbbreviationSettings {
+  const key = normalizeAbbreviationLanguage(language);
+  if (Object.hasOwn(byLanguage, key)) {
+    return byLanguage[key]!;
+  }
+  if (Object.hasOwn(byLanguage, language)) {
+    return byLanguage[language]!;
+  }
+  for (const [k, v] of Object.entries(byLanguage)) {
+    if (normalizeAbbreviationLanguage(k) === key) {
+      return v;
+    }
+  }
+  return defaultAbbreviationSettingsForLanguage(key);
+}
+
+/**
+ * Returns a copy of `byLanguage` storing `next` under the normalized primary
+ * subtag and pruning any redundant regional alias keys for that language.
+ */
+export function withAbbreviationSettingsForLanguage(
+  byLanguage: Readonly<Record<string, LanguageCwAbbreviationSettings>>,
+  language: string,
+  next: LanguageCwAbbreviationSettings,
+): Record<string, LanguageCwAbbreviationSettings> {
+  const key = normalizeAbbreviationLanguage(language);
+  const result: Record<string, LanguageCwAbbreviationSettings> = {};
+  for (const [k, v] of Object.entries(byLanguage)) {
+    if (normalizeAbbreviationLanguage(k) !== key) {
+      result[k] = v;
+    }
+  }
+  result[key] = next;
+  return result;
 }
 
 /**

@@ -138,6 +138,7 @@ export const ES_LOCALE: AppLocale = {
     "expose-lead-value": "Adelanto al mostrar palabra en ms",
     "auto-advance-max-input": "Máximo de unidades en avance automático",
     "font-size-value": "Tamaño de letra en px",
+    "cw-abbreviations-lang-select": "Idioma de abreviaturas CW",
   },
   staticPlaceholders: {
     "poetry-sep-input": "Espacio entre palabras (vacío)",
@@ -159,6 +160,12 @@ export const ES_LOCALE: AppLocale = {
   settings: {
     configureAbbrevLabel: (enabled, total) =>
       `Configurar (${enabled}/${total})`,
+    abbrevLanguageName: (langCode) => {
+      if (langCode === "en") return "Inglés";
+      if (langCode === "es") return "Español";
+      return langCode.toUpperCase();
+    },
+    abbrevModalTitle: (langName) => `Abreviaturas CW — ${langName}`,
     toneRampCap: (effectiveMs, wpm) =>
       `Limitado a ${effectiveMs} ms (${wpm} WPM)`,
     effectiveWpmCapped: (wpm) =>

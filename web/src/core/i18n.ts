@@ -38,6 +38,8 @@ export interface AppLocale {
   };
   readonly settings: {
     readonly configureAbbrevLabel: (enabled: number, total: number) => string;
+    readonly abbrevLanguageName: (langCode: string) => string;
+    readonly abbrevModalTitle: (langName: string) => string;
     readonly toneRampCap: (effectiveMs: string, wpm: number) => string;
     readonly effectiveWpmCapped: (wpm: number) => string;
     readonly effectiveWpmMatches: (wpm: number) => string;

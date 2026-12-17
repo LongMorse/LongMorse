@@ -3,12 +3,14 @@ import test from "node:test";
 import {
   applySourceWordCase,
   defaultAbbreviationSettingsForLanguage,
+  getAbbreviationSettingsForLanguage,
   getCwAbbreviationCatalog,
   hasCwAbbreviationCatalog,
   normalizeAbbreviationLanguage,
   normalizeDisabledAbbreviationIds,
   resolveSessionAbbreviations,
   transformWordTokenForAbbreviation,
+  withAbbreviationSettingsForLanguage,
 } from "../../src/core/abbreviations.js";
 import {
   detectDefaultLanguage,
@@ -265,6 +267,26 @@ test("abbreviations: en/es catalogs, fallback, and casing preservation", () => {
   const map = resolveSessionAbbreviations(["GOOD:GUD"], () => 0, "en");
   const transformed = transformWordTokenForAbbreviation("Good!", map, false);
   assert.equal(transformed.encodeText, "Gd!");
+
+  // Normalized key lookup & migration for regional BCP-47 tags
+  const legacyByLang = {
+    "es-MX": { enabled: true, disabledIds: ["Y:ES"] },
+  };
+  assert.deepEqual(getAbbreviationSettingsForLanguage(legacyByLang, "es-419"), {
+    enabled: true,
+    disabledIds: ["Y:ES"],
+  });
+  assert.deepEqual(getAbbreviationSettingsForLanguage(legacyByLang, "es"), {
+    enabled: true,
+    disabledIds: ["Y:ES"],
+  });
+  const migrated = withAbbreviationSettingsForLanguage(legacyByLang, "es-ES", {
+    enabled: false,
+    disabledIds: ["POR:P"],
+  });
+  assert.deepEqual(migrated, {
+    es: { enabled: false, disabledIds: ["POR:P"] },
+  });
 });
 
 test("i18n: BCP-47 fallback, LocalizedLabel, locales en & es formatting, and AppError", () => {
