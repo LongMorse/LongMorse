@@ -1,8 +1,8 @@
 // LongMorse Service Worker
-// Caches ONLY the PWA app shell (longmorse-shell-v1) and plugin worker bundles
+// Caches ONLY the PWA app shell (longmorse-shell-<version>) and plugin worker bundles
 // (longmorse-workers) with strict redirect, HTTP-status, and MIME guards.
 
-const SHELL_CACHE = "longmorse-shell-v1";
+const SHELL_CACHE = "longmorse-shell-dev";
 const WORKERS_CACHE = "longmorse-workers";
 
 const SHELL_URLS = [

@@ -3,8 +3,12 @@ FROM docker.io/library/node:26-alpine AS web-builder
 WORKDIR /src
 
 COPY package.json package-lock.json tsconfig.json tsconfig.build.json tsconfig.admin.json ./
+COPY scripts ./scripts
 COPY contracts ./contracts
 COPY web ./web
+
+ARG LONGMORSE_VERSION=dev
+ENV LONGMORSE_VERSION=${LONGMORSE_VERSION}
 
 RUN npm ci && npm run build
 

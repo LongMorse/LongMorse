@@ -34,7 +34,7 @@ Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using e
     export LONGMORSE_TEXT_IMAGE="ghcr.io/<org>/longmorse-text:v1.0.0"
 
     # Or, when building your own release images from checkouts:
-    # podman build -t localhost/longmorse-core:v1.0.0 -f deploy/Containerfile.core .
+    # podman build --build-arg LONGMORSE_VERSION=v1.0.0 -t localhost/longmorse-core:v1.0.0 -f deploy/Containerfile.core .
     # podman build -t localhost/longmorse-text:v1.0.0 -f ../LongMorse-Text/Containerfile ../LongMorse-Text
     ```
 

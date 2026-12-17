@@ -264,6 +264,9 @@ func (s *Server) serveFSFile(w http.ResponseWriter, cleaned, htmlCSP string) err
 		}
 	}
 	w.Header().Set("Content-Type", ct)
+	if cleaned == "sw.js" && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw) //nolint:errcheck // response write errors handled by http.Server
 	return nil

@@ -1,5 +1,7 @@
 .PHONY: build test lint container test-integration hygiene
 
+LONGMORSE_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
 lint:
 	@unformatted=$$(gofmt -l .); \
 	if [ -n "$$unformatted" ]; then \
@@ -21,7 +23,7 @@ test:
 
 build:
 	@if [ -d web/src ]; then \
-		npm run build; \
+		LONGMORSE_VERSION="$(LONGMORSE_VERSION)" npm run build; \
 	fi
 	@if [ -d cmd/longmorse ]; then \
 		CGO_ENABLED=0 go build -o longmorse ./cmd/longmorse; \
@@ -31,7 +33,7 @@ build:
 	fi
 
 container:
-	podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
+	podman build --build-arg LONGMORSE_VERSION="$(LONGMORSE_VERSION)" -t localhost/longmorse-core:local -f deploy/Containerfile.core .
 
 test-integration:
 	@if [ -d tests/integration ]; then \

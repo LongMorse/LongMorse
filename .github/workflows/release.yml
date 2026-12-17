@@ -27,6 +27,8 @@ jobs:
           cache: "npm"
 
       - name: Build client core assets
+        env:
+          LONGMORSE_VERSION: ${{ github.ref_name }}
         run: |
           npm ci
           if [ -d web/src ]; then

@@ -61,6 +61,7 @@ func newTestHarness(t *testing.T, pluginSrv *httptest.Server, plugins []config.P
 
 	staticFS := fstest.MapFS{
 		"index.html": {Data: []byte("<!doctype html><html><body>LongMorse</body></html>")},
+		"sw.js":      {Data: []byte("const SHELL_CACHE = \"longmorse-shell-dev\";\n")},
 		".gitkeep":   {Data: []byte("")},
 	}
 
@@ -481,4 +482,18 @@ func (r *racyLoginUserStore) GetUserByUsername(ctx context.Context, username str
 		return r.onSecondGet()
 	}
 	return r.UserStore.GetUserByUsername(ctx, username)
+}
+
+func TestServiceWorkerNoCache(t *testing.T) {
+	h := newTestHarness(t, nil, nil)
+	rec := doReq(t, h.handler, http.MethodGet, "/sw.js", "", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /sw.js = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("GET /sw.js Content-Type = %q, want javascript", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("GET /sw.js Cache-Control = %q, want %q", cc, "no-cache")
+	}
 }

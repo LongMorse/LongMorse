@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 
 function findSwPath(): string {
@@ -9,6 +10,10 @@ function findSwPath(): string {
   return fs.existsSync(path.join(cwd, "web/sw.js"))
     ? path.join(cwd, "web/sw.js")
     : path.resolve(cwd, "../sw.js");
+}
+
+function findBuildWebScriptPath(): string {
+  return path.resolve(path.dirname(findSwPath()), "../scripts/build-web.mjs");
 }
 
 interface MockResponseInit {
@@ -45,7 +50,10 @@ class MockSwResponse {
   }
 }
 
-function createSwHarness(fetchHandler: (url: string) => MockSwResponse) {
+function createSwHarness(
+  fetchHandler: (url: string) => MockSwResponse,
+  swSourceOverride?: string,
+) {
   const listeners = new Map<string, Array<(ev: unknown) => void>>();
   const store = new Map<string, Map<string, MockSwResponse>>();
 
@@ -87,7 +95,7 @@ function createSwHarness(fetchHandler: (url: string) => MockSwResponse) {
     clients: { claim: async () => {} },
   };
 
-  const code = fs.readFileSync(findSwPath(), "utf8");
+  const code = swSourceOverride ?? fs.readFileSync(findSwPath(), "utf8");
   vm.runInNewContext(code, {
     self,
     caches,
@@ -123,7 +131,7 @@ test("sw_safety: install & activate manage only longmorse-shell-* while preservi
   }
   await waitPromise;
 
-  const shellCache = store.get("longmorse-shell-v1");
+  const shellCache = store.get("longmorse-shell-dev");
   assert.ok(shellCache);
   assert.ok(shellCache.has("./index.html"));
   // Redirected styles.css response must NOT be cached
@@ -197,7 +205,7 @@ test("sw_safety: bypasses auth/api/admin/plugin API routes and rejects redirecte
     );
   }
 
-  // Shell fetch with Cache-Control: no-store or private must NOT be stored in longmorse-shell-v1.
+  // Shell fetch with Cache-Control: no-store or private must NOT be stored in longmorse-shell-dev.
   for (const cc of ["no-store", "public, no-store", "private", 'private="Set-Cookie"']) {
     activeMockResponse = new MockSwResponse({
       status: 200,
@@ -208,7 +216,7 @@ test("sw_safety: bypasses auth/api/admin/plugin API routes and rejects redirecte
     const pathUrl = `https://morse.example/no-cache-test-${encodeURIComponent(cc)}.html`;
     await dispatchFetch(pathUrl);
     assert.equal(
-      store.get("longmorse-shell-v1")?.has(pathUrl) ?? false,
+      store.get("longmorse-shell-dev")?.has(pathUrl) ?? false,
       false,
       `Cache-Control "${cc}" must prevent shell caching`,
     );
@@ -269,4 +277,87 @@ test("sw_safety: SHELL_URLS precaches every compiled JS module from web/src", ()
       `web/sw.js SHELL_URLS is missing compiled module ${jsUrl}`,
     );
   }
+});
+
+test("sw_safety: build-web stamps SHELL_CACHE version and activation prunes old stamped caches", async () => {
+  const buildWeb = (await import(
+    pathToFileURL(findBuildWebScriptPath()).href
+  )) as {
+    sanitizeShellVersion: (raw: string) => string;
+    resolveShellVersion: (opts?: {
+      envVersion?: string;
+      execGit?: () => string;
+    }) => string;
+    stampServiceWorker: (swSource: string, version: string) => string;
+  };
+
+  assert.equal(
+    buildWeb.resolveShellVersion({ envVersion: "v0.1.0-beta.1" }),
+    "v0.1.0-beta.1",
+  );
+  assert.equal(
+    buildWeb.resolveShellVersion({
+      envVersion: "",
+      execGit: () => "cfd6124-dirty\n",
+    }),
+    "cfd6124-dirty",
+  );
+  assert.equal(
+    buildWeb.resolveShellVersion({
+      envVersion: "",
+      execGit: () => {
+        throw new Error("no git");
+      },
+    }),
+    "dev",
+  );
+  assert.equal(buildWeb.sanitizeShellVersion(" v1.0 / bad! "), "v1.0-bad");
+  assert.throws(
+    () => buildWeb.stampServiceWorker("console.log('missing');", "v1"),
+    /SHELL_CACHE/,
+  );
+
+  const rawSw = fs.readFileSync(findSwPath(), "utf8");
+  const stampedSw = buildWeb.stampServiceWorker(rawSw, "v0.1.0-beta.1");
+  assert.match(
+    stampedSw,
+    /^const SHELL_CACHE = "longmorse-shell-v0\.1\.0-beta\.1";$/m,
+  );
+
+  const { listeners, store } = createSwHarness(
+    () => new MockSwResponse({ status: 200 }),
+    stampedSw,
+  );
+  store.set("longmorse-shell-v1", new Map());
+  store.set("longmorse-shell-cfd6124-dirty", new Map());
+  store.set(
+    "longmorse-workers",
+    new Map([["/plugins/p/worker.js", new MockSwResponse()]]),
+  );
+
+  let waitPromise: Promise<unknown> | undefined;
+  for (const fn of listeners.get("install") ?? []) {
+    fn({
+      waitUntil: (p: Promise<unknown>) => {
+        waitPromise = p;
+      },
+    });
+  }
+  await waitPromise;
+  assert.ok(store.has("longmorse-shell-v0.1.0-beta.1"));
+
+  let actPromise: Promise<unknown> | undefined;
+  for (const fn of listeners.get("activate") ?? []) {
+    fn({
+      waitUntil: (p: Promise<unknown>) => {
+        actPromise = p;
+      },
+    });
+  }
+  await actPromise;
+
+  assert.equal(store.has("longmorse-shell-v1"), false);
+  assert.equal(store.has("longmorse-shell-cfd6124-dirty"), false);
+  assert.equal(store.has("longmorse-shell-v0.1.0-beta.1"), true);
+  assert.equal(store.has("longmorse-workers"), true);
 });

@@ -13,9 +13,10 @@ Run the container from a **separate runtime directory** outside the repository s
 1.  **Build the local `longmorse-core` and `longmorse-text` container images:**
     From the `LongMorse` repository root (assuming `LongMorse-Text` is checked out alongside `LongMorse`):
     ```sh
-    podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
+    make container
     make -C ../LongMorse-Text container
     ```
+    *(Or pass `--build-arg LONGMORSE_VERSION="$(git describe --tags --always --dirty)"` directly to `podman build` so the Service Worker stamps the git version into its shell cache.)*
 
 2.  **Create an external runtime directory and copy the starter files:**
     [podman-compose.yml](../../deploy/podman-compose.yml) and [plugins.json](../../deploy/examples/plugins.json) already wire `longmorse-text` on `longmorse_internal` with `LONGMORSE_PLUGIN_URL_ALLOWLIST` configured:
@@ -53,8 +54,8 @@ After making code or frontend changes:
 
 1.  **Rebuild the modified `:local` image(s) from the repository root:**
     ```sh
-    podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
-    podman build -t localhost/longmorse-text:local -f ../LongMorse-Text/Containerfile ../LongMorse-Text
+    make container
+    make -C ../LongMorse-Text container
     ```
 2.  **Force Compose to recreate the updated service(s) from the newly built images:**
     ```sh

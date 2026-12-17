@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck:contracts": "tsc --noEmit",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.build.json --noEmit && tsc -p tsconfig.admin.json --noEmit",
-    "build": "node -e \"const fs=require('node:fs');for(const p of ['web/dist/js','web/dist/admin','web/dist/icons','web/dist/index.html','web/dist/styles.css','web/dist/manifest.webmanifest','web/dist/sw.js']){fs.rmSync(p,{recursive:true,force:true});}\" && tsc -p tsconfig.build.json && tsc -p tsconfig.admin.json && node -e \"const fs=require('node:fs');const path=require('node:path');fs.mkdirSync('web/dist/admin',{recursive:true});for(const f of ['index.html','styles.css','manifest.webmanifest','sw.js']){const s=path.join('web',f);if(fs.existsSync(s))fs.copyFileSync(s,path.join('web/dist',f));}for(const f of ['index.html','admin.css']){const s=path.join('web/admin',f);if(fs.existsSync(s))fs.copyFileSync(s,path.join('web/dist/admin',f));}if(fs.existsSync('web/icons'))fs.cpSync('web/icons','web/dist/icons',{recursive:true});\"",
+    "build": "node scripts/build-web.mjs --clean && tsc -p tsconfig.build.json && tsc -p tsconfig.admin.json && node scripts/build-web.mjs --copy",
     "test": "tsc && node --import ./dist-test/web/test/helpers/offline-guard.js --test \"dist-test/**/*.test.js\"",
     "test:coverage": "tsc && node --import ./dist-test/web/test/helpers/offline-guard.js --test --experimental-test-coverage --test-coverage-include=\"dist-test/web/src/**/*.js\" --test-coverage-include=\"dist-test/web/admin/**/*.js\" \"dist-test/**/*.test.js\"",
     "test:integration": "node --test tests/integration/offline_sync_e2e.test.ts"
