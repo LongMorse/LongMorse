@@ -14,7 +14,7 @@ import {
   SettingsDrawerController,
   type SettingsTabId,
 } from "../../src/ui/settings_drawer.js";
-import { ThreadsModalController } from "../../src/ui/threads_modal.js";
+import { makeWorkKey, ThreadsModalController } from "../../src/ui/threads_modal.js";
 
 function findWebRoot(): string {
   const cwd = process.cwd();
@@ -350,6 +350,25 @@ test("wcag_controls: ThreadsModalController displays conflict banner, Current wo
   assert.ok(currentHtml.includes("Ed-A"));
   assert.ok(currentHtml.includes("Ed-B"));
   assert.equal(document.getElementById("threads-other-list")!.innerHTML.includes("Thread t4"), false);
+
+  // Composite work keys prevent cross-source workId collisions while keeping legacy bare workId compatible.
+  modal.update({
+    records: [
+      makeRec("t1", "w1", "Odyssey (Src A)", "src-a"),
+      makeRec("t2", "w1", "Genesis (Src B)", "src-b"),
+    ],
+    activeThreadId: "t1",
+    downloadedWorkIds: new Set([makeWorkKey("src-a", "w1")]),
+    plugins: [
+      { id: "src-a", displayName: "Source A", status: "ready" },
+      { id: "src-b", displayName: "Source B", status: "ready" },
+    ],
+    sourceNames: { "src-a": "Source A", "src-b": "Source B" },
+  });
+  const t2CardHtml =
+    document.querySelector('[data-thread-id="t2"]')?.innerHTML ?? "";
+  assert.equal(t2CardHtml.includes("Switch"), false);
+  assert.ok(t2CardHtml.includes("Add Genesis (Src B)"));
 });
 
 test("wcag_controls: thread settings remain visible when thread is null and CW Abbreviations open in a second modal", () => {

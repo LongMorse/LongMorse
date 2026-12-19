@@ -1,0 +1,825 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
+import { parseHTML } from "linkedom";
+import { LongMorseHttpClient } from "../../src/adapters/http_client.js";
+import { LongMorseIDB, openLongMorseDB } from "../../src/adapters/idb.js";
+import {
+  createDefaultDeviceSettings,
+  createDefaultListeningThread,
+} from "../../src/core/storage.js";
+import type {
+  BootstrapPlugin,
+  CatalogNodeRecord,
+  LibraryWorkRecord,
+  LongMorseDocument,
+  PluginCapabilities,
+  ThreadRecord,
+  WorkOutlineResponse,
+} from "../../src/core/types.js";
+import {
+  LongMorseApp,
+  planActiveThreadHydration,
+} from "../../src/ui/app.js";
+
+function findWebRoot(): string {
+  const cwd = process.cwd();
+  return fs.existsSync(path.join(cwd, "web/index.html"))
+    ? path.join(cwd, "web")
+    : path.resolve(cwd, "..");
+}
+
+function loadAppDom(): Document {
+  const html = fs.readFileSync(path.join(findWebRoot(), "index.html"), "utf8");
+  const { document, window } = parseHTML(html);
+  const proto = (window as unknown as { HTMLElement?: { prototype: Record<string, unknown> } })
+    .HTMLElement?.prototype;
+  if (proto && typeof proto["focus"] !== "function") {
+    proto["focus"] = () => {};
+  }
+  return document;
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 2000,
+): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("Timed out waiting for async UI update.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function makeCapabilities(
+  overrides: Partial<PluginCapabilities> = {},
+): PluginCapabilities {
+  return {
+    browse: false,
+    search: false,
+    localExtensions: [],
+    userCleanup: false,
+    ...overrides,
+  };
+}
+
+function makeDoc(
+  pluginId: string,
+  unitId: string,
+  text: string,
+  title = `Unit ${unitId}`,
+): LongMorseDocument {
+  return {
+    schemaVersion: 1,
+    pluginId,
+    unitId,
+    parserVersion: 1,
+    language: "en",
+    title,
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [{ kind: "text", text }],
+      },
+    ],
+    warnings: [],
+  };
+}
+
+function makeThread(params: {
+  id: string;
+  pluginId: string;
+  workId: string;
+  workTitle: string;
+  workRef?: string;
+  unitId: string;
+  pluginRef: string;
+  tokenIndex: number;
+  origin?: "remote" | "local";
+}): ThreadRecord {
+  return {
+    id: params.id,
+    currentThread: createDefaultListeningThread({
+      id: params.id,
+      name: params.workTitle,
+      pluginId: params.pluginId,
+      workId: params.workId,
+      workTitle: params.workTitle,
+      ...(params.workRef ? { workRef: params.workRef } : {}),
+      pluginRef: params.pluginRef,
+      unitId: params.unitId,
+      tokenIndex: params.tokenIndex,
+      lastUsedAt: "2026-01-01T00:00:00.000Z",
+    }),
+    lastSyncedRevision: 1,
+    lastSyncedSnapshot: null,
+    syncedOwnerUserId: null,
+    conflictOfThreadId: null,
+    origin: params.origin ?? "remote",
+  };
+}
+
+function resetIdbFactory(): void {
+  Object.defineProperty(globalThis, "indexedDB", {
+    value: new IDBFactory(),
+    writable: true,
+    configurable: true,
+  });
+}
+
+function stubOnline(online: boolean): () => void {
+  const prevDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis.navigator ?? {},
+    "onLine",
+  );
+  Object.defineProperty(globalThis.navigator, "onLine", {
+    value: online,
+    writable: true,
+    configurable: true,
+  });
+  return () => {
+    if (prevDescriptor) {
+      Object.defineProperty(globalThis.navigator, "onLine", prevDescriptor);
+    } else {
+      delete (globalThis.navigator as unknown as Record<string, unknown>)["onLine"];
+    }
+  };
+}
+
+test("planActiveThreadHydration covers fetch, anti-resurrection, offline, local, and workOutline cases", () => {
+  const remoteRec = makeThread({
+    id: "t-remote",
+    pluginId: "src-b",
+    workId: "work-b",
+    workTitle: "Genesis",
+    workRef: "work-ref-b",
+    unitId: "gen-1",
+    pluginRef: "unit-ref-gen-1",
+    tokenIndex: 2,
+  });
+  const outlinePlugin: BootstrapPlugin = {
+    id: "src-b",
+    displayName: "Source B",
+    status: "ready",
+    capabilities: makeCapabilities({ workOutline: true }),
+  };
+  const plainPlugin: BootstrapPlugin = {
+    id: "src-a",
+    displayName: "Source A",
+    status: "ready",
+  };
+  const libWork: LibraryWorkRecord = {
+    pluginId: "src-b",
+    workId: "work-b",
+    workTitle: "Genesis",
+    workRef: "lib-work-ref",
+    origin: "remote",
+    acquisition: "on-demand",
+    topBarNavDepth: 1,
+    addedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const unitNode: CatalogNodeRecord = {
+    pluginId: "src-b",
+    nodeId: "work-b:gen-1",
+    workId: "work-b",
+    workTitle: "Genesis",
+    parentId: null,
+    kind: "unit",
+    title: "Chapter 1",
+    unitId: "gen-1",
+    pluginRef: "catalog-unit-ref",
+    orderIndex: 4,
+    origin: "remote",
+  };
+
+  assert.equal(
+    planActiveThreadHydration({
+      record: remoteRec,
+      allowRemoteFetch: false,
+      requireInLibrary: false,
+      online: true,
+      plugin: outlinePlugin,
+      libraryWork: libWork,
+      knownUnit: unitNode,
+    }).shouldFetch,
+    false,
+  );
+
+  // Deleted work on boot (requireInLibrary=true, libraryWork=undefined) must not resurrect.
+  const bootRemoved = planActiveThreadHydration({
+    record: remoteRec,
+    allowRemoteFetch: true,
+    requireInLibrary: true,
+    online: true,
+    plugin: outlinePlugin,
+    libraryWork: undefined,
+    knownUnit: undefined,
+  });
+  assert.equal(bootRemoved.shouldFetch, false);
+  assert.equal(bootRemoved.unavailableReason, undefined);
+
+  // Switching explicitly to a workOutline thread whose work is not in library fetches outline + unit via pluginRef.
+  const explicitOutline = planActiveThreadHydration({
+    record: remoteRec,
+    allowRemoteFetch: true,
+    requireInLibrary: false,
+    online: true,
+    plugin: outlinePlugin,
+    libraryWork: undefined,
+    knownUnit: undefined,
+  });
+  assert.equal(explicitOutline.shouldFetch, true);
+  assert.equal(explicitOutline.needOutline, true);
+  assert.equal(explicitOutline.workRef, "work-ref-b");
+  assert.equal(explicitOutline.targetRef, "unit-ref-gen-1");
+
+  // Local origin missing file gives unavailableReason without network fetch.
+  const localPlan = planActiveThreadHydration({
+    record: makeThread({
+      id: "t-local",
+      pluginId: "src-a",
+      workId: "local:1",
+      workTitle: "Local",
+      unitId: "u1",
+      pluginRef: "u1",
+      tokenIndex: 0,
+      origin: "local",
+    }),
+    allowRemoteFetch: true,
+    requireInLibrary: false,
+    online: true,
+    plugin: plainPlugin,
+    libraryWork: undefined,
+    knownUnit: undefined,
+  });
+  assert.equal(localPlan.shouldFetch, false);
+  assert.ok(localPlan.unavailableReason);
+
+  // Offline & unavailable plugin cases surface reasons.
+  assert.ok(
+    planActiveThreadHydration({
+      record: remoteRec,
+      allowRemoteFetch: true,
+      requireInLibrary: false,
+      online: false,
+      plugin: outlinePlugin,
+      libraryWork: libWork,
+      knownUnit: unitNode,
+    }).unavailableReason,
+  );
+  assert.ok(
+    planActiveThreadHydration({
+      record: remoteRec,
+      allowRemoteFetch: true,
+      requireInLibrary: false,
+      online: true,
+      plugin: { id: "src-b", displayName: "B", status: "unavailable" },
+      libraryWork: libWork,
+      knownUnit: unitNode,
+    }).unavailableReason,
+  );
+});
+
+test("Bug #22: switching to an uncached thread from another source fetches its unit and restores position", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const docA = makeDoc("src-a", "unit-a1", "Alpha bravo charlie delta.", "Chapter A1");
+    const docB = makeDoc("src-b", "unit-b1", "One two three four five.", "Genesis 1");
+
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-a",
+    });
+    const libWorkA: LibraryWorkRecord = {
+      pluginId: "src-a",
+      workId: "work-a",
+      workTitle: "Work A",
+      workRef: "work-a",
+      origin: "remote",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const nodeA: CatalogNodeRecord = {
+      pluginId: "src-a",
+      nodeId: "work-a:unit-a1",
+      workId: "work-a",
+      workTitle: "Work A",
+      parentId: null,
+      kind: "unit",
+      title: "Chapter A1",
+      unitId: "unit-a1",
+      pluginRef: "unit-a1",
+      orderIndex: 0,
+      origin: "remote",
+    };
+    await idb.stageDocument("imp-a", docA, "work-a", "remote");
+    await idb.promoteImportStaging("imp-a", [nodeA], libWorkA);
+
+    // Source B is an on-demand work already in Library, with catalog node cached,
+    // but unit-b1 document is NOT yet in STORE_DOCUMENTS.
+    await idb.putWorkOutline(
+      {
+        pluginId: "src-b",
+        workId: "work-b",
+        workTitle: "Bible",
+        workRef: "bible",
+        origin: "remote",
+        acquisition: "on-demand",
+        topBarNavDepth: 1,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      },
+      [
+        {
+          pluginId: "src-b",
+          nodeId: "work-b:unit-b1",
+          workId: "work-b",
+          workTitle: "Bible",
+          parentId: null,
+          kind: "unit",
+          title: "Genesis 1",
+          unitId: "unit-b1",
+          pluginRef: "bible/gen-1",
+          orderIndex: 0,
+          origin: "remote",
+        },
+      ],
+    );
+    await idb.saveThread(
+      makeThread({
+        id: "t-a",
+        pluginId: "src-a",
+        workId: "work-a",
+        workTitle: "Work A",
+        unitId: "unit-a1",
+        pluginRef: "unit-a1",
+        tokenIndex: 1,
+      }),
+    );
+    await idb.saveThread(
+      makeThread({
+        id: "t-b",
+        pluginId: "src-b",
+        workId: "work-b",
+        workTitle: "Bible",
+        workRef: "bible",
+        unitId: "unit-b1",
+        pluginRef: "bible/gen-1",
+        tokenIndex: 2,
+      }),
+    );
+    idb.close();
+
+    const fetchedPaths: string[] = [];
+    const plugins: BootstrapPlugin[] = [
+      { id: "src-a", displayName: "Source A", status: "ready" },
+      {
+        id: "src-b",
+        displayName: "Source B",
+        status: "ready",
+        capabilities: makeCapabilities({ workOutline: true }),
+      },
+    ];
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        fetchedPaths.push(url);
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: plugins,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/plugins/src-b/api/content/bible/gen-1")) {
+          return new Response(JSON.stringify(docB), {
+            status: 200,
+            headers: { "Content-Type": "application/vnd.longmorse.doc+json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    assert.equal(document.getElementById("empty-state")!.hidden, true);
+    assert.ok(
+      document.getElementById("transcript-content")!.textContent!.includes("Alpha"),
+    );
+
+    // Open Threads modal and switch to Source B's uncached thread.
+    (document.getElementById("threads-btn") as HTMLButtonElement).click();
+    const cardB = document.querySelector('#threads-other-list [data-thread-id="t-b"]');
+    assert.ok(cardB, "expected t-b card in threads modal");
+    const switchBtn = [...cardB.querySelectorAll("button")].find(
+      (b) => b.textContent === "Switch",
+    );
+    assert.ok(switchBtn, "expected Switch button on t-b");
+    switchBtn.click();
+
+    await waitForCondition(() =>
+      document.getElementById("transcript-content")!.textContent!.includes("One"),
+    );
+
+    assert.ok(
+      fetchedPaths.some((p) => p.startsWith("/plugins/src-b/api/content/bible/gen-1")),
+    );
+    assert.equal(document.getElementById("empty-state")!.hidden, true);
+    assert.equal(document.getElementById("error-banner")!.hidden, true);
+    assert.ok(
+      document.getElementById("location-label")!.textContent!.includes("Bible"),
+    );
+    assert.equal(
+      document.getElementById("transcript-content")!.querySelectorAll(".word-token").length,
+      2,
+      "should reveal previously heard tokens 0..1 at tokenIndex 2",
+    );
+    assert.notEqual(
+      document.getElementById("time-progress")!.textContent,
+      "00:00 / 00:00 (0%)",
+    );
+  } finally {
+    restoreOnline();
+  }
+});
+
+test("Bug #22 reload: booting with active uncached Library work hydrates unit and preserves tokenIndex", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const docB = makeDoc("src-b", "unit-b1", "One two three four five.", "Genesis 1");
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-b",
+    });
+    await idb.putWorkOutline(
+      {
+        pluginId: "src-b",
+        workId: "work-b",
+        workTitle: "Bible",
+        workRef: "bible",
+        origin: "remote",
+        acquisition: "on-demand",
+        topBarNavDepth: 1,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      },
+      [
+        {
+          pluginId: "src-b",
+          nodeId: "work-b:unit-b1",
+          workId: "work-b",
+          workTitle: "Bible",
+          parentId: null,
+          kind: "unit",
+          title: "Genesis 1",
+          unitId: "unit-b1",
+          pluginRef: "bible/gen-1",
+          orderIndex: 0,
+          origin: "remote",
+        },
+      ],
+    );
+    await idb.saveThread(
+      makeThread({
+        id: "t-b",
+        pluginId: "src-b",
+        workId: "work-b",
+        workTitle: "Bible",
+        workRef: "bible",
+        unitId: "unit-b1",
+        pluginRef: "bible/gen-1",
+        tokenIndex: 2,
+      }),
+    );
+    idb.close();
+
+    const outlineResp: WorkOutlineResponse = {
+      workId: "work-b",
+      workTitle: "Bible",
+      nodes: [
+        {
+          nodeId: "work-b:unit-b1",
+          kind: "unit",
+          title: "Genesis 1",
+          workId: "work-b",
+          workTitle: "Bible",
+          unitId: "unit-b1",
+          pluginRef: "bible/gen-1",
+        },
+      ],
+    };
+
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [
+                {
+                  id: "src-b",
+                  displayName: "Source B",
+                  status: "ready",
+                  capabilities: makeCapabilities({ workOutline: true }),
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/plugins/src-b/api/outline/")) {
+          return new Response(JSON.stringify(outlineResp), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.startsWith("/plugins/src-b/api/content/bible/gen-1")) {
+          return new Response(JSON.stringify(docB), {
+            status: 200,
+            headers: { "Content-Type": "application/vnd.longmorse.doc+json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    assert.equal(document.getElementById("empty-state")!.hidden, true);
+    assert.equal(
+      document.getElementById("transcript-content")!.querySelectorAll(".word-token").length,
+      2,
+    );
+    assert.notEqual(
+      document.getElementById("time-progress")!.textContent,
+      "00:00 / 00:00 (0%)",
+    );
+  } finally {
+    restoreOnline();
+  }
+});
+
+test("Anti-resurrection and footer reset: deleted Library work does not auto-download and resets progress", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-deleted",
+    });
+    // Thread exists, but work is NOT in libraryWorks.
+    await idb.saveThread(
+      makeThread({
+        id: "t-deleted",
+        pluginId: "src-b",
+        workId: "work-deleted",
+        workTitle: "Removed Book",
+        unitId: "u1",
+        pluginRef: "u1",
+        tokenIndex: 3,
+      }),
+    );
+    idb.close();
+
+    const contentFetches: string[] = [];
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [
+                { id: "src-b", displayName: "Source B", status: "ready" },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        contentFetches.push(url);
+        return new Response("Unexpected fetch", { status: 500 });
+      },
+    });
+
+    const document = loadAppDom();
+    document.getElementById("time-progress")!.textContent = "00:12 / 01:00 (20%)";
+    document.getElementById("sentence-progress")!.textContent = "Sentence 2 / 5";
+
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    assert.deepEqual(contentFetches, []);
+    assert.equal(document.getElementById("empty-state")!.hidden, false);
+    assert.equal(document.getElementById("error-banner")!.hidden, true);
+    assert.equal(
+      document.getElementById("time-progress")!.textContent,
+      "00:00 / 00:00 (0%)",
+    );
+    assert.equal(
+      document.getElementById("sentence-progress")!.textContent,
+      "Sentence 0 / 0",
+    );
+  } finally {
+    restoreOnline();
+  }
+});
+
+test("Failure + Retry: failed thread switch shows error banner, resets progress, and Retry recovers", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const docA = makeDoc("src-a", "unit-a1", "Alpha bravo charlie.", "Chapter A1");
+    const docB = makeDoc("src-b", "unit-b1", "Recovered text unit.", "Chapter B1");
+
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-a",
+    });
+    const libWorkA: LibraryWorkRecord = {
+      pluginId: "src-a",
+      workId: "work-a",
+      workTitle: "Work A",
+      workRef: "work-a",
+      origin: "remote",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const nodeA: CatalogNodeRecord = {
+      pluginId: "src-a",
+      nodeId: "work-a:unit-a1",
+      workId: "work-a",
+      workTitle: "Work A",
+      parentId: null,
+      kind: "unit",
+      title: "Chapter A1",
+      unitId: "unit-a1",
+      pluginRef: "unit-a1",
+      orderIndex: 0,
+      origin: "remote",
+    };
+    await idb.stageDocument("imp-a", docA, "work-a", "remote");
+    await idb.promoteImportStaging("imp-a", [nodeA], libWorkA);
+
+    await idb.putWorkOutline(
+      {
+        pluginId: "src-b",
+        workId: "work-b",
+        workTitle: "Work B",
+        workRef: "work-b",
+        origin: "remote",
+        acquisition: "download",
+        topBarNavDepth: 1,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      },
+      [
+        {
+          pluginId: "src-b",
+          nodeId: "work-b:unit-b1",
+          workId: "work-b",
+          workTitle: "Work B",
+          parentId: null,
+          kind: "unit",
+          title: "Chapter B1",
+          unitId: "unit-b1",
+          pluginRef: "unit-b1",
+          orderIndex: 0,
+          origin: "remote",
+        },
+      ],
+    );
+    await idb.saveThread(
+      makeThread({
+        id: "t-a",
+        pluginId: "src-a",
+        workId: "work-a",
+        workTitle: "Work A",
+        unitId: "unit-a1",
+        pluginRef: "unit-a1",
+        tokenIndex: 1,
+      }),
+    );
+    await idb.saveThread(
+      makeThread({
+        id: "t-b",
+        pluginId: "src-b",
+        workId: "work-b",
+        workTitle: "Work B",
+        unitId: "unit-b1",
+        pluginRef: "unit-b1",
+        tokenIndex: 1,
+      }),
+    );
+    idb.close();
+
+    let shouldFailContent = true;
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [
+                { id: "src-a", displayName: "Source A", status: "ready" },
+                { id: "src-b", displayName: "Source B", status: "ready" },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/plugins/src-b/api/content/")) {
+          if (shouldFailContent) {
+            return new Response(
+              JSON.stringify({
+                error: { code: "upstream_down", message: "Source temporarily down" },
+              }),
+              { status: 503, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(JSON.stringify(docB), {
+            status: 200,
+            headers: { "Content-Type": "application/vnd.longmorse.doc+json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    await app.init();
+    assert.notEqual(
+      document.getElementById("time-progress")!.textContent,
+      "00:00 / 00:00 (0%)",
+    );
+
+    // Switch to t-b while source fails.
+    (document.getElementById("threads-btn") as HTMLButtonElement).click();
+    const cardB = document.querySelector('#threads-other-list [data-thread-id="t-b"]');
+    const switchBtn = [...cardB!.querySelectorAll("button")].find(
+      (b) => b.textContent === "Switch",
+    )!;
+    switchBtn.click();
+
+    await waitForCondition(() => !document.getElementById("error-banner")!.hidden);
+    assert.ok(
+      document
+        .getElementById("error-message")!
+        .textContent!.includes("Source temporarily down"),
+    );
+    assert.equal(document.getElementById("empty-state")!.hidden, false);
+    assert.equal(
+      document.getElementById("time-progress")!.textContent,
+      "00:00 / 00:00 (0%)",
+    );
+    assert.equal(
+      document.getElementById("sentence-progress")!.textContent,
+      "Sentence 0 / 0",
+    );
+
+    // Recover source and click Retry.
+    shouldFailContent = false;
+    (document.getElementById("retry-btn") as HTMLButtonElement).click();
+
+    await waitForCondition(() =>
+      document.getElementById("transcript-content")!.textContent!.includes("Recovered"),
+    );
+    assert.equal(document.getElementById("error-banner")!.hidden, true);
+    assert.equal(document.getElementById("empty-state")!.hidden, true);
+  } finally {
+    restoreOnline();
+  }
+});

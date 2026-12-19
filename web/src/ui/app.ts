@@ -138,7 +138,100 @@ import { NavDrawerController } from "./drawer_nav.js";
 import { LocationPickerController } from "./location_picker.js";
 import { PlayerView } from "./player_view.js";
 import { SettingsDrawerController } from "./settings_drawer.js";
-import { ThreadsModalController } from "./threads_modal.js";
+import {
+  makeWorkKey,
+  ThreadsModalController,
+  type ThreadsModalOpenData,
+} from "./threads_modal.js";
+
+export interface LoadActiveThreadDocumentOptions {
+  allowRemoteFetch?: boolean;
+  requireInLibrary?: boolean;
+}
+
+export interface ActiveThreadHydrationInput {
+  record: ThreadRecord;
+  allowRemoteFetch: boolean;
+  requireInLibrary: boolean;
+  online: boolean;
+  plugin: BootstrapPlugin | undefined;
+  libraryWork: LibraryWorkRecord | undefined;
+  knownUnit: CatalogNodeRecord | undefined;
+}
+
+export interface ActiveThreadHydrationPlan {
+  shouldFetch: boolean;
+  needOutline: boolean;
+  workRef: string;
+  targetRef: string;
+  unitTitle: string;
+  orderIndex?: number;
+  unavailableReason?: string;
+}
+
+/**
+ * Decides whether and how to fetch an uncached active thread's unit document
+ * without resurrecting removed works or failing silently when unavailable.
+ */
+export function planActiveThreadHydration(
+  input: ActiveThreadHydrationInput,
+): ActiveThreadHydrationPlan {
+  const {
+    record,
+    allowRemoteFetch,
+    requireInLibrary,
+    online,
+    plugin,
+    libraryWork,
+    knownUnit,
+  } = input;
+  const t = record.currentThread;
+  const defaultTitle = knownUnit?.title || t.unitId;
+  const isWorkOutline = Boolean(plugin?.capabilities?.workOutline);
+  const workRef = libraryWork?.workRef || t.workRef || t.workId;
+  const targetRef = isWorkOutline
+    ? knownUnit?.pluginRef || t.pluginRef || t.unitId
+    : knownUnit?.pluginRef || t.pluginRef || t.workRef || t.unitId;
+  const base: ActiveThreadHydrationPlan = {
+    shouldFetch: false,
+    needOutline: false,
+    workRef,
+    targetRef,
+    unitTitle: defaultTitle,
+    ...(knownUnit ? { orderIndex: knownUnit.orderIndex } : {}),
+  };
+
+  if (!allowRemoteFetch) {
+    return base;
+  }
+  if (requireInLibrary && !libraryWork) {
+    // Work was removed from (or never added to) Library on this device: do not resurrect it on reload.
+    return base;
+  }
+  if (record.origin === "local") {
+    return {
+      ...base,
+      unavailableReason: "Local file is not available on this device.",
+    };
+  }
+  if (!online) {
+    return {
+      ...base,
+      unavailableReason: "Offline — this section is not cached locally.",
+    };
+  }
+  if (!plugin || plugin.status !== "ready") {
+    return {
+      ...base,
+      unavailableReason: "Source is currently unavailable.",
+    };
+  }
+  return {
+    ...base,
+    shouldFetch: true,
+    needOutline: isWorkOutline && !libraryWork,
+  };
+}
 
 export interface StartPlayingOptions {
   includeIdleLeadIn?: boolean;
@@ -394,7 +487,6 @@ function generateId(prefix: string): string {
 
 export class LongMorseApp {
   private idb!: LongMorseIDB;
-  private readonly http = new LongMorseHttpClient();
   private deviceSettings!: DeviceSettings;
   private syncedSettingsRec!: SyncedSettingsRecord;
   private sessionMeta: SessionMeta = { lastSignedInUser: null };
@@ -428,7 +520,10 @@ export class LongMorseApp {
   private readonly threadsModal: ThreadsModalController;
   private readonly locationPicker: LocationPickerController;
 
-  constructor(private readonly doc: Document = document) {
+  constructor(
+    private readonly doc: Document = document,
+    private readonly http: LongMorseHttpClient = new LongMorseHttpClient(),
+  ) {
     this.playerView = new PlayerView(
       {
         viewport: byId(doc, "transcript-viewport"),
@@ -750,8 +845,7 @@ export class LongMorseApp {
       this.playerView.showAuthBanner(null);
     });
     byId(this.doc, "retry-btn").addEventListener("click", () => {
-      this.playerView.showErrorBanner(null);
-      void this.refreshBootstrapAndSync();
+      void this.handleRetryAction();
     });
 
     this.doc.addEventListener("keydown", (ev) => {
@@ -851,7 +945,10 @@ export class LongMorseApp {
     });
 
     await this.refreshBootstrapAndSync();
-    await this.loadActiveThreadDocument();
+    await this.loadActiveThreadDocument(null, undefined, {
+      allowRemoteFetch: true,
+      requireInLibrary: true,
+    });
   }
 
   setServiceWorkerStatus(label: string): void {
@@ -1273,9 +1370,26 @@ export class LongMorseApp {
     this.playerView.setCarryoverContext(null);
   }
 
+  private async handleRetryAction(): Promise<void> {
+    this.playerView.showErrorBanner(null);
+    await this.refreshBootstrapAndSync();
+    const active = this.getActiveThread()?.currentThread;
+    if (
+      active &&
+      (!this.activeDocument ||
+        this.activeDocument.pluginId !== active.pluginId ||
+        this.activeDocument.unitId !== active.unitId)
+    ) {
+      await this.loadActiveThreadDocument(null, undefined, {
+        allowRemoteFetch: true,
+      });
+    }
+  }
+
   private async loadActiveThreadDocument(
     carryoverContext: readonly TranscriptRun[] | null = null,
     startTarget?: UnitStartTarget,
+    options: LoadActiveThreadDocumentOptions = {},
   ): Promise<void> {
     this.applyLocale();
     const active = this.getActiveThread();
@@ -1291,13 +1405,107 @@ export class LongMorseApp {
     }
 
     const t = active.currentThread;
-    const loadedDoc = await this.idb.getLatestDocumentByUnit(t.pluginId, t.unitId);
+    let loadedDoc = await this.idb.getLatestDocumentByUnit(t.pluginId, t.unitId);
+    let unavailableError: string | null = null;
+
+    if (!loadedDoc) {
+      const plugin = this.plugins.find((p) => p.id === t.pluginId);
+      const libraryWork = this.libraryWorks.find(
+        (w) => w.pluginId === t.pluginId && w.workId === t.workId,
+      );
+      const knownUnit = this.catalogNodes.find(
+        (n) =>
+          n.pluginId === t.pluginId &&
+          n.workId === t.workId &&
+          n.kind === "unit" &&
+          n.unitId === t.unitId,
+      );
+      const plan = planActiveThreadHydration({
+        record: active,
+        allowRemoteFetch: options.allowRemoteFetch ?? false,
+        requireInLibrary: options.requireInLibrary ?? false,
+        online: this.isOnline(),
+        plugin,
+        libraryWork,
+        knownUnit,
+      });
+
+      if (plan.shouldFetch) {
+        try {
+          if (plan.needOutline) {
+            await this.addOnDemandWork(t.pluginId, plan.workRef);
+          }
+          const refreshedUnit = this.catalogNodes.find(
+            (n) =>
+              n.pluginId === t.pluginId &&
+              n.workId === t.workId &&
+              n.kind === "unit" &&
+              n.unitId === t.unitId,
+          );
+          const targetRef = refreshedUnit?.pluginRef || plan.targetRef;
+          const unitTitle = refreshedUnit?.title || plan.unitTitle;
+          const orderIndex = refreshedUnit?.orderIndex ?? plan.orderIndex;
+
+          await this.downloadWorkById(
+            t.pluginId,
+            t.workId,
+            targetRef,
+            {
+              id: targetRef,
+              kind: "unit",
+              title: unitTitle,
+              workId: t.workId,
+              workTitle: t.workTitle,
+              downloadable: true,
+            },
+            orderIndex,
+          );
+          this.catalogNodes = await this.idb.listCatalogNodes();
+          this.libraryWorks = await this.idb.listLibraryWorks();
+
+          const currentActive = this.getActiveThread();
+          if (
+            !currentActive ||
+            currentActive.id !== active.id ||
+            currentActive.currentThread.pluginId !== t.pluginId ||
+            currentActive.currentThread.unitId !== t.unitId
+          ) {
+            return;
+          }
+
+          loadedDoc = await this.idb.getLatestDocumentByUnit(t.pluginId, t.unitId);
+          if (!loadedDoc) {
+            unavailableError = "Failed to load requested section.";
+          }
+        } catch (err) {
+          const currentActive = this.getActiveThread();
+          if (
+            !currentActive ||
+            currentActive.id !== active.id ||
+            currentActive.currentThread.pluginId !== t.pluginId ||
+            currentActive.currentThread.unitId !== t.unitId
+          ) {
+            return;
+          }
+          unavailableError =
+            err instanceof Error
+              ? err.message
+              : "Failed to load requested section.";
+        }
+      } else if (plan.unavailableReason) {
+        unavailableError = plan.unavailableReason;
+      }
+    }
+
     if (!loadedDoc) {
       this.activeDocument = null;
       this.timeline = null;
       this.carryoverContext = null;
       this.playback = createPlaybackState(EMPTY_TIMELINE);
       this.playerView.setEmptyState(true);
+      if (unavailableError) {
+        this.playerView.showErrorBanner(unavailableError);
+      }
       this.renderPlayer();
       this.refreshOpenDrawers();
       return;
@@ -1307,6 +1515,7 @@ export class LongMorseApp {
     this.rebuildTimeline(true, startTarget);
     this.carryoverContext =
       carryoverContext && carryoverContext.length > 0 ? carryoverContext : null;
+    this.playerView.showErrorBanner(null);
     this.playerView.setEmptyState(false);
     this.renderPlayer();
     this.refreshOpenDrawers();
@@ -1426,7 +1635,10 @@ export class LongMorseApp {
   }
 
   private isOnline(): boolean {
-    return typeof navigator === "undefined" ? true : navigator.onLine;
+    if (typeof navigator === "undefined" || typeof navigator.onLine !== "boolean") {
+      return true;
+    }
+    return navigator.onLine;
   }
 
   private recordBrowseNodes(
@@ -1622,13 +1834,13 @@ export class LongMorseApp {
 
     if (this.timeline) {
       this.playerView.renderTimeline(this.timeline, this.playback);
-      this.playerView.updateProgress(
-        this.playback,
-        this.getCurrentTiming(),
-        this.deviceSettings.volume <= 0,
-        this.deviceSettings.volume,
-      );
     }
+    this.playerView.updateProgress(
+      this.playback,
+      this.getCurrentTiming(),
+      this.deviceSettings.volume <= 0,
+      this.deviceSettings.volume,
+    );
   }
 
   private ensureAudioEngine(): AudioEngine {
@@ -2157,35 +2369,9 @@ export class LongMorseApp {
           await this.idb.saveDeviceSettings(this.deviceSettings);
         }
         if (sameWork) {
-          if (existingForWork.origin === "remote") {
-            const cachedDoc = await this.idb.getLatestDocumentByUnit(
-              t.pluginId,
-              t.unitId,
-            );
-            if (!cachedDoc) {
-              try {
-                await this.downloadWorkById(t.pluginId, t.workId, t.pluginRef, {
-                  id: t.pluginRef,
-                  kind: "unit",
-                  title: t.unitId,
-                  workId: t.workId,
-                  workTitle: t.workTitle,
-                  downloadable: true,
-                });
-                this.catalogNodes = await this.idb.listCatalogNodes();
-                this.libraryWorks = await this.idb.listLibraryWorks();
-              } catch (err) {
-                this.playerView.showErrorBanner(
-                  err instanceof Error
-                    ? err.message
-                    : "Failed to load requested section.",
-                );
-                this.renderPlayer();
-                return;
-              }
-            }
-          }
-          await this.loadActiveThreadDocument();
+          await this.loadActiveThreadDocument(null, undefined, {
+            allowRemoteFetch: true,
+          });
           return;
         }
         if (
@@ -2193,7 +2379,9 @@ export class LongMorseApp {
           this.activeDocument.pluginId !== t.pluginId ||
           this.activeDocument.unitId !== t.unitId
         ) {
-          await this.loadActiveThreadDocument();
+          await this.loadActiveThreadDocument(null, undefined, {
+            allowRemoteFetch: true,
+          });
         }
         await this.switchToAlignedEdition(pluginId, workId);
         return;
@@ -2662,7 +2850,7 @@ export class LongMorseApp {
         catalogNodes: this.catalogNodes,
         libraryWorks: this.libraryWorks,
         principal: this.principal,
-        online: typeof navigator === "undefined" ? true : navigator.onLine,
+        online: this.isOnline(),
         pendingOutboxCount: outbox.length,
       },
       section,
@@ -2683,23 +2871,27 @@ export class LongMorseApp {
     });
   }
 
-  private openThreadsModal(): void {
+  private buildThreadsModalData(): ThreadsModalOpenData {
     const downloadedWorkIds = new Set<string>([
-      ...this.libraryWorks.map((w) => w.workId),
-      ...this.catalogNodes.map((n) => n.workId),
+      ...this.libraryWorks.map((w) => makeWorkKey(w.pluginId, w.workId)),
+      ...this.catalogNodes.map((n) => makeWorkKey(n.pluginId, n.workId)),
     ]);
     const sourceNames: Record<string, string> = {};
     for (const p of this.plugins) {
       sourceNames[p.id] = p.displayName;
     }
-    this.threadsModal.open({
+    return {
       records: this.threads,
       activeThreadId: this.getActiveThread()?.id ?? null,
       downloadedWorkIds,
       plugins: this.plugins,
       sourceNames,
       libraryWorks: this.libraryWorks,
-    });
+    };
+  }
+
+  private openThreadsModal(): void {
+    this.threadsModal.open(this.buildThreadsModalData());
   }
 
   private refreshOpenDrawers(): void {
@@ -2722,20 +2914,7 @@ export class LongMorseApp {
       ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
       ...(docLang ? { documentLanguage: docLang } : {}),
     });
-    const downloadedWorkIds = new Set<string>([
-      ...this.libraryWorks.map((w) => w.workId),
-      ...this.catalogNodes.map((n) => n.workId),
-    ]);
-    const sourceNames: Record<string, string> = {};
-    for (const p of this.plugins) sourceNames[p.id] = p.displayName;
-    this.threadsModal.update({
-      records: this.threads,
-      activeThreadId: this.getActiveThread()?.id ?? null,
-      downloadedWorkIds,
-      plugins: this.plugins,
-      sourceNames,
-      libraryWorks: this.libraryWorks,
-    });
+    this.threadsModal.update(this.buildThreadsModalData());
   }
 
   private async handleDeleteWork(workId: string, pluginId?: string): Promise<void> {
@@ -3361,8 +3540,14 @@ export class LongMorseApp {
 
   private async switchToThread(threadId: string): Promise<void> {
     this.stopPlaybackAudio();
-    await this.updateDeviceSettings({ activeThreadId: threadId });
-    await this.loadActiveThreadDocument();
+    this.deviceSettings = {
+      ...this.deviceSettings,
+      activeThreadId: threadId,
+    };
+    await this.idb.saveDeviceSettings(this.deviceSettings);
+    await this.loadActiveThreadDocument(null, undefined, {
+      allowRemoteFetch: true,
+    });
   }
 
   private async handleCreateThread(): Promise<void> {
@@ -3447,7 +3632,9 @@ export class LongMorseApp {
       this.threads = await this.idb.listThreads();
     }
     this.refreshOpenDrawers();
-    await this.loadActiveThreadDocument();
+    await this.loadActiveThreadDocument(null, undefined, {
+      allowRemoteFetch: true,
+    });
   }
 
   private async resolveConflictUseServer(conflictId: string): Promise<void> {
@@ -3463,7 +3650,9 @@ export class LongMorseApp {
     }
     this.threads = await this.idb.listThreads();
     this.refreshOpenDrawers();
-    await this.loadActiveThreadDocument();
+    await this.loadActiveThreadDocument(null, undefined, {
+      allowRemoteFetch: true,
+    });
   }
 
   private async resolveConflictKeepBoth(conflictId: string): Promise<void> {

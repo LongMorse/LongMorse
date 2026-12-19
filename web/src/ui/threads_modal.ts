@@ -7,6 +7,11 @@ import type {
   ThreadRecord,
 } from "../core/types.js";
 
+/** Returns a collision-free composite key for `(pluginId, workId)` pairs. */
+export function makeWorkKey(pluginId: string, workId: string): string {
+  return `${pluginId}\u0000${workId}`;
+}
+
 export interface ThreadsModalOptions {
   modal: HTMLElement;
   backdrop: HTMLElement;
@@ -128,7 +133,9 @@ export class ThreadsModalController {
     topRow.append(title, meta);
     card.appendChild(topRow);
 
-    const workAvailable = data.downloadedWorkIds.has(t.workId);
+    const workAvailable =
+      data.downloadedWorkIds.has(makeWorkKey(t.pluginId, t.workId)) ||
+      data.downloadedWorkIds.has(t.workId);
     const pluginInfo = data.plugins.find((p) => p.id === t.pluginId);
     const actions = doc.createElement("div");
     actions.className = "banner-actions";
