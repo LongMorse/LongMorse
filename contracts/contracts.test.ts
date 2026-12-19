@@ -157,6 +157,45 @@ void test("targeted contract rejections match Go validation", () => {
     "reject topBarNavDepth=3",
   );
 
+  assert.equal(
+    validateBrowse({
+      nodes: [
+        {
+          id: "u1",
+          kind: "unit",
+          title: "A Christmas Carol",
+          workId: "gutenberg/24022",
+          workTitle: "A Christmas Carol",
+          editionDetail: "PG #24022 · Illus. Rackham · 151 KB",
+        },
+      ],
+    }),
+    true,
+    "accept valid editionDetail",
+  );
+
+  for (const [label, badDetail] of [
+    ["empty editionDetail", ""],
+    ["oversized editionDetail", "a".repeat(257)],
+  ] as const) {
+    assert.equal(
+      validateBrowse({
+        nodes: [
+          {
+            id: "u1",
+            kind: "unit",
+            title: "A Christmas Carol",
+            workId: "gutenberg/24022",
+            workTitle: "A Christmas Carol",
+            editionDetail: badDetail,
+          },
+        ],
+      }),
+      false,
+      `reject ${label}`,
+    );
+  }
+
   const validateOutline = ajv.getSchema(SCHEMA_IDS.workOutline);
   assert.ok(validateOutline);
   assert.equal(

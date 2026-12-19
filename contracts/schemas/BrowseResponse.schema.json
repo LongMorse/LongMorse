@@ -224,6 +224,11 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "editionDetail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "topBarNavDepth": {
           "type": "integer",
           "enum": [0, 1, 2]

@@ -76,6 +76,150 @@ export function findDownloadedUnitForBrowseNode(
   return selectDefaultUnitNode(matches);
 }
 
+export type GroupedBrowseEntry =
+  | { kind: "single"; node: BrowseNode }
+  | {
+      kind: "duplicate-group";
+      title: string;
+      subtitle?: string;
+      nodes: BrowseNode[];
+    };
+
+/** Formats an estimated archive byte size into a compact human-readable label. */
+export function formatByteSizeEstimate(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function normalizeBrowseGroupPart(text: string | undefined): string {
+  return (text ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function extractCompactNodeIdentifier(node: BrowseNode): string {
+  const raw = (node.workId || node.id).trim();
+  if (!raw) return "";
+  const parts = raw.split("/").filter(Boolean);
+  const seg = parts[parts.length - 1] ?? raw;
+  if (/^\d+$/.test(seg)) {
+    return `#${seg}`;
+  }
+  return seg.length > 24 ? seg.slice(0, 24) : seg;
+}
+
+function containsTokenFold(haystack: string, needle: string): boolean {
+  if (!haystack || !needle) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i").test(
+    haystack,
+  );
+}
+
+function formatBaseBrowseNodeMeta(
+  node: BrowseNode,
+  siblings?: readonly BrowseNode[],
+): string {
+  const parts: string[] = [];
+  const detail = node.editionDetail?.trim() ?? "";
+  if (detail) {
+    parts.push(detail);
+  }
+  const edLabel = node.editionLabel?.trim() ?? "";
+  if (edLabel && !detail.toLowerCase().includes(edLabel.toLowerCase())) {
+    parts.push(edLabel);
+  }
+  const lang = node.language?.trim() ?? "";
+  const langsDiffer =
+    Boolean(siblings && siblings.length > 1) &&
+    new Set(siblings!.map((s) => (s.language ?? "").trim().toLowerCase())).size > 1;
+  const combinedText = `${detail} ${edLabel}`.trim();
+  if (
+    lang &&
+    !containsTokenFold(combinedText, lang) &&
+    (langsDiffer || (!detail && !edLabel))
+  ) {
+    parts.push(lang);
+  }
+  if (
+    node.byteSizeEstimate &&
+    node.byteSizeEstimate > 0 &&
+    !/\b\d+(?:\.\d+)?\s*(?:KB|MB|B)\b/i.test(detail)
+  ) {
+    parts.push(formatByteSizeEstimate(node.byteSizeEstimate));
+  }
+  return parts.join(" · ");
+}
+
+/**
+ * Builds a concise differentiator metadata string (`editionDetail`, `editionLabel`,
+ * differing language, byte size, and a fallback source identifier when duplicate
+ * siblings still have identical metadata).
+ */
+export function formatBrowseNodeMeta(
+  node: BrowseNode,
+  siblings?: readonly BrowseNode[],
+): string {
+  const base = formatBaseBrowseNodeMeta(node, siblings);
+  if (siblings && siblings.length > 1) {
+    const hasCollision = siblings.some(
+      (s) => s !== node && formatBaseBrowseNodeMeta(s, siblings) === base,
+    );
+    if (hasCollision) {
+      const idTag = extractCompactNodeIdentifier(node);
+      if (idTag && !base.toLowerCase().includes(idTag.toLowerCase())) {
+        return base ? `${base} · ${idTag}` : idTag;
+      }
+    }
+  }
+  return base;
+}
+
+/**
+ * Groups leaf work nodes sharing normalized `(title, subtitle)` under collapsible
+ * duplicate-work entries while preserving first-occurrence order and leaving
+ * pure navigation folders untouched.
+ */
+export function groupDuplicateBrowseNodes(
+  nodes: readonly BrowseNode[],
+): GroupedBrowseEntry[] {
+  const out: GroupedBrowseEntry[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const node of nodes) {
+    const isLeafWork = node.kind === "unit" || isBrowseNodeLibraryEntry(node);
+    if (!isLeafWork) {
+      out.push({ kind: "single", node });
+      continue;
+    }
+    const key = `${normalizeBrowseGroupPart(node.title)}\u0000${normalizeBrowseGroupPart(node.subtitle)}`;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, out.length);
+      out.push({ kind: "single", node });
+      continue;
+    }
+    const cur = out[existingIdx]!;
+    if (cur.kind === "single") {
+      out[existingIdx] = {
+        kind: "duplicate-group",
+        title: cur.node.title,
+        ...(cur.node.subtitle ? { subtitle: cur.node.subtitle } : {}),
+        nodes: [cur.node, node],
+      };
+    } else {
+      cur.nodes.push(node);
+    }
+  }
+  return out;
+}
+
 export interface NavDrawerElements {
   drawer: HTMLElement;
   backdrop: HTMLElement;
@@ -852,105 +996,57 @@ export class NavDrawerController {
           : "No items found.";
         box.appendChild(p);
       } else {
-        for (const node of this.browseNodes) {
-        const item = doc.createElement("div");
-        item.className = "card-item-row card-item-row-nowrap";
-        const lbl = doc.createElement("span");
-        lbl.className = "card-item-title";
-        lbl.textContent = formatCompositeTitle(node.title, node.subtitle);
-        item.appendChild(lbl);
+        const grouped = groupDuplicateBrowseNodes(this.browseNodes);
+        const expandByDefault = grouped.length === 1;
+        for (const entry of grouped) {
+          if (entry.kind === "single") {
+            box.appendChild(
+              this.renderBrowseRow(doc, plugin, entry.node, st, isEs, {
+                primaryLabel: formatCompositeTitle(
+                  entry.node.title,
+                  entry.node.subtitle,
+                ),
+                metaText: formatBrowseNodeMeta(entry.node),
+              }),
+            );
+            continue;
+          }
 
-        const isLibEntry = isBrowseNodeLibraryEntry(node);
-        const acq = getBrowseNodeAcquisition(node);
-        const addedWork = st.libraryWorks?.find(
-          (w) => w.pluginId === plugin.id && w.workId === node.workId,
-        );
-        const downloaded = findDownloadedUnitForBrowseNode(
-          plugin.id,
-          node,
-          st.catalogNodes,
-        );
-        const actionGroup = doc.createElement("div");
-        actionGroup.className = "banner-actions";
+          const details = doc.createElement("details");
+          details.className = "browse-dup-group";
+          if (expandByDefault) {
+            details.open = true;
+            details.setAttribute("open", "");
+          }
+          const summary = doc.createElement("summary");
+          summary.className = "browse-dup-summary";
 
-        if (node.kind === "group" && !isLibEntry) {
-          const browseBtn = doc.createElement("button");
-          browseBtn.type = "button";
-          browseBtn.textContent = isEs ? "Explorar" : "Browse";
-          browseBtn.addEventListener("click", () => {
-            this.openBrowseFolder(plugin.id, node.id, node.title);
-          });
-          actionGroup.appendChild(browseBtn);
-        } else if (node.kind === "group" && isLibEntry) {
-          if (addedWork || downloaded) {
-            if (downloaded && downloaded.unitId) {
-              const openBtn = doc.createElement("button");
-              openBtn.type = "button";
-              openBtn.className = "primary-btn";
-              openBtn.textContent = isEs ? "Abrir" : "Open";
-              const targetUnitId = downloaded.unitId;
-              openBtn.addEventListener("click", () => {
-                this.close();
-                this.cb.onOpenWork(
-                  downloaded.pluginId,
-                  downloaded.workId,
-                  downloaded.workTitle,
-                  targetUnitId,
-                  downloaded.pluginRef,
-                  downloaded.origin,
-                  true,
-                );
-              });
-              actionGroup.appendChild(openBtn);
-            }
-          } else {
-            actionGroup.appendChild(
-              this.createAddBrowseButton(doc, plugin.id, node, isEs),
+          const titleSpan = doc.createElement("span");
+          titleSpan.className = "card-item-title";
+          titleSpan.textContent = formatCompositeTitle(
+            entry.title,
+            entry.subtitle,
+          );
+          const countSpan = doc.createElement("span");
+          countSpan.className = "field-help browse-dup-count";
+          countSpan.textContent = isEs
+            ? `${entry.nodes.length} ediciones`
+            : `${entry.nodes.length} editions`;
+          summary.append(titleSpan, countSpan);
+          details.appendChild(summary);
+
+          const dupList = doc.createElement("div");
+          dupList.className = "browse-dup-list";
+          for (const child of entry.nodes) {
+            dupList.appendChild(
+              this.renderBrowseRow(doc, plugin, child, st, isEs, {
+                primaryLabel: formatBrowseNodeMeta(child, entry.nodes),
+                metaText: "",
+              }),
             );
           }
-          const browseBtn = doc.createElement("button");
-          browseBtn.type = "button";
-          browseBtn.textContent = isEs ? "Explorar" : "Browse";
-          browseBtn.addEventListener("click", () => {
-            this.openBrowseFolder(plugin.id, node.id, node.title);
-          });
-          actionGroup.appendChild(browseBtn);
-        } else if (acq === "on-demand" && !isLibEntry) {
-          const openBtn = doc.createElement("button");
-          openBtn.type = "button";
-          openBtn.className = "primary-btn";
-          openBtn.textContent = isEs ? "Abrir" : "Open";
-          openBtn.addEventListener("click", () => {
-            void this.cb.onDownloadBrowseNode(plugin.id, node, true);
-          });
-          actionGroup.appendChild(openBtn);
-        } else if (downloaded && downloaded.unitId) {
-          const openBtn = doc.createElement("button");
-          openBtn.type = "button";
-          openBtn.className = "primary-btn";
-          openBtn.textContent = isEs ? "Abrir" : "Open";
-          const targetUnitId = downloaded.unitId;
-          openBtn.addEventListener("click", () => {
-            this.close();
-            this.cb.onOpenWork(
-              downloaded.pluginId,
-              downloaded.workId,
-              downloaded.workTitle,
-              targetUnitId,
-              downloaded.pluginRef,
-              downloaded.origin,
-              isLibEntry,
-            );
-          });
-          actionGroup.appendChild(openBtn);
-        } else {
-          actionGroup.appendChild(
-            this.createAddBrowseButton(doc, plugin.id, node, isEs),
-          );
-        }
-
-        item.appendChild(actionGroup);
-        box.appendChild(item);
+          details.appendChild(dupList);
+          box.appendChild(details);
         }
       }
 
@@ -991,6 +1087,124 @@ export class NavDrawerController {
     }
 
     panel.appendChild(box);
+  }
+
+  private renderBrowseRow(
+    doc: Document,
+    plugin: BootstrapPlugin,
+    node: BrowseNode,
+    st: NavDrawerState,
+    isEs: boolean,
+    opts: { primaryLabel: string; metaText: string },
+  ): HTMLElement {
+    const item = doc.createElement("div");
+    item.className = "card-item-row card-item-row-nowrap";
+    const lbl = doc.createElement("span");
+    lbl.className = "card-item-title";
+    if (!opts.metaText) {
+      lbl.textContent = opts.primaryLabel;
+    } else {
+      const heading = doc.createElement("span");
+      heading.className = "browse-item-heading";
+      heading.textContent = opts.primaryLabel;
+      const meta = doc.createElement("span");
+      meta.className = "field-help browse-item-meta";
+      meta.textContent = opts.metaText;
+      lbl.append(heading, meta);
+    }
+    item.appendChild(lbl);
+
+    const isLibEntry = isBrowseNodeLibraryEntry(node);
+    const acq = getBrowseNodeAcquisition(node);
+    const addedWork = st.libraryWorks?.find(
+      (w) => w.pluginId === plugin.id && w.workId === node.workId,
+    );
+    const downloaded = findDownloadedUnitForBrowseNode(
+      plugin.id,
+      node,
+      st.catalogNodes,
+    );
+    const actionGroup = doc.createElement("div");
+    actionGroup.className = "banner-actions";
+
+    if (node.kind === "group" && !isLibEntry) {
+      const browseBtn = doc.createElement("button");
+      browseBtn.type = "button";
+      browseBtn.textContent = isEs ? "Explorar" : "Browse";
+      browseBtn.addEventListener("click", () => {
+        this.openBrowseFolder(plugin.id, node.id, node.title);
+      });
+      actionGroup.appendChild(browseBtn);
+    } else if (node.kind === "group" && isLibEntry) {
+      if (addedWork || downloaded) {
+        if (downloaded && downloaded.unitId) {
+          const openBtn = doc.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "primary-btn";
+          openBtn.textContent = isEs ? "Abrir" : "Open";
+          const targetUnitId = downloaded.unitId;
+          openBtn.addEventListener("click", () => {
+            this.close();
+            this.cb.onOpenWork(
+              downloaded.pluginId,
+              downloaded.workId,
+              downloaded.workTitle,
+              targetUnitId,
+              downloaded.pluginRef,
+              downloaded.origin,
+              true,
+            );
+          });
+          actionGroup.appendChild(openBtn);
+        }
+      } else {
+        actionGroup.appendChild(
+          this.createAddBrowseButton(doc, plugin.id, node, isEs),
+        );
+      }
+      const browseBtn = doc.createElement("button");
+      browseBtn.type = "button";
+      browseBtn.textContent = isEs ? "Explorar" : "Browse";
+      browseBtn.addEventListener("click", () => {
+        this.openBrowseFolder(plugin.id, node.id, node.title);
+      });
+      actionGroup.appendChild(browseBtn);
+    } else if (acq === "on-demand" && !isLibEntry) {
+      const openBtn = doc.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "primary-btn";
+      openBtn.textContent = isEs ? "Abrir" : "Open";
+      openBtn.addEventListener("click", () => {
+        void this.cb.onDownloadBrowseNode(plugin.id, node, true);
+      });
+      actionGroup.appendChild(openBtn);
+    } else if (downloaded && downloaded.unitId) {
+      const openBtn = doc.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "primary-btn";
+      openBtn.textContent = isEs ? "Abrir" : "Open";
+      const targetUnitId = downloaded.unitId;
+      openBtn.addEventListener("click", () => {
+        this.close();
+        this.cb.onOpenWork(
+          downloaded.pluginId,
+          downloaded.workId,
+          downloaded.workTitle,
+          targetUnitId,
+          downloaded.pluginRef,
+          downloaded.origin,
+          isLibEntry,
+        );
+      });
+      actionGroup.appendChild(openBtn);
+    } else {
+      actionGroup.appendChild(
+        this.createAddBrowseButton(doc, plugin.id, node, isEs),
+      );
+    }
+
+    item.appendChild(actionGroup);
+    return item;
   }
 
   private createAddBrowseButton(

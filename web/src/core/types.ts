@@ -168,6 +168,7 @@ export interface BrowseNode {
   canonicalWorkId?: string;
   canonicalUnitKey?: string;
   editionLabel?: string;
+  editionDetail?: string;
   topBarNavDepth?: TopBarNavDepth;
   downloadable?: boolean;
 }
@@ -231,6 +232,7 @@ export interface WorkOutlineResponse {
   language?: string;
   canonicalWorkId?: string;
   editionLabel?: string;
+  editionDetail?: string;
   topBarNavDepth?: TopBarNavDepth;
   nodes: CatalogTreeNode[];
 }

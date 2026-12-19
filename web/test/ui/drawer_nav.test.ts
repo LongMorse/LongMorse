@@ -11,6 +11,9 @@ import type {
 import {
   NavDrawerController,
   findDownloadedUnitForBrowseNode,
+  formatBrowseNodeMeta,
+  formatByteSizeEstimate,
+  groupDuplicateBrowseNodes,
   type NavDrawerCallbacks,
   type NavDrawerState,
 } from "../../src/ui/drawer_nav.js";
@@ -1275,4 +1278,167 @@ test("drawer_nav: supports filter-only search, empty-page Load more, active face
   await flush();
   assert.equal(calls[6]?.parentId, undefined);
   assert.equal(baseState.libraryWorks?.length, 1);
+});
+
+test("Issue #21: duplicate work grouping, editionDetail rendering, and fallback ID disambiguation", async () => {
+  assert.equal(formatByteSizeEstimate(512), "512 B");
+  assert.equal(formatByteSizeEstimate(153600), "150 KB");
+  assert.equal(formatByteSizeEstimate(2 * 1024 * 1024), "2.0 MB");
+
+  const blankA: BrowseNode = {
+    id: "gutenberg/19337",
+    kind: "unit",
+    title: "A Christmas Carol",
+    subtitle: "Charles Dickens",
+    workId: "gutenberg/19337",
+    workTitle: "A Christmas Carol",
+  };
+  const blankB: BrowseNode = {
+    id: "gutenberg/24022",
+    kind: "unit",
+    title: "A Christmas Carol",
+    subtitle: "Charles Dickens",
+    workId: "gutenberg/24022",
+    workTitle: "A Christmas Carol",
+  };
+  // Without distinguishing metadata, duplicate siblings fall back to source IDs.
+  assert.equal(formatBrowseNodeMeta(blankA, [blankA, blankB]), "#19337");
+  assert.equal(formatBrowseNodeMeta(blankB, [blankA, blankB]), "#24022");
+
+  // Differing languages across duplicate siblings appear; shared editionLabel is deduplicated.
+  const edEn: BrowseNode = {
+    id: "pub/1",
+    kind: "unit",
+    title: "The Odyssey",
+    subtitle: "Homer",
+    workId: "pub/1",
+    workTitle: "The Odyssey",
+    editionLabel: "Butler",
+    editionDetail: "Trans. Samuel Butler · 1900",
+    language: "en",
+    byteSizeEstimate: 204800,
+  };
+  const edEs: BrowseNode = {
+    id: "pub/2",
+    kind: "unit",
+    title: "The Odyssey",
+    subtitle: "Homer",
+    workId: "pub/2",
+    workTitle: "The Odyssey",
+    editionLabel: "Segalá",
+    editionDetail: "Trad. Luis Segalá · 1910",
+    language: "es",
+    byteSizeEstimate: 245760,
+  };
+  assert.equal(
+    formatBrowseNodeMeta(edEn, [edEn, edEs]),
+    "Trans. Samuel Butler · 1900 · en · 200 KB",
+  );
+  assert.equal(
+    formatBrowseNodeMeta(edEs, [edEn, edEs]),
+    "Trad. Luis Segalá · 1910 · es · 240 KB",
+  );
+
+  // Pure navigation folders are never grouped even with identical labels.
+  const folderA: BrowseNode = {
+    id: "f1",
+    kind: "group",
+    title: "Fiction",
+    workId: "f1",
+    workTitle: "Fiction",
+    libraryEntry: false,
+  };
+  const folderB: BrowseNode = {
+    id: "f2",
+    kind: "group",
+    title: "Fiction",
+    workId: "f2",
+    workTitle: "Fiction",
+    libraryEntry: false,
+  };
+  const otherUnit: BrowseNode = {
+    id: "gutenberg/46",
+    kind: "unit",
+    title: "A Christmas Carol in Prose",
+    subtitle: "Charles Dickens",
+    workId: "gutenberg/46",
+    workTitle: "A Christmas Carol in Prose",
+    editionDetail: "1843 First Ed. · Illus. Leech · 145 KB",
+  };
+  const grouped = groupDuplicateBrowseNodes([
+    folderA,
+    folderB,
+    edEn,
+    otherUnit,
+    edEs,
+  ]);
+  assert.equal(grouped.length, 4);
+  assert.equal(grouped[0]?.kind, "single");
+  assert.equal(grouped[1]?.kind, "single");
+  assert.equal(grouped[2]?.kind, "duplicate-group");
+  if (grouped[2]?.kind === "duplicate-group") {
+    assert.equal(grouped[2].nodes.length, 2);
+  }
+  assert.equal(grouped[3]?.kind, "single");
+
+  // UI rendering: mixed page collapses duplicate group; single-group subpage auto-expands.
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const findBtn = (panel: HTMLElement, label: string): HTMLButtonElement | undefined =>
+    [...panel.querySelectorAll("button")].find((b) => b.textContent === label) as
+      | HTMLButtonElement
+      | undefined;
+
+  let pageMode: "mixed" | "single-group" = "mixed";
+  const { sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async () => ({
+      nodes:
+        pageMode === "mixed"
+          ? [edEn, otherUnit, edEs]
+          : [blankA, blankB],
+    }),
+  });
+  controller.setLocale(getLocale("en"));
+  controller.open(
+    {
+      plugins: [makeReadyPlugin()],
+      catalogNodes: [],
+      principal: null,
+      online: true,
+      pendingOutboxCount: 0,
+    },
+    "sources",
+  );
+  findBtn(sourcesPanel, "Browse Source")!.click();
+  await flush();
+
+  const dupGroupMixed = sourcesPanel.querySelector("details.browse-dup-group") as
+    | HTMLDetailsElement
+    | null;
+  assert.ok(dupGroupMixed);
+  assert.equal(dupGroupMixed.hasAttribute("open"), false);
+  assert.ok(
+    dupGroupMixed
+      .querySelector("summary.browse-dup-summary")
+      ?.textContent?.includes("2 editions"),
+  );
+  assert.equal(dupGroupMixed.querySelectorAll(".browse-dup-list .card-item-row").length, 2);
+  assert.ok(
+    sourcesPanel
+      .querySelector(".card-item-title .browse-item-meta")
+      ?.textContent?.includes("1843 First Ed."),
+  );
+
+  // Switch to a sub-page consisting solely of one duplicate group -> auto-expanded with fallback IDs.
+  pageMode = "single-group";
+  findBtn(sourcesPanel, "Refresh catalog")!.click();
+  await flush();
+  const dupGroupOnly = sourcesPanel.querySelector("details.browse-dup-group") as
+    | HTMLDetailsElement
+    | null;
+  assert.ok(dupGroupOnly);
+  assert.equal(dupGroupOnly.hasAttribute("open"), true);
+  const subRows = [...dupGroupOnly.querySelectorAll(".browse-dup-list .card-item-row")];
+  assert.equal(subRows.length, 2);
+  assert.equal(subRows[0]?.querySelector(":scope > span.card-item-title")?.textContent, "#19337");
+  assert.equal(subRows[1]?.querySelector(":scope > span.card-item-title")?.textContent, "#24022");
 });

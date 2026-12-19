@@ -127,6 +127,7 @@ type BrowseNode struct {
 	CanonicalWorkID  string `json:"canonicalWorkId,omitempty"`
 	CanonicalUnitKey string `json:"canonicalUnitKey,omitempty"`
 	EditionLabel     string `json:"editionLabel,omitempty"`
+	EditionDetail    string `json:"editionDetail,omitempty"`
 	TopBarNavDepth   *int   `json:"topBarNavDepth,omitempty"`
 	Downloadable     *bool  `json:"downloadable,omitempty"`
 }

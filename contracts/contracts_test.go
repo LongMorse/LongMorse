@@ -246,6 +246,46 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 		t.Fatal("expected error for out-of-range topBarNavDepth=3 in BrowseNode")
 	}
 
+	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["nodes"] = []any{
+			map[string]any{
+				"id":            "u1",
+				"kind":          "unit",
+				"title":         "A Christmas Carol",
+				"workId":        "gutenberg/24022",
+				"workTitle":     "A Christmas Carol",
+				"editionDetail": "PG #24022 · Illus. Rackham · 151 KB",
+			},
+		}
+	})); err != nil {
+		t.Fatalf("expected valid editionDetail in BrowseNode, got %v", err)
+	}
+
+	for _, badDetail := range []string{"", string(make([]byte, 257))} {
+		detailVal := badDetail
+		if len(detailVal) == 257 {
+			b := make([]byte, 257)
+			for i := range b {
+				b[i] = 'a'
+			}
+			detailVal = string(b)
+		}
+		if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+			m["nodes"] = []any{
+				map[string]any{
+					"id":            "u1",
+					"kind":          "unit",
+					"title":         "A Christmas Carol",
+					"workId":        "gutenberg/24022",
+					"workTitle":     "A Christmas Carol",
+					"editionDetail": detailVal,
+				},
+			}
+		})); err == nil {
+			t.Fatalf("expected error for invalid editionDetail len=%d in BrowseNode", len(detailVal))
+		}
+	}
+
 	validOutline := readFixture(t, "work_outline.valid.json")
 	outlineRejections := []struct {
 		name   string

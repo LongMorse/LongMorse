@@ -1166,3 +1166,42 @@ input[type="checkbox"] {
   border: 1px solid var(--danger);
   border-radius: 6px;
 }
+
+.browse-item-heading {
+  display: block;
+}
+
+.browse-item-meta {
+  display: block;
+  margin-top: 0.12rem;
+}
+
+.browse-dup-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem 0.55rem;
+  background: var(--bg);
+}
+
+.browse-dup-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  cursor: pointer;
+  min-height: 36px;
+}
+
+.browse-dup-count {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.browse-dup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+}
