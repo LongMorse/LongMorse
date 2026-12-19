@@ -1254,3 +1254,85 @@ export function shouldAutoAdvanceAfterUnit(
   }
   return unitsCompletedInRun < autoAdvanceMaxUnits;
 }
+
+export type PlaybackInactiveReason = "no-document" | "at-start" | "at-end";
+
+export interface PlaybackControlAvailability {
+  enabled: boolean;
+  reason?: PlaybackInactiveReason;
+}
+
+export interface PlaybackControlsState {
+  playPause: PlaybackControlAvailability;
+  unitStart: PlaybackControlAvailability;
+  prevSentence: PlaybackControlAvailability;
+  nextSentence: PlaybackControlAvailability;
+}
+
+/**
+ * Computes whether each transport button has an executable action in the
+ * current playback and unit-navigation context.
+ */
+export function computePlaybackControlsState(
+  state: PlaybackState,
+  hasPrevUnit = false,
+  hasNextUnit = false,
+): PlaybackControlsState {
+  const hasTokens = state.timeline.tokens.length > 0;
+  const hasSentences = state.timeline.sentences.length > 0;
+  const isPlaying = state.status === "playing";
+  const isEnded = state.status === "ended";
+
+  const playPause: PlaybackControlAvailability =
+    isPlaying || hasTokens
+      ? { enabled: true }
+      : { enabled: false, reason: "no-document" };
+
+  if (!hasTokens) {
+    return {
+      playPause,
+      unitStart: { enabled: false, reason: "no-document" },
+      prevSentence: { enabled: false, reason: "no-document" },
+      nextSentence: { enabled: false, reason: "no-document" },
+    };
+  }
+
+  const anchor = getAnchorTokenIndex(state);
+  const atUnitStart =
+    !isPlaying && !isEnded && anchor === 0 && state.heardThroughIndex < 0;
+  const unitStart: PlaybackControlAvailability = atUnitStart
+    ? { enabled: false, reason: "at-start" }
+    : { enabled: true };
+
+  if (!hasSentences) {
+    return {
+      playPause,
+      unitStart,
+      prevSentence: { enabled: false, reason: "no-document" },
+      nextSentence: { enabled: false, reason: "no-document" },
+    };
+  }
+
+  const firstSentenceStart = state.timeline.sentences[0]?.startTokenIndex ?? 0;
+  const atFirstSentenceStart =
+    !isPlaying &&
+    !isEnded &&
+    anchor <= firstSentenceStart &&
+    state.heardThroughIndex < firstSentenceStart;
+  const prevSentence: PlaybackControlAvailability =
+    hasPrevUnit || !atFirstSentenceStart
+      ? { enabled: true }
+      : { enabled: false, reason: "at-start" };
+
+  const nextSentence: PlaybackControlAvailability =
+    !isEnded || hasNextUnit
+      ? { enabled: true }
+      : { enabled: false, reason: "at-end" };
+
+  return {
+    playPause,
+    unitStart,
+    prevSentence,
+    nextSentence,
+  };
+}

@@ -7,6 +7,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { parseHTML } from "linkedom";
 import { LongMorseHttpClient } from "../../src/adapters/http_client.js";
 import { LongMorseIDB, openLongMorseDB } from "../../src/adapters/idb.js";
+import { getLocale } from "../../src/core/i18n.js";
 import {
   createDefaultDeviceSettings,
   createDefaultListeningThread,
@@ -819,6 +820,52 @@ test("Failure + Retry: failed thread switch shows error banner, resets progress,
     );
     assert.equal(document.getElementById("error-banner")!.hidden, true);
     assert.equal(document.getElementById("empty-state")!.hidden, true);
+  } finally {
+    restoreOnline();
+  }
+});
+
+test("Issue #23: Welcome screen disables inactive player and shell buttons with explicit aria-labels", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const enLocale = getLocale("en");
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    assert.equal(document.getElementById("empty-state")!.hidden, false);
+    const checkBtn = (id: string, expectedLabel: string) => {
+      const btn = document.getElementById(id) as HTMLButtonElement;
+      assert.equal(btn.disabled, true, `${id} should be disabled on welcome screen`);
+      assert.equal(btn.getAttribute("aria-label"), expectedLabel);
+    };
+    checkBtn("play-pause-btn", enLocale.player.playUnavailableAriaLabel);
+    checkBtn("unit-start-btn", enLocale.player.unitStartUnavailableNoDocAriaLabel);
+    checkBtn("prev-sentence-btn", enLocale.player.prevSentenceUnavailableNoDocAriaLabel);
+    checkBtn("next-sentence-btn", enLocale.player.nextSentenceUnavailableNoDocAriaLabel);
+    checkBtn("prev-unit-btn", enLocale.player.prevUnitUnavailableAriaLabel);
+    checkBtn("next-unit-btn", enLocale.player.nextUnitUnavailableAriaLabel);
+    checkBtn("location-btn", enLocale.player.locationUnavailableAriaLabel);
+    checkBtn("threads-btn", enLocale.player.threadsUnavailableAriaLabel);
   } finally {
     restoreOnline();
   }

@@ -247,7 +247,16 @@ export class ThreadsModalController {
     const activeWorkId = activeRecord?.currentThread.workId ?? null;
 
     this.opts.searchWrap.hidden = data.records.length < THREAD_SEARCH_MIN_COUNT;
-    this.opts.newThreadBtn.disabled = !activeRecord;
+    const hasActive = Boolean(activeRecord);
+    this.opts.newThreadBtn.disabled = !hasActive;
+    if (hasActive) {
+      this.opts.newThreadBtn.removeAttribute("aria-label");
+    } else {
+      this.opts.newThreadBtn.setAttribute(
+        "aria-label",
+        this.locale.threads.newThreadUnavailableAriaLabel,
+      );
+    }
 
     const grouped = groupThreadsByWork(
       data.records,

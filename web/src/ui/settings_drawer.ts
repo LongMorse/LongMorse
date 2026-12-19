@@ -1627,7 +1627,11 @@ export class SettingsDrawerController {
     const enabledCount = Math.max(0, catalog.length - disabledIds.length);
     this.cwAbbrevToggleCheck.checked = supported ? abbrCfg.enabled : false;
     this.cwAbbrevToggleCheck.disabled = !supported;
-    this.cwAbbrevConfigureBtn.disabled = !supported;
+    this.setActionAvailability(
+      this.cwAbbrevConfigureBtn,
+      !supported,
+      locale.settings.configureAbbrevUnavailableAriaLabel,
+    );
     this.cwAbbrevConfigureBtn.textContent = locale.settings.configureAbbrevLabel(
       enabledCount,
       catalog.length,
@@ -1764,6 +1768,19 @@ export class SettingsDrawerController {
     this.el.abbrevDoneBtn.focus();
   }
 
+  private setActionAvailability(
+    btn: HTMLButtonElement,
+    disabled: boolean,
+    inactiveAriaLabel: string,
+  ): void {
+    btn.disabled = disabled;
+    if (disabled) {
+      btn.setAttribute("aria-label", inactiveAriaLabel);
+    } else {
+      btn.removeAttribute("aria-label");
+    }
+  }
+
   private updateAbbrevModalCount(): void {
     const total = this.modalBoxes.length;
     let enabled = 0;
@@ -1771,6 +1788,18 @@ export class SettingsDrawerController {
       if (box.checkbox.checked) enabled += 1;
     }
     this.el.abbrevModalCount.textContent = `${enabled}/${total}`;
+    const allSelected = total === 0 || enabled >= total;
+    const noneSelected = total === 0 || enabled === 0;
+    this.setActionAvailability(
+      this.el.abbrevSelectAllBtn,
+      allSelected,
+      this.currentLocale.settings.selectAllUnavailableAriaLabel,
+    );
+    this.setActionAvailability(
+      this.el.abbrevSelectNoneBtn,
+      noneSelected,
+      this.currentLocale.settings.selectNoneUnavailableAriaLabel,
+    );
   }
 
   private dismissAbbrevModal(): void {

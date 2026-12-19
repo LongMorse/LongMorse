@@ -545,6 +545,7 @@ export class LongMorseApp {
         nextUnitBtn: byId(doc, "next-unit-btn"),
         locationLabel: byId(doc, "location-label"),
         locationBtn: byId(doc, "location-btn") as HTMLButtonElement,
+        threadsBtn: byId(doc, "threads-btn") as HTMLButtonElement,
         topGroupSelect: byId(doc, "top-group-select") as HTMLSelectElement,
         topUnitSelect: byId(doc, "top-unit-select") as HTMLSelectElement,
         unitStepGroup: byId(doc, "unit-step-group"),
@@ -1822,6 +1823,14 @@ export class LongMorseApp {
       curUnit?.title ?? active?.unitId ?? "",
       active?.name ?? "Threads",
     );
+    const hasCatalogUnits = this.catalogNodes.some(
+      (n) => n.kind === "unit" && Boolean(n.unitId),
+    );
+    this.playerView.setShellButtonStates({
+      canChooseLocation:
+        hasCatalogUnits || this.getAlignedEditionsForActive().length >= 2,
+      canOpenThreads: this.threads.length > 0,
+    });
     this.playerView.setCarryoverContext(this.carryoverContext);
     const activeUndo =
       this.playback.undoState !== null &&
@@ -2079,7 +2088,7 @@ export class LongMorseApp {
   }
 
   private async stepSentence(dir: -1 | 1): Promise<void> {
-    if (this.unitNavigationPending) {
+    if (this.unitNavigationPending || !this.timeline || this.timeline.tokens.length === 0) {
       return;
     }
     const wasPlaying = this.playback.status === "playing";
@@ -2158,6 +2167,9 @@ export class LongMorseApp {
   }
 
   private handleJumpToUnitStart(): void {
+    if (!this.timeline || this.timeline.tokens.length === 0) {
+      return;
+    }
     const wasPlaying = this.playback.status === "playing";
     this.stopPlaybackAudio();
     this.playback = jumpToUnitStart(this.playback, Date.now());
@@ -2171,6 +2183,9 @@ export class LongMorseApp {
   }
 
   private handleJumpToUnitEnd(): void {
+    if (!this.timeline || this.timeline.tokens.length === 0) {
+      return;
+    }
     this.stopPlaybackAudio();
     this.clearUndoTimer();
     this.playback = endUnit(this.playback);
@@ -3751,6 +3766,7 @@ export class LongMorseApp {
       await this.updateActiveThread(createDefaultThreadPrefs(navLang));
     }
     this.applyLocale();
+    this.renderPlayer();
   }
 
   private handleReloadApp(): void {

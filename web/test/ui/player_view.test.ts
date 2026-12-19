@@ -3,9 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parseHTML } from "linkedom";
+import { getLocale } from "../../src/core/i18n.js";
 import {
   advanceReveal,
   commitPendingSeek,
+  computePlaybackControlsState,
   createPlaybackState,
   endUnit,
   jumpToUnitStart,
@@ -25,6 +27,7 @@ import type {
   LongMorseDocument,
   TimingParams,
   TranscriptRun,
+  UnitTimeline,
 } from "../../src/core/types.js";
 import {
   buildPlaybackStartPlan,
@@ -1078,4 +1081,231 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
   edSelect.options[1]!.selected = true;
   edSelect.dispatchEvent(new document.defaultView!.Event("change"));
   assert.deepEqual(selectedEditions, [["p", "w2"]]);
+});
+
+test("issue #23: computePlaybackControlsState and PlayerView reflect disabled state and inactive aria-labels across contexts and locales", () => {
+  const { document } = parseHTML(`
+    <div>
+      <div id="viewport">
+        <div id="prev-wrap" hidden><div id="prev-text"></div></div>
+        <div id="empty" hidden></div>
+        <div id="transcript"></div>
+      </div>
+      <span id="time-progress"></span>
+      <span id="thread-progress"></span>
+      <span id="sentence-progress"></span>
+      <span id="mute-indicator" hidden></span>
+      <button id="location-btn" type="button"><span id="location-label"></span></button>
+      <button id="threads-btn" type="button"></button>
+      <button id="prev-unit-btn" type="button"></button>
+      <button id="next-unit-btn" type="button"></button>
+      <button id="unit-start-btn" type="button"></button>
+      <button id="prev-sentence-btn" type="button"></button>
+      <button id="play-pause-btn" type="button">
+        <svg id="play-icon"></svg><svg id="pause-icon" hidden></svg>
+      </button>
+      <button id="next-sentence-btn" type="button"></button>
+      <div id="wake-lock-badge" hidden></div>
+      <div id="auth-banner" hidden><span id="auth-msg"></span></div>
+      <div id="error-banner" hidden><span id="error-msg"></span></div>
+      <div id="undo-banner" hidden><span id="undo-msg"></span></div>
+    </div>
+  `);
+  const byId = <T extends HTMLElement>(id: string): T =>
+    document.getElementById(id) as T;
+
+  const view = new PlayerView(
+    {
+      viewport: byId("viewport"),
+      prevContextWrap: byId("prev-wrap"),
+      prevContextText: byId("prev-text"),
+      emptyState: byId("empty"),
+      transcriptContent: byId("transcript"),
+      timeProgress: byId("time-progress"),
+      threadProgress: byId("thread-progress"),
+      sentenceProgress: byId("sentence-progress"),
+      muteIndicator: byId("mute-indicator"),
+      playPauseBtn: byId("play-pause-btn"),
+      playIcon: byId("play-icon"),
+      pauseIcon: byId("pause-icon"),
+      prevSentenceBtn: byId("prev-sentence-btn"),
+      nextSentenceBtn: byId("next-sentence-btn"),
+      unitStartBtn: byId("unit-start-btn"),
+      prevUnitBtn: byId("prev-unit-btn"),
+      nextUnitBtn: byId("next-unit-btn"),
+      locationLabel: byId("location-label"),
+      locationBtn: byId<HTMLButtonElement>("location-btn"),
+      threadsBtn: byId<HTMLButtonElement>("threads-btn"),
+      wakeLockBadge: byId("wake-lock-badge"),
+      authBanner: byId("auth-banner"),
+      authBannerMessage: byId("auth-msg"),
+      errorBanner: byId("error-banner"),
+      errorMessage: byId("error-msg"),
+      undoBanner: byId("undo-banner"),
+      undoMessage: byId("undo-msg"),
+    },
+    {
+      onTokenClick: () => {},
+      onScrubStart: () => {},
+      onScrubMoveDeltaY: () => {},
+      onScrubEnd: () => {},
+    },
+  );
+
+  const emptyTimeline: UnitTimeline = {
+    tokens: [],
+    wordTokenIndices: [],
+    sentences: [],
+    totalDits: 0,
+    totalKeyedDits: 0,
+    totalSpaceDits: 0,
+    totalWordSpaces: 0,
+  };
+  const timing: TimingParams = { charWpm: 20 };
+
+  const enLocale = getLocale("en");
+  const esLocale = getLocale("es");
+
+  // 1. Empty / welcome screen in EN and ES: all contextual buttons disabled with explicit inactive aria-labels.
+  for (const locale of [enLocale, esLocale]) {
+    view.setLocale(locale);
+    view.setLocationAndThreadLabels("", "", "", false, false);
+    view.setShellButtonStates({ canChooseLocation: false, canOpenThreads: false });
+    view.updateProgress(createPlaybackState(emptyTimeline), timing, false, 1);
+
+    assert.equal(byId<HTMLButtonElement>("play-pause-btn").disabled, true);
+    assert.equal(
+      byId("play-pause-btn").getAttribute("aria-label"),
+      locale.player.playUnavailableAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("unit-start-btn").disabled, true);
+    assert.equal(
+      byId("unit-start-btn").getAttribute("aria-label"),
+      locale.player.unitStartUnavailableNoDocAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("prev-sentence-btn").disabled, true);
+    assert.equal(
+      byId("prev-sentence-btn").getAttribute("aria-label"),
+      locale.player.prevSentenceUnavailableNoDocAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("next-sentence-btn").disabled, true);
+    assert.equal(
+      byId("next-sentence-btn").getAttribute("aria-label"),
+      locale.player.nextSentenceUnavailableNoDocAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("prev-unit-btn").disabled, true);
+    assert.equal(
+      byId("prev-unit-btn").getAttribute("aria-label"),
+      locale.player.prevUnitUnavailableAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("next-unit-btn").disabled, true);
+    assert.equal(
+      byId("next-unit-btn").getAttribute("aria-label"),
+      locale.player.nextUnitUnavailableAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("location-btn").disabled, true);
+    assert.equal(
+      byId("location-btn").getAttribute("aria-label"),
+      locale.player.locationUnavailableAriaLabel,
+    );
+    assert.equal(byId<HTMLButtonElement>("threads-btn").disabled, true);
+    assert.equal(
+      byId("threads-btn").getAttribute("aria-label"),
+      locale.player.threadsUnavailableAriaLabel,
+    );
+  }
+
+  view.setLocale(enLocale);
+
+  const doc: LongMorseDocument = {
+    schemaVersion: 1,
+    pluginId: "test",
+    unitId: "u1",
+    parserVersion: 1,
+    language: "en",
+    title: "Chapter 1",
+    role: "bodymatter",
+    blocks: [
+      {
+        blockId: "b1",
+        kind: "prose",
+        runs: [{ kind: "text", text: "One two. Three four." }],
+      },
+    ],
+    warnings: [],
+  };
+  const timeline = compileUnitTimeline(doc, {
+    paragraphSeparator: "==",
+    poetryLineSeparator: "<AA>",
+  });
+
+  // 2. Single-unit work at token 0 (idle): Play & Next Sentence enabled; Start & Prev Sentence disabled at start.
+  let state = loadTimeline(timeline, { startTokenIndex: 0 });
+  view.setLocationAndThreadLabels("Book", "Chapter 1", "Thread", false, false);
+  view.setShellButtonStates({ canChooseLocation: true, canOpenThreads: true });
+  view.updateProgress(state, timing, false, 1);
+
+  assert.equal(byId<HTMLButtonElement>("location-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("threads-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("play-pause-btn").disabled, false);
+  assert.equal(
+    byId("play-pause-btn").getAttribute("aria-label"),
+    enLocale.player.playAriaLabel,
+  );
+  assert.equal(byId<HTMLButtonElement>("next-sentence-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("unit-start-btn").disabled, true);
+  assert.equal(
+    byId("unit-start-btn").getAttribute("aria-label"),
+    enLocale.player.unitStartUnavailableAtStartAriaLabel,
+  );
+  assert.equal(byId<HTMLButtonElement>("prev-sentence-btn").disabled, true);
+  assert.equal(
+    byId("prev-sentence-btn").getAttribute("aria-label"),
+    enLocale.player.prevSentenceUnavailableAtStartAriaLabel,
+  );
+
+  // 3. Unit 2 (hasPrevUnit=true) at token 0: Prev Sentence enabled (steps to previous unit), Start disabled.
+  view.setLocationAndThreadLabels("Book", "Chapter 2", "Thread", true, false);
+  view.updateProgress(state, timing, false, 1);
+  assert.equal(byId<HTMLButtonElement>("prev-sentence-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("unit-start-btn").disabled, true);
+
+  // 4. Playing & paused mid-unit: all 4 transport buttons enabled; aria-label toggles Pause <-> Play.
+  view.setLocationAndThreadLabels("Book", "Chapter 1", "Thread", false, false);
+  state = play(state);
+  view.updateProgress(state, timing, false, 1);
+  assert.equal(byId<HTMLButtonElement>("play-pause-btn").disabled, false);
+  assert.equal(
+    byId("play-pause-btn").getAttribute("aria-label"),
+    enLocale.player.pauseAriaLabel,
+  );
+  assert.equal(byId<HTMLButtonElement>("unit-start-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("prev-sentence-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("next-sentence-btn").disabled, false);
+
+  state = commitPendingSeek(stepSentenceForward(pause(state)));
+  view.updateProgress(state, timing, false, 1);
+  assert.equal(
+    byId("play-pause-btn").getAttribute("aria-label"),
+    enLocale.player.playAriaLabel,
+  );
+  assert.equal(byId<HTMLButtonElement>("unit-start-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("prev-sentence-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("next-sentence-btn").disabled, false);
+
+  // 5. Ended on last unit (hasNextUnit=false): Next Sentence disabled with at-end aria-label; others enabled.
+  const ended = endUnit(state);
+  view.setLocationAndThreadLabels("Book", "Chapter 1", "Thread", false, false);
+  view.updateProgress(ended, timing, false, 1);
+  assert.equal(byId<HTMLButtonElement>("next-sentence-btn").disabled, true);
+  assert.equal(
+    byId("next-sentence-btn").getAttribute("aria-label"),
+    enLocale.player.nextSentenceUnavailableAtEndAriaLabel,
+  );
+  assert.equal(byId<HTMLButtonElement>("play-pause-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("unit-start-btn").disabled, false);
+  assert.equal(byId<HTMLButtonElement>("prev-sentence-btn").disabled, false);
+
+  // 6. Ended with next unit available (hasNextUnit=true): Next Sentence enabled (can advance to next unit).
+  assert.equal(computePlaybackControlsState(ended, false, true).nextSentence.enabled, true);
 });

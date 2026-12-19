@@ -147,6 +147,25 @@ export const EN_LOCALE: AppLocale = {
   player: {
     playAriaLabel: "Play",
     pauseAriaLabel: "Pause",
+    playUnavailableAriaLabel: "Play (inactive — no reading loaded)",
+    unitStartUnavailableNoDocAriaLabel:
+      "Jump to unit start (inactive — no reading loaded)",
+    unitStartUnavailableAtStartAriaLabel:
+      "Jump to unit start (inactive — already at start)",
+    prevSentenceUnavailableNoDocAriaLabel:
+      "Previous sentence (inactive — no reading loaded)",
+    prevSentenceUnavailableAtStartAriaLabel:
+      "Previous sentence (inactive — at start of reading)",
+    nextSentenceUnavailableNoDocAriaLabel:
+      "Next sentence (inactive — no reading loaded)",
+    nextSentenceUnavailableAtEndAriaLabel:
+      "Next sentence (inactive — at end of reading)",
+    prevUnitUnavailableAriaLabel: "Previous unit (inactive — no previous unit)",
+    nextUnitUnavailableAriaLabel: "Next unit (inactive — no next unit)",
+    locationUnavailableAriaLabel:
+      "Choose book or unit (inactive — no works in library)",
+    threadsUnavailableAriaLabel:
+      "Listening threads (inactive — no threads yet)",
     formatSentenceProgress: (current, total) => `Sentence ${current} / ${total}`,
     mutedLabel: "Muted",
     undoUnitStartDefault: "Jumped to unit start.",
@@ -157,6 +176,12 @@ export const EN_LOCALE: AppLocale = {
   },
   settings: {
     configureAbbrevLabel: (enabled, total) => `Configure (${enabled}/${total})`,
+    configureAbbrevUnavailableAriaLabel:
+      "Configure CW abbreviations (inactive — unsupported language)",
+    selectAllUnavailableAriaLabel:
+      "Select All (inactive — all already selected)",
+    selectNoneUnavailableAriaLabel:
+      "Select None (inactive — none selected)",
     abbrevLanguageName: (langCode) => {
       if (langCode === "en") return "English";
       if (langCode === "es") return "Spanish";
@@ -209,6 +234,7 @@ export const EN_LOCALE: AppLocale = {
     cancelButton: "Cancel",
     renameInputAriaLabel: (name) => `Rename ${name}`,
     confirmDelete: (name) => `Delete listening thread "${name}"?`,
+    newThreadUnavailableAriaLabel: "New thread (inactive — no active reading)",
   },
   errors: {
     schemaTooNew:

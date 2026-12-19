@@ -107,7 +107,8 @@ button:hover:not(:disabled) {
 }
 
 button:disabled {
-  opacity: 0.48;
+  opacity: 0.45;
+  color: var(--fg-muted);
   cursor: not-allowed;
 }
 
@@ -116,6 +117,12 @@ button.primary-btn {
   color: var(--accent-fg);
   border-color: var(--accent);
   font-weight: 600;
+}
+
+button.primary-btn:disabled {
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  border-color: var(--border);
 }
 
 input,

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parseHTML } from "linkedom";
+import { getLocale } from "../../src/core/i18n.js";
 import {
   createDefaultDeviceSettings,
   createDefaultListeningThread,
@@ -107,6 +108,11 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
   assert.ok(pauseIcon.querySelector("rect"));
   assert.equal(pauseIcon.hasAttribute("hidden"), true);
   assert.match(css, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s);
+  assert.match(css, /button:disabled\s*\{[^}]*opacity:\s*0\.45[^}]*cursor:\s*not-allowed/s);
+  assert.match(
+    css,
+    /button\.primary-btn:disabled\s*\{[^}]*background:\s*var\(--bg-subtle\)[^}]*color:\s*var\(--fg-muted\)/s,
+  );
   assert.equal(css.includes(".word-token.is-current"), false);
   assert.equal(css.includes(".word-token.is-hidden-word"), false);
 });
@@ -831,4 +837,107 @@ test("wcag_controls: CW Abbreviations ignores stale thread.language when documen
     document.getElementById("cw-abbreviations-list")?.textContent ?? "",
     /ABOUT → ABT/,
   );
+
+  // Issue #23: Select All / Select None & Configure inactive states and aria-labels.
+  const enLocale = getLocale("en");
+  const selectAllBtn = document.getElementById("cw-abbreviations-select-all-btn") as HTMLButtonElement;
+  const selectNoneBtn = document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement;
+  assert.equal(selectAllBtn.disabled, true);
+  assert.equal(
+    selectAllBtn.getAttribute("aria-label"),
+    enLocale.settings.selectAllUnavailableAriaLabel,
+  );
+  assert.equal(selectNoneBtn.disabled, false);
+  assert.equal(selectNoneBtn.getAttribute("aria-label"), null);
+
+  selectNoneBtn.click();
+  assert.equal(selectNoneBtn.disabled, true);
+  assert.equal(
+    selectNoneBtn.getAttribute("aria-label"),
+    enLocale.settings.selectNoneUnavailableAriaLabel,
+  );
+  assert.equal(selectAllBtn.disabled, false);
+  assert.equal(selectAllBtn.getAttribute("aria-label"), null);
+  (document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement).click();
+
+  controller.update({
+    device,
+    synced,
+    thread: null,
+    activePlugin: null,
+    swStatusLabel: "Active",
+    documentLanguage: "fr",
+  });
+  assert.equal(cfgBtn.disabled, true);
+  assert.equal(
+    cfgBtn.getAttribute("aria-label"),
+    enLocale.settings.configureAbbrevUnavailableAriaLabel,
+  );
+});
+
+test("issue #23: ThreadsModalController sets inactive aria-label on disabled New thread button", () => {
+  const { document } = loadShellDom();
+  const enLocale = getLocale("en");
+  const modal = new ThreadsModalController({
+    modal: document.getElementById("threads-modal") as HTMLElement,
+    backdrop: document.getElementById("threads-backdrop") as HTMLElement,
+    closeBtn: document.getElementById("threads-close-btn") as HTMLButtonElement,
+    conflictBanner: document.getElementById("threads-conflict-banner") as HTMLElement,
+    searchWrap: document.getElementById("threads-search-wrap") as HTMLElement,
+    searchInput: document.getElementById("threads-search-input") as HTMLInputElement,
+    currentSection: document.getElementById("threads-current-section") as HTMLElement,
+    otherList: document.getElementById("threads-other-list") as HTMLElement,
+    newThreadBtn: document.getElementById("new-thread-btn") as HTMLButtonElement,
+    onSelectThread: () => {},
+    onCreateThread: () => {},
+    onRenameThread: () => {},
+    onDeleteThread: () => {},
+    onDownloadWork: () => {},
+    onResolveKeepOffline: () => {},
+    onResolveUseServer: () => {},
+    onResolveKeepBoth: () => {},
+  });
+
+  modal.open({
+    records: [],
+    activeThreadId: null,
+    downloadedWorkIds: new Set(),
+    plugins: [],
+    sourceNames: {},
+  });
+  const newBtn = document.getElementById("new-thread-btn") as HTMLButtonElement;
+  assert.equal(newBtn.disabled, true);
+  assert.equal(
+    newBtn.getAttribute("aria-label"),
+    enLocale.threads.newThreadUnavailableAriaLabel,
+  );
+
+  modal.update({
+    records: [
+      {
+        id: "t1",
+        currentThread: createDefaultListeningThread({
+          id: "t1",
+          name: "Thread 1",
+          pluginId: "p1",
+          workId: "w1",
+          workTitle: "Work 1",
+          pluginRef: "w1",
+          unitId: "u1",
+          lastUsedAt: "2026-01-01T00:00:00.000Z",
+        }),
+        lastSyncedRevision: 1,
+        lastSyncedSnapshot: null,
+        syncedOwnerUserId: null,
+        conflictOfThreadId: null,
+        origin: "remote",
+      },
+    ],
+    activeThreadId: "t1",
+    downloadedWorkIds: new Set(["p1\u0000w1"]),
+    plugins: [{ id: "p1", displayName: "Source", status: "ready" }],
+    sourceNames: { p1: "Source" },
+  });
+  assert.equal(newBtn.disabled, false);
+  assert.equal(newBtn.getAttribute("aria-label"), null);
 });

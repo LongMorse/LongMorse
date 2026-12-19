@@ -37,10 +37,11 @@
         id="location-btn"
         type="button"
         class="location-btn"
-        aria-label="Choose work and section"
+        aria-label="Choose book or unit (inactive — no works in library)"
         data-i18n-aria-label="location-picker-btn"
         aria-controls="location-modal"
         aria-expanded="false"
+        disabled
       >
         <span id="location-label" data-i18n="location-choose">Choose reading</span>
       </button>
@@ -57,8 +58,9 @@
         <button
           id="prev-unit-btn"
           type="button"
-          aria-label="Previous section"
+          aria-label="Previous unit (inactive — no previous unit)"
           data-i18n-aria-label="prev-unit-btn"
+          disabled
         >
           &lsaquo;
         </button>
@@ -72,8 +74,9 @@
         <button
           id="next-unit-btn"
           type="button"
-          aria-label="Next section"
+          aria-label="Next unit (inactive — no next unit)"
           data-i18n-aria-label="next-unit-btn"
+          disabled
         >
           &rsaquo;
         </button>
@@ -158,10 +161,11 @@
       <button
         id="threads-btn"
         type="button"
-        aria-label="Listening threads"
+        aria-label="Listening threads (inactive — no threads yet)"
         data-i18n-aria-label="threads-btn"
         aria-controls="threads-modal"
         aria-expanded="false"
+        disabled
       >
         <svg
           width="20"
@@ -180,18 +184,20 @@
       <button
         id="unit-start-btn"
         type="button"
-        aria-label="Restart section from beginning"
+        aria-label="Jump to unit start (inactive — no reading loaded)"
         data-i18n-aria-label="unit-start-btn"
         data-i18n="unit-start-btn-text"
+        disabled
       >
         Start
       </button>
       <button
         id="prev-sentence-btn"
         type="button"
-        aria-label="Previous sentence"
+        aria-label="Previous sentence (inactive — no reading loaded)"
         data-i18n-aria-label="prev-sentence-btn"
         data-i18n="prev-sentence-btn-text"
+        disabled
       >
         &laquo; Prev
       </button>
@@ -199,7 +205,8 @@
         id="play-pause-btn"
         type="button"
         class="primary-btn"
-        aria-label="Play Morse audio"
+        aria-label="Play (inactive — no reading loaded)"
+        disabled
       >
         <svg
           id="play-icon"
@@ -227,9 +234,10 @@
       <button
         id="next-sentence-btn"
         type="button"
-        aria-label="Next sentence"
+        aria-label="Next sentence (inactive — no reading loaded)"
         data-i18n-aria-label="next-sentence-btn"
         data-i18n="next-sentence-btn-text"
+        disabled
       >
         Next &raquo;
       </button>

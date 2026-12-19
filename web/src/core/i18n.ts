@@ -28,6 +28,17 @@ export interface AppLocale {
   readonly player: {
     readonly playAriaLabel: string;
     readonly pauseAriaLabel: string;
+    readonly playUnavailableAriaLabel: string;
+    readonly unitStartUnavailableNoDocAriaLabel: string;
+    readonly unitStartUnavailableAtStartAriaLabel: string;
+    readonly prevSentenceUnavailableNoDocAriaLabel: string;
+    readonly prevSentenceUnavailableAtStartAriaLabel: string;
+    readonly nextSentenceUnavailableNoDocAriaLabel: string;
+    readonly nextSentenceUnavailableAtEndAriaLabel: string;
+    readonly prevUnitUnavailableAriaLabel: string;
+    readonly nextUnitUnavailableAriaLabel: string;
+    readonly locationUnavailableAriaLabel: string;
+    readonly threadsUnavailableAriaLabel: string;
     readonly formatSentenceProgress: (current: number, total: number) => string;
     readonly mutedLabel: string;
     readonly undoUnitStartDefault: string;
@@ -38,6 +49,9 @@ export interface AppLocale {
   };
   readonly settings: {
     readonly configureAbbrevLabel: (enabled: number, total: number) => string;
+    readonly configureAbbrevUnavailableAriaLabel: string;
+    readonly selectAllUnavailableAriaLabel: string;
+    readonly selectNoneUnavailableAriaLabel: string;
     readonly abbrevLanguageName: (langCode: string) => string;
     readonly abbrevModalTitle: (langName: string) => string;
     readonly toneRampCap: (effectiveMs: string, wpm: number) => string;
@@ -73,6 +87,7 @@ export interface AppLocale {
     readonly cancelButton: string;
     readonly renameInputAriaLabel: (name: string) => string;
     readonly confirmDelete: (name: string) => string;
+    readonly newThreadUnavailableAriaLabel: string;
   };
   readonly errors: AppErrorMessages;
 }

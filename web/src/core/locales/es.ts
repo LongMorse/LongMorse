@@ -148,6 +148,27 @@ export const ES_LOCALE: AppLocale = {
   player: {
     playAriaLabel: "Reproducir",
     pauseAriaLabel: "Pausar",
+    playUnavailableAriaLabel: "Reproducir (inactivo — sin lectura cargada)",
+    unitStartUnavailableNoDocAriaLabel:
+      "Ir al inicio de la unidad (inactivo — sin lectura cargada)",
+    unitStartUnavailableAtStartAriaLabel:
+      "Ir al inicio de la unidad (inactivo — ya estás al inicio)",
+    prevSentenceUnavailableNoDocAriaLabel:
+      "Frase anterior (inactivo — sin lectura cargada)",
+    prevSentenceUnavailableAtStartAriaLabel:
+      "Frase anterior (inactivo — al inicio de la lectura)",
+    nextSentenceUnavailableNoDocAriaLabel:
+      "Frase siguiente (inactivo — sin lectura cargada)",
+    nextSentenceUnavailableAtEndAriaLabel:
+      "Frase siguiente (inactivo — al final de la lectura)",
+    prevUnitUnavailableAriaLabel:
+      "Unidad anterior (inactivo — no hay unidad anterior)",
+    nextUnitUnavailableAriaLabel:
+      "Unidad siguiente (inactivo — no hay unidad siguiente)",
+    locationUnavailableAriaLabel:
+      "Elegir obra o unidad (inactivo — sin obras en la biblioteca)",
+    threadsUnavailableAriaLabel:
+      "Hilos de escucha (inactivo — aún no hay hilos)",
     formatSentenceProgress: (current, total) => `Frase ${current} / ${total}`,
     mutedLabel: "Mudo",
     undoUnitStartDefault: "Inicio de la unidad.",
@@ -160,6 +181,12 @@ export const ES_LOCALE: AppLocale = {
   settings: {
     configureAbbrevLabel: (enabled, total) =>
       `Configurar (${enabled}/${total})`,
+    configureAbbrevUnavailableAriaLabel:
+      "Configurar abreviaturas CW (inactivo — idioma no compatible)",
+    selectAllUnavailableAriaLabel:
+      "Todas (inactivo — ya están todas seleccionadas)",
+    selectNoneUnavailableAriaLabel:
+      "Ninguna (inactivo — ninguna seleccionada)",
     abbrevLanguageName: (langCode) => {
       if (langCode === "en") return "Inglés";
       if (langCode === "es") return "Español";
@@ -216,6 +243,7 @@ export const ES_LOCALE: AppLocale = {
     cancelButton: "Cancelar",
     renameInputAriaLabel: (name) => `Renombrar ${name}`,
     confirmDelete: (name) => `¿Eliminar el hilo de escucha "${name}"?`,
+    newThreadUnavailableAriaLabel: "Nuevo hilo (inactivo — sin lectura activa)",
   },
   errors: {
     schemaTooNew:

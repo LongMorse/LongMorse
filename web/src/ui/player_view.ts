@@ -1,6 +1,7 @@
 import { CARRYOVER_CONTEXT_LINES } from "../core/constants.js";
 import { formatCompositeTitle, getLocale, type AppLocale } from "../core/i18n.js";
 import {
+  computePlaybackControlsState,
   computeProgress,
   PlaybackState,
   SCRUB_PX_PER_WORD,
@@ -33,6 +34,7 @@ export interface PlayerViewElements {
   nextUnitBtn: HTMLButtonElement;
   locationLabel: HTMLElement;
   locationBtn?: HTMLButtonElement;
+  threadsBtn?: HTMLButtonElement;
   topGroupSelect?: HTMLSelectElement;
   topUnitSelect?: HTMLSelectElement;
   unitStepGroup?: HTMLElement;
@@ -92,6 +94,8 @@ export class PlayerView {
   private scrubMoved = false;
   private suppressNextClick = false;
   private locale: AppLocale = getLocale("en");
+  private hasPrevUnit = false;
+  private hasNextUnit = false;
 
   constructor(
     private readonly el: PlayerViewElements,
@@ -209,6 +213,41 @@ export class PlayerView {
     );
   }
 
+  private setButtonAvailability(
+    btn: HTMLButtonElement | undefined,
+    enabled: boolean,
+    activeAriaLabel: string,
+    inactiveAriaLabel: string,
+  ): void {
+    if (!btn) return;
+    if (btn.disabled === enabled) {
+      btn.disabled = !enabled;
+    }
+    const label = enabled ? activeAriaLabel : inactiveAriaLabel;
+    if (btn.getAttribute("aria-label") !== label) {
+      btn.setAttribute("aria-label", label);
+    }
+  }
+
+  setShellButtonStates(opts: {
+    canChooseLocation: boolean;
+    canOpenThreads: boolean;
+  }): void {
+    this.setButtonAvailability(
+      this.el.locationBtn,
+      opts.canChooseLocation,
+      this.locale.staticAriaLabels["location-picker-btn"] ??
+        "Choose book or unit",
+      this.locale.player.locationUnavailableAriaLabel,
+    );
+    this.setButtonAvailability(
+      this.el.threadsBtn,
+      opts.canOpenThreads,
+      this.locale.staticAriaLabels["threads-btn"] ?? "Listening threads",
+      this.locale.player.threadsUnavailableAriaLabel,
+    );
+  }
+
   setLocationAndThreadLabels(
     workTitle: string,
     unitTitle: string,
@@ -216,13 +255,25 @@ export class PlayerView {
     hasPrevUnit: boolean,
     hasNextUnit: boolean,
   ): void {
+    this.hasPrevUnit = hasPrevUnit;
+    this.hasNextUnit = hasNextUnit;
     this.el.locationLabel.textContent = workTitle.trim()
       ? formatCompositeTitle(workTitle, unitTitle)
       : (this.locale.staticText["location-choose"] ?? "Choose reading");
     this.el.threadProgress.textContent = threadName;
     this.el.threadProgress.hidden = !threadName;
-    this.el.prevUnitBtn.disabled = !hasPrevUnit;
-    this.el.nextUnitBtn.disabled = !hasNextUnit;
+    this.setButtonAvailability(
+      this.el.prevUnitBtn,
+      hasPrevUnit,
+      this.locale.staticAriaLabels["prev-unit-btn"] ?? "Previous unit",
+      this.locale.player.prevUnitUnavailableAriaLabel,
+    );
+    this.setButtonAvailability(
+      this.el.nextUnitBtn,
+      hasNextUnit,
+      this.locale.staticAriaLabels["next-unit-btn"] ?? "Next unit",
+      this.locale.player.nextUnitUnavailableAriaLabel,
+    );
   }
 
   setTopBarNavigation(
@@ -475,11 +526,43 @@ export class PlayerView {
     const isPlaying = state.status === "playing";
     this.el.playIcon.toggleAttribute("hidden", isPlaying);
     this.el.pauseIcon.toggleAttribute("hidden", !isPlaying);
-    this.el.playPauseBtn.setAttribute(
-      "aria-label",
+
+    const controls = computePlaybackControlsState(
+      state,
+      this.hasPrevUnit,
+      this.hasNextUnit,
+    );
+    this.setButtonAvailability(
+      this.el.playPauseBtn,
+      controls.playPause.enabled,
       isPlaying
         ? this.locale.player.pauseAriaLabel
         : this.locale.player.playAriaLabel,
+      this.locale.player.playUnavailableAriaLabel,
+    );
+    this.setButtonAvailability(
+      this.el.unitStartBtn,
+      controls.unitStart.enabled,
+      this.locale.staticAriaLabels["unit-start-btn"] ?? "Jump to unit start",
+      controls.unitStart.reason === "at-start"
+        ? this.locale.player.unitStartUnavailableAtStartAriaLabel
+        : this.locale.player.unitStartUnavailableNoDocAriaLabel,
+    );
+    this.setButtonAvailability(
+      this.el.prevSentenceBtn,
+      controls.prevSentence.enabled,
+      this.locale.staticAriaLabels["prev-sentence-btn"] ?? "Previous sentence",
+      controls.prevSentence.reason === "at-start"
+        ? this.locale.player.prevSentenceUnavailableAtStartAriaLabel
+        : this.locale.player.prevSentenceUnavailableNoDocAriaLabel,
+    );
+    this.setButtonAvailability(
+      this.el.nextSentenceBtn,
+      controls.nextSentence.enabled,
+      this.locale.staticAriaLabels["next-sentence-btn"] ?? "Next sentence",
+      controls.nextSentence.reason === "at-end"
+        ? this.locale.player.nextSentenceUnavailableAtEndAriaLabel
+        : this.locale.player.nextSentenceUnavailableNoDocAriaLabel,
     );
   }
 
