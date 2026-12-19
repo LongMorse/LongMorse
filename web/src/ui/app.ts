@@ -77,6 +77,7 @@ import {
 } from "../core/threads.js";
 import {
   buildUnitTransitionPrefix,
+  buildWordSpaceTransitionPrefix,
   compileUnitTimeline,
   findAlignedTokenIndex,
 } from "../core/timeline.js";
@@ -235,6 +236,7 @@ export function planActiveThreadHydration(
 
 export interface StartPlayingOptions {
   includeIdleLeadIn?: boolean;
+  includeWordSpaceLeadIn?: boolean;
   autoAdvanceTransition?: {
     alreadyElapsedSilenceSec: number;
   };
@@ -271,6 +273,7 @@ interface NavigateToUnitOptions {
   startTarget?: UnitStartTarget;
   autoplay?: boolean;
   includeIdleLeadIn?: boolean;
+  includeWordSpaceLeadIn?: boolean;
   autoAdvanceTransition?: {
     baseElapsedSilenceSec: number;
     startedAtWallMs: number;
@@ -295,6 +298,16 @@ export function buildPlaybackStartPlan(
         prefix: buildUnitTransitionPrefix(paragraphSeparator, timing),
         alreadyElapsedSilenceSec:
           options.autoAdvanceTransition.alreadyElapsedSilenceSec,
+      },
+    };
+  }
+  if (options?.includeWordSpaceLeadIn) {
+    return {
+      includeIdleLeadIn: false,
+      resetAutoAdvanceCount: true,
+      transition: {
+        prefix: buildWordSpaceTransitionPrefix(timing),
+        alreadyElapsedSilenceSec: 0,
       },
     };
   }
@@ -579,7 +592,10 @@ export class LongMorseApp {
           this.playback = endScrub(this.playback);
           void this.persistActivePosition(this.playback.targetTokenIndex);
           if (wasPlaying) {
-            void this.startPlaying({ includeIdleLeadIn: false });
+            void this.startPlaying({
+              includeIdleLeadIn: false,
+              includeWordSpaceLeadIn: true,
+            });
           } else {
             this.renderPlayer();
           }
@@ -1888,9 +1904,10 @@ export class LongMorseApp {
     if (!this.timeline || this.timeline.tokens.length === 0) return;
     const engine = this.ensureAudioEngine();
     await engine.unlock();
+    const timing = this.getCurrentTiming();
     const plan = buildPlaybackStartPlan(
       this.syncedSettingsRec.settings.paragraphSeparator,
-      this.getCurrentTiming(),
+      timing,
       options,
     );
     if (plan.resetAutoAdvanceCount) {
@@ -1898,6 +1915,7 @@ export class LongMorseApp {
     }
 
     this.playback = play(this.playback);
+    engine.setTiming(timing);
     engine.startSegment(
       this.timeline,
       this.playback.segmentStartTokenIndex,
@@ -2023,7 +2041,10 @@ export class LongMorseApp {
     });
     void this.persistActivePosition(this.playback.targetTokenIndex);
     if (wasPlaying) {
-      void this.startPlaying({ includeIdleLeadIn: false });
+      void this.startPlaying({
+        includeIdleLeadIn: false,
+        includeWordSpaceLeadIn: true,
+      });
     } else {
       this.renderPlayer();
     }
@@ -2051,6 +2072,7 @@ export class LongMorseApp {
         startTarget: crossPlan.startTarget,
         autoplay: wasPlaying,
         includeIdleLeadIn: false,
+        includeWordSpaceLeadIn: wasPlaying,
         carryoverContext: crossPlan.carryoverContext,
       },
     );
@@ -2082,7 +2104,10 @@ export class LongMorseApp {
     this.playback = commitPendingSeek(stepWord(this.playback, dir));
     void this.persistActivePosition(this.playback.targetTokenIndex);
     if (wasPlaying && this.playback.status !== "ended") {
-      void this.startPlaying({ includeIdleLeadIn: false });
+      void this.startPlaying({
+        includeIdleLeadIn: false,
+        includeWordSpaceLeadIn: true,
+      });
     } else {
       this.renderPlayer();
     }
@@ -2125,7 +2150,10 @@ export class LongMorseApp {
         : this.playback.targetTokenIndex;
     void this.persistActivePosition(persistToken);
     if (wasPlaying && this.playback.status !== "ended") {
-      void this.startPlaying({ includeIdleLeadIn: false });
+      void this.startPlaying({
+        includeIdleLeadIn: false,
+        includeWordSpaceLeadIn: true,
+      });
     } else {
       this.renderPlayer();
     }
@@ -2177,7 +2205,10 @@ export class LongMorseApp {
     this.scheduleUndoExpiry();
     void this.persistActivePosition(0);
     if (wasPlaying) {
-      void this.startPlaying({ includeIdleLeadIn: false });
+      void this.startPlaying({
+        includeIdleLeadIn: false,
+        includeWordSpaceLeadIn: true,
+      });
     } else {
       this.renderPlayer();
     }
@@ -2205,7 +2236,10 @@ export class LongMorseApp {
     this.playerView.showUndoBanner(null);
     void this.persistActivePosition(this.playback.targetTokenIndex);
     if (wasPlaying) {
-      void this.startPlaying({ includeIdleLeadIn: false });
+      void this.startPlaying({
+        includeIdleLeadIn: false,
+        includeWordSpaceLeadIn: true,
+      });
     } else {
       this.renderPlayer();
     }
@@ -2252,6 +2286,7 @@ export class LongMorseApp {
     const startTarget = options?.startTarget ?? 0;
     const autoplay = options?.autoplay ?? false;
     const includeIdleLeadIn = options?.includeIdleLeadIn ?? true;
+    const includeWordSpaceLeadIn = options?.includeWordSpaceLeadIn ?? false;
     const autoAdvanceTransition = options?.autoAdvanceTransition;
     const carryoverContext = options?.carryoverContext ?? null;
 
@@ -2347,7 +2382,10 @@ export class LongMorseApp {
             autoAdvanceTransition: { alreadyElapsedSilenceSec },
           });
         } else {
-          await this.startPlaying({ includeIdleLeadIn });
+          await this.startPlaying({
+            includeIdleLeadIn,
+            includeWordSpaceLeadIn,
+          });
         }
       }
     } finally {

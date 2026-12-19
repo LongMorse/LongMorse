@@ -151,6 +151,22 @@ function applyPoetryLineSeparator(
 }
 
 /**
+ * Builds a silent word-separator transition prefix (7 dits plus any configured
+ * extra word-space dits) so active-playback navigation pauses cleanly before
+ * keying the destination token. Farnsworth `spaceDitSec` and
+ * `additionalWordSpaceSec` are applied by `createSchedulerCursor`.
+ */
+export function buildWordSpaceTransitionPrefix(
+  spacingParams?: Pick<TimingParams, "extraWordSpaceDits">,
+): UnitTransitionPrefix {
+  const extraWordSpaceDits = resolveExtraWordSpaceDits(spacingParams);
+  return {
+    leadingGapDits: INTER_WORD_GAP_DITS + extraWordSpaceDits,
+    items: [],
+  };
+}
+
+/**
  * Builds the audio-only transition prefix played between units on continuous
  * auto-advance (two keyed separators, or two silent pause multipliers).
  */

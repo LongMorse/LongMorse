@@ -297,13 +297,31 @@ test("app: buildPlaybackStartPlan plays transition separator only on auto-advanc
   assert.equal(resumePlan.resetAutoAdvanceCount, true);
   assert.equal(resumePlan.transition, undefined);
 
-  // Seek / Sentence step while playing: no lead-in, NO == == transition prefix.
+  // Seek / pause path with includeIdleLeadIn: false alone keeps transition undefined.
   const seekPlan = buildPlaybackStartPlan("==", timing, {
     includeIdleLeadIn: false,
   });
   assert.equal(seekPlan.includeIdleLeadIn, false);
   assert.equal(seekPlan.resetAutoAdvanceCount, true);
   assert.equal(seekPlan.transition, undefined);
+
+  // Navigation during active playback uses a silent word-space lead-in prefix.
+  const navTiming: TimingParams = {
+    charWpm: 20,
+    effectiveWpm: 12,
+    extraWordSpaceDits: 2,
+    additionalWordSpaceSec: 0.4,
+  };
+  const navWhilePlayingPlan = buildPlaybackStartPlan("==", navTiming, {
+    includeIdleLeadIn: false,
+    includeWordSpaceLeadIn: true,
+  });
+  assert.equal(navWhilePlayingPlan.includeIdleLeadIn, false);
+  assert.equal(navWhilePlayingPlan.resetAutoAdvanceCount, true);
+  assert.ok(navWhilePlayingPlan.transition);
+  assert.equal(navWhilePlayingPlan.transition.alreadyElapsedSilenceSec, 0);
+  assert.equal(navWhilePlayingPlan.transition.prefix.leadingGapDits, 9);
+  assert.deepEqual(navWhilePlayingPlan.transition.prefix.items, []);
 
   // Continuous auto-advance between units: includes two == transition prefix items.
   const autoPlan = buildPlaybackStartPlan("==", timing, {

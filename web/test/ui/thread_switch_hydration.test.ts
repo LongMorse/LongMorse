@@ -5,6 +5,10 @@ import test from "node:test";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { parseHTML } from "linkedom";
+import type {
+  AudioEngine,
+  UnitTransitionOptions,
+} from "../../src/adapters/audio-engine.js";
 import { LongMorseHttpClient } from "../../src/adapters/http_client.js";
 import { LongMorseIDB, openLongMorseDB } from "../../src/adapters/idb.js";
 import { getLocale } from "../../src/core/i18n.js";
@@ -19,6 +23,8 @@ import type {
   LongMorseDocument,
   PluginCapabilities,
   ThreadRecord,
+  TimingParams,
+  UnitTimeline,
   WorkOutlineResponse,
 } from "../../src/core/types.js";
 import {
@@ -866,6 +872,225 @@ test("Issue #23: Welcome screen disables inactive player and shell buttons with 
     checkBtn("next-unit-btn", enLocale.player.nextUnitUnavailableAriaLabel);
     checkBtn("location-btn", enLocale.player.locationUnavailableAriaLabel);
     checkBtn("threads-btn", enLocale.player.threadsUnavailableAriaLabel);
+  } finally {
+    restoreOnline();
+  }
+});
+
+test("Issue #24: navigating during active playback inserts configured word-separator silence without changing paused navigation", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const doc1 = makeDoc(
+      "local-src",
+      "u1",
+      "First sentence here. Second sentence here. Third sentence here.",
+      "Chapter 1",
+    );
+    const doc2 = makeDoc(
+      "local-src",
+      "u2",
+      "Next unit opens cleanly.",
+      "Chapter 2",
+    );
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-nav",
+    });
+    const libWork: LibraryWorkRecord = {
+      pluginId: "local-src",
+      workId: "work-nav",
+      workTitle: "Nav Book",
+      workRef: "work-nav",
+      origin: "local",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const nodes: CatalogNodeRecord[] = [
+      {
+        pluginId: "local-src",
+        nodeId: "work-nav:u1",
+        workId: "work-nav",
+        workTitle: "Nav Book",
+        parentId: null,
+        kind: "unit",
+        title: "Chapter 1",
+        unitId: "u1",
+        pluginRef: "u1",
+        orderIndex: 0,
+        origin: "local",
+      },
+      {
+        pluginId: "local-src",
+        nodeId: "work-nav:u2",
+        workId: "work-nav",
+        workTitle: "Nav Book",
+        parentId: null,
+        kind: "unit",
+        title: "Chapter 2",
+        unitId: "u2",
+        pluginRef: "u2",
+        orderIndex: 1,
+        origin: "local",
+      },
+    ];
+    await idb.stageDocument("imp-nav-1", doc1, "work-nav", "local");
+    await idb.promoteImportStaging("imp-nav-1", [nodes[0]!], libWork);
+    await idb.stageDocument("imp-nav-2", doc2, "work-nav", "local");
+    await idb.promoteImportStaging("imp-nav-2", nodes, libWork);
+
+    const thread = makeThread({
+      id: "t-nav",
+      pluginId: "local-src",
+      workId: "work-nav",
+      workTitle: "Nav Book",
+      unitId: "u1",
+      pluginRef: "u1",
+      tokenIndex: 0,
+      origin: "local",
+    });
+    thread.currentThread.wpm = 20;
+    thread.currentThread.trainingSpaceEnabled = true;
+    thread.currentThread.effectiveWpm = 12;
+    thread.currentThread.additionalWordSpaceMs = 350;
+    await idb.saveThread(thread);
+
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    interface StartCall {
+      startTokenIndex: number;
+      includeIdleLeadIn: boolean;
+      transition: UnitTransitionOptions | undefined;
+    }
+    const startCalls: StartCall[] = [];
+    const timingCalls: TimingParams[] = [];
+    const stubEngine: AudioEngine = {
+      unlock: async () => {},
+      startSegment: (
+        _timeline: UnitTimeline,
+        startTokenIndex: number,
+        _epoch: number,
+        includeIdleLeadIn: boolean,
+        transition?: UnitTransitionOptions,
+      ) => {
+        startCalls.push({ startTokenIndex, includeIdleLeadIn, transition });
+      },
+      stopSegment: () => {},
+      setTiming: (t: TimingParams) => {
+        timingCalls.push(t);
+      },
+      setPitchHz: () => {},
+      setToneShape: () => {},
+      setRampSec: () => {},
+      setVolume: () => {},
+      getCurrentTimeSec: () => 0,
+      getProjectedTokenStarts: () => [],
+      getAudioState: () => "running",
+      dispose: () => {},
+    };
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    (app as unknown as { audioEngine: AudioEngine }).audioEngine = stubEngine;
+    await app.init();
+
+    const playPauseBtn = document.getElementById("play-pause-btn") as HTMLButtonElement;
+    const nextSentBtn = document.getElementById("next-sentence-btn") as HTMLButtonElement;
+    const prevSentBtn = document.getElementById("prev-sentence-btn") as HTMLButtonElement;
+    const unitStartBtn = document.getElementById("unit-start-btn") as HTMLButtonElement;
+
+    const assertWordSpaceTransition = (call: StartCall | undefined, expectedToken?: number) => {
+      assert.ok(call);
+      assert.equal(call.includeIdleLeadIn, false);
+      assert.ok(call.transition);
+      assert.equal(call.transition.prefix.leadingGapDits, 7);
+      assert.deepEqual(call.transition.prefix.items, []);
+      assert.equal(call.transition.alreadyElapsedSilenceSec, 0);
+      if (expectedToken !== undefined) {
+        assert.equal(call.startTokenIndex, expectedToken);
+      }
+      const lastTiming = timingCalls[timingCalls.length - 1];
+      assert.equal(lastTiming?.charWpm, 20);
+      assert.equal(lastTiming?.effectiveWpm, 12);
+      assert.equal(lastTiming?.additionalWordSpaceSec, 0.35);
+    };
+
+    // 1. Play from idle -> standard idle lead-in, no word-space transition.
+    playPauseBtn.click();
+    await waitForCondition(() => startCalls.length === 1);
+    assert.equal(startCalls[0]?.includeIdleLeadIn, true);
+    assert.equal(startCalls[0]?.transition, undefined);
+
+    // 2. Navigate forward by sentence while playing -> word-space transition.
+    nextSentBtn.click();
+    await waitForCondition(() => startCalls.length === 2);
+    assertWordSpaceTransition(startCalls[1], 3);
+
+    // 3. Step word forward while playing -> word-space transition.
+    const WinEvent = document.defaultView!.Event;
+    document.dispatchEvent(
+      Object.assign(new WinEvent("keydown", { bubbles: true, cancelable: true }), {
+        key: "ArrowRight",
+      }),
+    );
+    await waitForCondition(() => startCalls.length === 3);
+    assertWordSpaceTransition(startCalls[2], 4);
+
+    // 4. Jump to unit start while playing -> word-space transition.
+    unitStartBtn.click();
+    await waitForCondition(() => startCalls.length === 4);
+    assertWordSpaceTransition(startCalls[3], 0);
+
+    // 5. Navigate backward from sentence 0 (at token 0) -> no unit before u1, stays in u1 sentence 0.
+    // Step to last sentence of u1 and then cross into u2 while playing -> word-space transition (not == ==).
+    nextSentBtn.click();
+    await waitForCondition(() => startCalls.length === 5);
+    nextSentBtn.click();
+    await waitForCondition(() => startCalls.length === 6);
+    assertWordSpaceTransition(startCalls[5], 6);
+
+    nextSentBtn.click();
+    await waitForCondition(() => startCalls.length === 7);
+    assertWordSpaceTransition(startCalls[6], 0);
+    assert.ok(document.getElementById("location-label")!.textContent!.includes("Chapter 2"));
+
+    // 6. Cross backward from u2 back to u1 last sentence while playing -> word-space transition.
+    prevSentBtn.click();
+    await waitForCondition(() => startCalls.length === 8);
+    assertWordSpaceTransition(startCalls[7], 6);
+
+    // 7. Pause playback, navigate while paused (must NOT start audio), then Resume -> normal idle lead-in.
+    playPauseBtn.click();
+    const callsWhilePaused = startCalls.length;
+    prevSentBtn.click();
+    nextSentBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(startCalls.length, callsWhilePaused);
+
+    playPauseBtn.click();
+    await waitForCondition(() => startCalls.length === callsWhilePaused + 1);
+    const resumed = startCalls[startCalls.length - 1];
+    assert.equal(resumed?.includeIdleLeadIn, true);
+    assert.equal(resumed?.transition, undefined);
   } finally {
     restoreOnline();
   }

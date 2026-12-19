@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { farnsworthSpaceDitSec } from "../../src/core/morse.js";
 import {
   createSchedulerCursor,
   LOOKAHEAD_SEC,
@@ -8,6 +9,7 @@ import {
 } from "../../src/core/scheduler.js";
 import {
   buildUnitTransitionPrefix,
+  buildWordSpaceTransitionPrefix,
   compileUnitTimeline,
 } from "../../src/core/timeline.js";
 import type { LongMorseDocument, TimingParams } from "../../src/core/types.js";
@@ -205,4 +207,75 @@ test("wav: constants, tone harmonics, silent WAV, and <= 64 MB rolling chunk bud
     "sine",
   );
   assert.equal(sineChunk.completed, true);
+});
+
+test("scheduler & wav: buildWordSpaceTransitionPrefix delays first tone by configured word space + Farnsworth + additionalWordSpaceSec", () => {
+  const tl = compileUnitTimeline(makeWordsDoc(2));
+
+  // Standard 20 WPM -> 7 * 0.06 = 0.42s before first tone.
+  const stdTiming: TimingParams = { charWpm: 20 };
+  const stdPrefix = buildWordSpaceTransitionPrefix(stdTiming);
+  assert.equal(stdPrefix.leadingGapDits, 7);
+  assert.deepEqual(stdPrefix.items, []);
+  const stdCursor = createSchedulerCursor(0, 0, false, {
+    prefix: stdPrefix,
+    timing: stdTiming,
+  });
+  const stdStep = scheduleLookaheadWindow(tl, stdCursor, 0, stdTiming, 2);
+  assert.ok(Math.abs((stdStep.tones[0]?.startSec ?? 0) - 0.42) < 1e-9);
+
+  // Farnsworth (20/10 WPM) + extraWordSpaceDits=2 + additionalWordSpaceSec=0.5s.
+  const farnTiming: TimingParams = {
+    charWpm: 20,
+    effectiveWpm: 10,
+    extraWordSpaceDits: 2,
+    additionalWordSpaceSec: 0.5,
+  };
+  const farnPrefix = buildWordSpaceTransitionPrefix(farnTiming);
+  assert.equal(farnPrefix.leadingGapDits, 9);
+  assert.deepEqual(farnPrefix.items, []);
+
+  const expectedSilenceSec = 9 * farnsworthSpaceDitSec(20, 10) + 0.5;
+  const farnCursor = createSchedulerCursor(0, 0, false, {
+    prefix: farnPrefix,
+    timing: farnTiming,
+  });
+  const projected = projectUpcomingTokenStarts(tl, farnCursor, farnTiming, 10);
+  assert.ok(
+    Math.abs((projected[0]?.startSec ?? 0) - expectedSilenceSec) < 1e-9,
+  );
+
+  const farnStep = scheduleLookaheadWindow(tl, farnCursor, 0, farnTiming, 10);
+  assert.ok(
+    Math.abs((farnStep.tones[0]?.startSec ?? 0) - expectedSilenceSec) < 1e-9,
+  );
+
+  const sampleRate = 8000;
+  const wav = renderWavChunk(
+    tl,
+    createSchedulerCursor(0, 0, false, {
+      prefix: farnPrefix,
+      timing: farnTiming,
+    }),
+    farnTiming,
+    650,
+    { rampSec: 0 },
+    0,
+    60,
+    sampleRate,
+    "sine",
+  );
+  assert.equal(wav.completed, true);
+  assert.ok(
+    Math.abs((wav.tokenStarts[0]?.startSec ?? 0) - expectedSilenceSec) < 1e-9,
+  );
+  const view = new DataView(
+    wav.wavBytes.buffer,
+    wav.wavBytes.byteOffset,
+    wav.wavBytes.byteLength,
+  );
+  const silentSamplesBeforeTone = Math.floor(expectedSilenceSec * sampleRate) - 2;
+  for (let i = 0; i < silentSamplesBeforeTone; i++) {
+    assert.equal(view.getInt16(44 + i * 2, true), 0);
+  }
 });
