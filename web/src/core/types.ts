@@ -172,9 +172,41 @@ export interface BrowseNode {
   downloadable?: boolean;
 }
 
+export interface BrowseSearchField {
+  name: string;
+  label: string;
+  placeholder?: string;
+}
+
+export interface BrowseSearchScope {
+  id: string;
+  label: string;
+  fields?: BrowseSearchField[];
+}
+
+export interface BrowseSearchCapabilities {
+  supported: boolean;
+  activeScope?: string;
+  scopes?: BrowseSearchScope[];
+}
+
+export interface BrowseFacetOption {
+  id: string;
+  title: string;
+  count?: number;
+  active?: boolean;
+}
+
+export interface BrowseFacetGroup {
+  title: string;
+  options: BrowseFacetOption[];
+}
+
 export interface BrowseResponse {
   nodes: BrowseNode[];
   nextCursor?: string;
+  search?: BrowseSearchCapabilities;
+  facets?: BrowseFacetGroup[];
 }
 
 export interface CatalogTreeNode {

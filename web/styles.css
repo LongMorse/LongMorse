@@ -898,3 +898,133 @@ input[type="checkbox"] {
   font-size: 1rem;
   font-weight: 600;
 }
+
+/* Sources drawer scoped search, facets & adaptive Filter panel (320 px drawer-safe) */
+.source-browse-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.source-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.source-scope-label {
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+}
+
+.source-scope-select {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 40px;
+}
+
+.source-search-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.source-search-row {
+  min-width: 0;
+}
+
+.source-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.source-filter-toggle,
+.source-reset-btn,
+.source-expired-return-btn {
+  flex: 0 0 auto;
+  min-height: 38px;
+  padding: 0 0.65rem;
+  white-space: nowrap;
+}
+
+.source-reset-btn {
+  margin-left: auto;
+}
+
+.source-filter-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+}
+
+.source-filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+
+.source-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.source-filter-heading {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.source-facet-group,
+.source-search-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.source-facet-group label,
+.source-search-field label {
+  font-size: 0.82rem;
+}
+
+.source-facet-select,
+.source-search-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  box-sizing: border-box;
+}
+
+.source-filter-hint {
+  margin: 0;
+}
+
+.source-expired-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+}

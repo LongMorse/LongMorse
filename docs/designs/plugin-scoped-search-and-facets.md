@@ -1,7 +1,7 @@
 # Plugin Contract v1: Scoped Search, Facets & Adaptive Sources UI
 
 * **Author:** Michael K Johnson
-* **Status:** Proposed (Target: Closed Beta; lands before LongMorse-EPUB OPDS 2.0)
+* **Status:** Implemented
 * **Date:** 2026-12-19
 * **Parent Design:** [Four-Part Plugin Contract](./plugin-contract.md)
 * **Related Specs:** [LongMorse Technical Design](./longmorse.md), [Generic OPDS 2.0 Feed Reader (`opds2-feeds.md` in `LongMorse-EPUB`)](https://github.com/LongMorse/LongMorse-EPUB/blob/main/docs/designs/opds2-feeds.md)
@@ -240,7 +240,7 @@ Extend `longmorse-tck` conformance validation to validate `BrowseResponse.search
 * **Proposed Changes:** Preserve `"additionalProperties": false` on `BrowseResponse` and `BrowseNode`; add optional `search` and `facets[]` (`maxItems: 10`) using a unified `scopes[]` shape (omitting top-level `fields[]` on `BrowseSearchCapabilities`) with `"additionalProperties": false` on all five `$defs`:
   * `BrowseSearchField`: `required: ["name", "label"]`, `name` (`pattern: "^[a-zA-Z0-9_]{1,32}$"`), `label` (non-empty plain text, `minLength: 1, maxLength: 64`), optional `placeholder` (`minLength: 1, maxLength: 128`).
   * `BrowseSearchScope`: `required: ["id", "label"]`, `id` (`pattern: "^[a-z0-9][a-z0-9_-]{0,62}$"`), `label` (`minLength: 1, maxLength: 128`), optional `fields` (`maxItems: 8`).
-  * `BrowseSearchCapabilities`: `required: ["supported"]`, optional `activeScope` (`pattern: "^[a-z0-9][a-z0-9_-]{0,62}$"`), optional `scopes` (`minItems: 1, maxItems: 32`), enforced via JSON Schema conditional (`if: { properties: { supported: { const: true } } }, then: { required: ["scopes"] }, else: { not: { required: ["scopes"] } }`).
+  * `BrowseSearchCapabilities`: `required: ["supported"]`, optional `activeScope` (`pattern: "^[a-z0-9][a-z0-9_-]{0,62}$"`), optional `scopes` (`minItems: 1, maxItems: 32`), enforced via `oneOf` (`supported: true` requires `scopes`; `supported: false` forbids `scopes`, preserving `additionalProperties: false` under Ajv `strict: true`).
   * `BrowseFacetOption`: `required: ["id", "title"]`, `id` (`minLength: 1, maxLength: 128`), `title` (`minLength: 1, maxLength: 128`), optional `count` (`integer`, `minimum: 0`), optional `active` (`boolean`).
   * `BrowseFacetGroup`: `required: ["title", "options"]`, `title` (`minLength: 1, maxLength: 64`), `options` (`minItems: 1, maxItems: 50`).
 

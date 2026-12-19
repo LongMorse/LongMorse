@@ -282,3 +282,139 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowseSearchAndFacetsValidation(t *testing.T) {
+	v, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator() failed: %v", err)
+	}
+	validBrowse := readFixture(t, "browse.valid.json")
+
+	// Legacy BrowseResponse omitting search and facets remains valid.
+	legacyBrowse := mutateJSON(t, validBrowse, func(m map[string]any) {
+		delete(m, "search")
+		delete(m, "facets")
+	})
+	if err := v.ValidateBrowseResponse(legacyBrowse); err != nil {
+		t.Fatalf("legacy BrowseResponse failed validation: %v", err)
+	}
+
+	// supported: false without scopes is valid.
+	unsupportedSearch := mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["search"] = map[string]any{"supported": false}
+	})
+	if err := v.ValidateBrowseResponse(unsupportedSearch); err != nil {
+		t.Fatalf("supported=false without scopes failed validation: %v", err)
+	}
+
+	browseRejections := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{
+			name: "supported true without scopes",
+			mutate: func(m map[string]any) {
+				m["search"] = map[string]any{"supported": true}
+			},
+		},
+		{
+			name: "supported false with scopes",
+			mutate: func(m map[string]any) {
+				m["search"] = map[string]any{
+					"supported": false,
+					"scopes":    []any{map[string]any{"id": "s1", "label": "Catalog"}},
+				}
+			},
+		},
+		{
+			name: "top-level fields on BrowseSearchCapabilities",
+			mutate: func(m map[string]any) {
+				search, ok := m["search"].(map[string]any)
+				if !ok {
+					t.Fatal("expected search object in browse fixture")
+				}
+				search["fields"] = []any{map[string]any{"name": "author", "label": "Author"}}
+			},
+		},
+		{
+			name: "dotted field name rejected",
+			mutate: func(m map[string]any) {
+				m["search"] = map[string]any{
+					"supported": true,
+					"scopes": []any{
+						map[string]any{
+							"id":     "s1",
+							"label":  "Catalog",
+							"fields": []any{map[string]any{"name": "bad.name", "label": "Bad"}},
+						},
+					},
+				}
+			},
+		},
+		{
+			name: "more than 8 search fields",
+			mutate: func(m map[string]any) {
+				fields := make([]any, 0, 9)
+				for i := 0; i < 9; i++ {
+					fields = append(fields, map[string]any{"name": string(rune('a' + i)), "label": "Field"})
+				}
+				m["search"] = map[string]any{
+					"supported": true,
+					"scopes":    []any{map[string]any{"id": "s1", "label": "Catalog", "fields": fields}},
+				}
+			},
+		},
+		{
+			name: "invalid scope id",
+			mutate: func(m map[string]any) {
+				m["search"] = map[string]any{
+					"supported": true,
+					"scopes":    []any{map[string]any{"id": "Bad/Scope", "label": "Catalog"}},
+				}
+			},
+		},
+		{
+			name: "more than 10 facet groups",
+			mutate: func(m map[string]any) {
+				groups := make([]any, 0, 11)
+				for i := 0; i < 11; i++ {
+					groups = append(groups, map[string]any{
+						"title":   "Group",
+						"options": []any{map[string]any{"id": "opt-1", "title": "Option"}},
+					})
+				}
+				m["facets"] = groups
+			},
+		},
+		{
+			name: "negative facet option count",
+			mutate: func(m map[string]any) {
+				m["facets"] = []any{
+					map[string]any{
+						"title":   "Sort",
+						"options": []any{map[string]any{"id": "opt-1", "title": "Opt", "count": -1}},
+					},
+				}
+			},
+		},
+		{
+			name: "unknown property on facet option",
+			mutate: func(m map[string]any) {
+				m["facets"] = []any{
+					map[string]any{
+						"title":   "Sort",
+						"options": []any{map[string]any{"id": "opt-1", "title": "Opt", "extra": true}},
+					},
+				}
+			},
+		},
+	}
+
+	for _, tc := range browseRejections {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, tc.mutate)); err == nil {
+				t.Fatalf("expected BrowseResponse validation error for %s", tc.name)
+			}
+		})
+	}
+}

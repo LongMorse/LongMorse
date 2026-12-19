@@ -70,10 +70,11 @@ func (r *Runner) checkManifest(ctx context.Context) (*contracts.PluginManifest, 
 }
 
 type browseResult struct {
-	unitID      string
-	detail      string
-	sawOnDemand bool
-	workRefs    []string
+	unitID        string
+	detail        string
+	sawOnDemand   bool
+	workRefs      []string
+	facetOptionID string
 }
 
 func (r *Runner) checkBrowse(ctx context.Context, manifest *contracts.PluginManifest) (browseResult, error) {
@@ -85,6 +86,12 @@ func (r *Runner) checkBrowse(ctx context.Context, manifest *contracts.PluginMani
 	if res.sawOnDemand && (manifest == nil || !manifest.Capabilities.WorkOutline) {
 		return browseResult{}, fmt.Errorf("/v1/browse emitted acquisition=\"on-demand\" node without capabilities.workOutline=true in manifest")
 	}
+	if res.facetOptionID != "" {
+		if err := r.verifyFacetBrowse(ctx, res.facetOptionID); err != nil {
+			return browseResult{}, err
+		}
+		res.detail += "; facet verified"
+	}
 	return res, nil
 }
 
@@ -94,6 +101,7 @@ func (r *Runner) browseNode(ctx context.Context, nodeID string, depth int, seenR
 		return browseResult{}, err
 	}
 	out := collectBrowsePage(br.Nodes, depth, seenRefs)
+	out.facetOptionID = pickFacetOptionID(br.Facets)
 	if out.unitID != "" {
 		return out, nil
 	}
@@ -162,6 +170,9 @@ func (r *Runner) descendBrowseGroup(ctx context.Context, nodes []contracts.Brows
 
 func mergeBrowseResults(parent, child browseResult) browseResult {
 	child.sawOnDemand = child.sawOnDemand || parent.sawOnDemand
+	if child.facetOptionID == "" {
+		child.facetOptionID = parent.facetOptionID
+	}
 	for _, ref := range parent.workRefs {
 		if len(child.workRefs) >= 2 {
 			break
@@ -279,6 +290,53 @@ func collectOutlineNodeIDs(workRef string, nodes []contracts.CatalogTreeNode, se
 	return firstUnit, nil
 }
 
+func pickFacetOptionID(facets []contracts.BrowseFacetGroup) string {
+	var fallback string
+	for _, grp := range facets {
+		for _, opt := range grp.Options {
+			if opt.ID == "" {
+				continue
+			}
+			if fallback == "" {
+				fallback = opt.ID
+			}
+			if opt.Active == nil || !*opt.Active {
+				return opt.ID
+			}
+		}
+	}
+	return fallback
+}
+
+func (r *Runner) verifyFacetBrowse(ctx context.Context, optionID string) error {
+	pathAndQuery := "/v1/browse?node=" + url.QueryEscape(optionID)
+	resp, err := r.doRequest(ctx, http.MethodGet, pathAndQuery, nil, config.ProxyMetadataMaxBytes)
+	if err != nil {
+		return err
+	}
+	if resp.statusCode == http.StatusOK {
+		if err := r.validator.ValidateBrowseResponse(resp.body); err != nil {
+			return fmt.Errorf("%s facet schema validation failed: %w", pathAndQuery, err)
+		}
+		return nil
+	}
+	if resp.statusCode == http.StatusGone {
+		var errEnv struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(resp.body, &errEnv); err != nil {
+			return fmt.Errorf("%s returned HTTP 410 with invalid JSON error body: %w", pathAndQuery, err)
+		}
+		if errEnv.Error.Code != "browse_token_expired" {
+			return fmt.Errorf("%s returned HTTP 410 with error.code=%q, want %q", pathAndQuery, errEnv.Error.Code, "browse_token_expired")
+		}
+		return nil
+	}
+	return fmt.Errorf("GET %s returned HTTP %d, want 200 or 410", pathAndQuery, resp.statusCode)
+}
+
 func (r *Runner) checkSearch(ctx context.Context) (string, error) {
 	resp, err := r.doRequest(ctx, http.MethodGet, "/v1/search?q=test", nil, config.ProxyMetadataMaxBytes)
 	if err != nil {
@@ -289,6 +347,16 @@ func (r *Runner) checkSearch(ctx context.Context) (string, error) {
 	}
 	if err := r.validator.ValidateBrowseResponse(resp.body); err != nil {
 		return "", fmt.Errorf("/v1/search schema validation failed: %w", err)
+	}
+	var br contracts.BrowseResponse
+	if err := json.Unmarshal(resp.body, &br); err != nil {
+		return "", fmt.Errorf("decode /v1/search BrowseResponse: %w", err)
+	}
+	if optID := pickFacetOptionID(br.Facets); optID != "" {
+		if err := r.verifyFacetBrowse(ctx, optID); err != nil {
+			return "", err
+		}
+		return "search schema and facet valid", nil
 	}
 	return "search schema valid", nil
 }

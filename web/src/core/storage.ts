@@ -329,7 +329,8 @@ export function encodeContentVariantQuery(
 
 /**
  * Builds `/v1/browse` and `/v1/search` query params combining non-presentation
- * content-variant settings with optional `node`, `q`, and `cursor` parameters.
+ * content-variant settings with optional `node`, `q`, `cursor`, `scope`, and
+ * dot-less `field_<name>` parameters.
  */
 export function buildPluginBrowseParams(
   pluginId: string,
@@ -339,6 +340,8 @@ export function buildPluginBrowseParams(
   parentId?: string,
   query?: string,
   cursor?: string,
+  scope?: string,
+  fields?: Readonly<Record<string, string>>,
 ): URLSearchParams {
   const params = encodeContentVariantQuery(
     pluginId,
@@ -349,11 +352,24 @@ export function buildPluginBrowseParams(
   if (parentId) {
     params.set("node", parentId);
   }
-  if (query) {
-    params.set("q", query);
+  const trimmedQuery = typeof query === "string" ? query.trim() : "";
+  if (trimmedQuery) {
+    params.set("q", trimmedQuery);
   }
   if (cursor) {
     params.set("cursor", cursor);
+  }
+  const trimmedScope = typeof scope === "string" ? scope.trim() : "";
+  if (trimmedScope) {
+    params.set("scope", trimmedScope);
+  }
+  if (fields) {
+    for (const key of Object.keys(fields).sort()) {
+      const val = fields[key]?.trim();
+      if (val) {
+        params.set(`field_${key}`, val);
+      }
+    }
   }
   return params;
 }

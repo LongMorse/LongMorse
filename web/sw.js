@@ -39,6 +39,7 @@ const SHELL_URLS = [
   "./js/adapters/http_client.js",
   "./js/adapters/local_import.js",
   "./js/ui/source_settings_renderer.js",
+  "./js/ui/source_browse_controls.js",
   "./js/ui/player_view.js",
   "./js/ui/drawer_nav.js",
   "./js/ui/settings_drawer.js",

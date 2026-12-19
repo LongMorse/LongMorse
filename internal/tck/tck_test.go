@@ -530,3 +530,117 @@ func TestTCKFailureModes(t *testing.T) {
 		}
 	})
 }
+
+func TestTCKScopedSearchAndFacets(t *testing.T) {
+	manifestJSON := []byte(`{"apiVersion":1,"id":"opds-plugin","version":"0.1.0","displayName":"OPDS 2","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":true,"localExtensions":[".epub"],"userCleanup":false}}`)
+
+	t.Run("accepts valid search scopes and facet 200 or 410 browse_token_expired", func(t *testing.T) {
+		for _, facetStatus := range []int{http.StatusOK, http.StatusGone} {
+			var sawFacetNode string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/healthz":
+					w.WriteHeader(http.StatusOK)
+				case "/v1/manifest":
+					if r.Header.Get("If-None-Match") == `"m1"` {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("ETag", `"m1"`)
+					w.Header().Set("Content-Type", "application/json")
+					mustWriteTCKResp(t, w, manifestJSON)
+				case "/v1/browse":
+					w.Header().Set("Content-Type", "application/json")
+					node := r.URL.Query().Get("node")
+					if node == "" {
+						mustWriteTCKResp(t, w, []byte(`{
+							"nodes":[{"id":"opds-main/book-1","kind":"unit","title":"Book 1","workId":"book-1","workTitle":"Book 1"}],
+							"search":{"supported":true,"activeScope":"opds-main","scopes":[{"id":"opds-main","label":"Main","fields":[{"name":"author","label":"Author"}]}]},
+							"facets":[{"title":"Sort","options":[{"id":"n/opds-main/active1","title":"Recent","active":true},{"id":"n/opds-main/next1","title":"Title"}]}]
+						}`))
+						return
+					}
+					sawFacetNode = node
+					if facetStatus == http.StatusGone {
+						w.WriteHeader(http.StatusGone)
+						mustWriteTCKResp(t, w, []byte(`{"error":{"code":"browse_token_expired","message":"expired"}}`))
+						return
+					}
+					mustWriteTCKResp(t, w, []byte(`{"nodes":[]}`))
+				case "/v1/search":
+					w.Header().Set("Content-Type", "application/json")
+					mustWriteTCKResp(t, w, []byte(`{
+						"nodes":[{"id":"opds-main/book-1","kind":"unit","title":"Book 1","workId":"book-1","workTitle":"Book 1"}],
+						"facets":[{"title":"Lang","options":[{"id":"n/opds-main/en1","title":"English"}]}]
+					}`))
+				case "/v1/content/opds-main/book-1":
+					w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+					mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"pluginId":"opds-plugin","unitId":"opds-main/book-1","parserVersion":1,"language":"en","title":"Book 1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"divider"}],"warnings":[]}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+
+			runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
+			if err != nil {
+				srv.Close()
+				t.Fatalf("NewRunner: %v", err)
+			}
+			report := runner.Run(context.Background())
+			srv.Close()
+			if !report.Passed {
+				t.Fatalf("expected pass for facet status %d, got %+v", facetStatus, report)
+			}
+			if sawFacetNode != "n/opds-main/en1" && sawFacetNode != "n/opds-main/next1" {
+				t.Fatalf("expected TCK to visit non-active facet node, got %q", sawFacetNode)
+			}
+			assertCheckStatus(t, report, "browse", tck.StatusPass)
+			assertCheckStatus(t, report, "search", tck.StatusPass)
+		}
+	})
+
+	t.Run("rejects 410 wrong error code and invalid search schema", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/healthz":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/manifest":
+				if r.Header.Get("If-None-Match") == `"m2"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"m2"`)
+				w.Header().Set("Content-Type", "application/json")
+				mustWriteTCKResp(t, w, manifestJSON)
+			case "/v1/browse":
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("node") == "" {
+					mustWriteTCKResp(t, w, []byte(`{
+						"nodes":[{"id":"b1","kind":"unit","title":"B1","workId":"b1","workTitle":"B1"}],
+						"facets":[{"title":"Sort","options":[{"id":"n/f/1","title":"Title"}]}]
+					}`))
+					return
+				}
+				w.WriteHeader(http.StatusGone)
+				mustWriteTCKResp(t, w, []byte(`{"error":{"code":"wrong_code","message":"bad"}}`))
+			case "/v1/search":
+				w.Header().Set("Content-Type", "application/json")
+				mustWriteTCKResp(t, w, []byte(`{"nodes":[],"search":{"supported":true}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		report := runner.Run(context.Background())
+		if report.Passed {
+			t.Fatalf("expected failure for wrong 410 code and invalid search schema")
+		}
+		assertCheckStatus(t, report, "browse", tck.StatusFail)
+		assertCheckStatus(t, report, "search", tck.StatusFail)
+	})
+}

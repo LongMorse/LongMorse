@@ -1020,7 +1020,10 @@ test("drawer_nav: Sources browse rows use nowrap title/action layout and inline 
 
   const searchForm = sourcesPanel.querySelector("form");
   assert.ok(searchForm);
-  assert.ok(searchForm.classList.contains("inline-input-group"));
+  assert.ok(searchForm.classList.contains("source-search-form"));
+  assert.ok(
+    sourcesPanel.querySelector(".source-search-row.inline-input-group"),
+  );
 
   const browseRows = [...sourcesPanel.querySelectorAll(".card-item-row")].filter(
     (row) => row.querySelector(":scope > .banner-actions"),
@@ -1074,4 +1077,202 @@ test("drawer_nav: conditional Admin footer shows only for admin role across open
     principal: { userId: "u-2", username: "alice", role: "admin" },
   });
   assert.equal(footer.hidden, false);
+});
+
+test("drawer_nav: supports filter-only search, empty-page Load more, active facet pagination, state preservation across updates, and 410 recovery", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const findBtn = (
+    panel: HTMLElement,
+    label: string,
+  ): HTMLButtonElement | undefined =>
+    [...panel.querySelectorAll("button")].find(
+      (b) => b.textContent === label,
+    ) as HTMLButtonElement | undefined;
+
+  const calls: Array<{
+    parentId?: string;
+    query?: string;
+    noCache?: boolean;
+    cursor?: string;
+    scope?: string;
+    fields?: Readonly<Record<string, string>>;
+  }> = [];
+  let failExpiredOnce = false;
+
+  const opdsSearchMeta = {
+    supported: true,
+    activeScope: "opds-main",
+    scopes: [
+      {
+        id: "opds-main",
+        label: "OPDS Catalog",
+        fields: [{ name: "author", label: "Author" }],
+      },
+    ],
+  };
+  const facetsMeta = [
+    {
+      title: "Sort By",
+      options: [{ id: "n/opds-main/sort-pop", title: "Popularity", count: 9 }],
+    },
+  ];
+
+  const { document, sourcesPanel, controller } = setupNavDrawer({
+    onBrowsePlugin: async (
+      _pluginId,
+      parentId,
+      query,
+      noCache,
+      cursor,
+      scope,
+      fields,
+    ) => {
+      calls.push({ parentId, query, noCache, cursor, scope, fields });
+      if (failExpiredOnce) {
+        failExpiredOnce = false;
+        throw { status: 410, code: "browse_token_expired", message: "Expired." };
+      }
+      if (parentId === "n/opds-main/sort-pop" && !cursor) {
+        return {
+          nodes: [],
+          nextCursor: "n/opds-main/page2",
+          search: opdsSearchMeta,
+          facets: facetsMeta,
+        };
+      }
+      if (query === "" && fields?.["author"] === "Austen") {
+        return {
+          nodes: [
+            {
+              id: "opds-main/pride",
+              kind: "unit",
+              title: "Pride and Prejudice",
+              workId: "opds-main/pride",
+              workTitle: "Pride and Prejudice",
+              libraryEntry: true,
+            },
+          ],
+          search: opdsSearchMeta,
+          facets: facetsMeta,
+        };
+      }
+      return {
+        nodes: [
+          {
+            id: "opds-main",
+            kind: "group",
+            title: "OPDS Catalog",
+            workId: "opds-main",
+            workTitle: "OPDS Catalog",
+          },
+        ],
+        search: opdsSearchMeta,
+      };
+    },
+  });
+
+  const existingLibraryWork: LibraryWorkRecord = {
+    pluginId: "epub",
+    workId: "opds-main/saved",
+    workTitle: "Saved Book",
+    workRef: "opds-main/saved",
+    origin: "remote",
+    acquisition: "download",
+    topBarNavDepth: 0,
+    addedAt: "2026-12-18T00:00:00Z",
+  };
+  const plugin: BootstrapPlugin = {
+    ...makeReadyPlugin(),
+    id: "epub",
+    displayName: "EPUB Books",
+  };
+  const baseState: NavDrawerState = {
+    plugins: [plugin],
+    catalogNodes: [],
+    libraryWorks: [existingLibraryWork],
+    principal: null,
+    online: true,
+    pendingOutboxCount: 0,
+  };
+
+  controller.open(baseState, "sources");
+  findBtn(sourcesPanel, "Browse Source")!.click();
+  await flush();
+
+  // Open Filter, enter Author="Austen" with empty q -> dispatches scoped filter-only search.
+  findBtn(sourcesPanel, "Filter")!.click();
+  const authorIn = sourcesPanel.querySelector<HTMLInputElement>(
+    "#source-field-author",
+  )!;
+  authorIn.value = "Austen";
+  authorIn.dispatchEvent(
+    new document.defaultView!.Event("input", { bubbles: true }),
+  );
+
+  // Trigger a background state update() -> Filter panel and typed field survive redraws!
+  controller.update({ ...baseState, pendingOutboxCount: 2 });
+  assert.equal(
+    sourcesPanel.querySelector<HTMLInputElement>("#source-field-author")?.value,
+    "Austen",
+  );
+
+  sourcesPanel
+    .querySelector("form")!
+    .dispatchEvent(
+      new document.defaultView!.Event("submit", { cancelable: true }),
+    );
+  await flush();
+  assert.equal(calls[1]?.query, "");
+  assert.equal(calls[1]?.scope, "opds-main");
+  assert.deepEqual(calls[1]?.fields, { author: "Austen" });
+
+  // Pick facet -> response has empty nodes[] + non-empty nextCursor -> Load more renders & paginates on facet node.
+  const facetSel = sourcesPanel.querySelector<HTMLSelectElement>(
+    "#source-facet-select-0",
+  )!;
+  let facetTarget: HTMLOptionElement | null = null;
+  for (let i = 0; i < facetSel.options.length; i++) {
+    const opt = facetSel.options[i];
+    if (!opt) continue;
+    if (opt.value === "n/opds-main/sort-pop" && facetTarget === null) {
+      facetTarget = opt;
+    } else {
+      opt.selected = false;
+    }
+  }
+  if (facetTarget) {
+    facetTarget.selected = true;
+  }
+  facetSel.dispatchEvent(
+    new document.defaultView!.Event("change", { bubbles: true }),
+  );
+  await flush();
+  assert.equal(calls[2]?.parentId, "n/opds-main/sort-pop");
+  assert.ok(
+    sourcesPanel.textContent?.includes("No matching EPUBs on this page."),
+  );
+  const loadMoreBtn = findBtn(sourcesPanel, "Load more");
+  assert.ok(loadMoreBtn);
+  loadMoreBtn.click();
+  await flush();
+  assert.equal(calls[3]?.parentId, "n/opds-main/sort-pop");
+  assert.equal(calls[3]?.cursor, "n/opds-main/page2");
+
+  // Refresh catalog also stays on activeFacetNodeId with noCache=true.
+  findBtn(sourcesPanel, "Refresh catalog")!.click();
+  await flush();
+  assert.equal(calls[4]?.parentId, "n/opds-main/sort-pop");
+  assert.equal(calls[4]?.noCache, true);
+
+  // Simulate 410 browse_token_expired -> shows inline recovery banner; offline Library remains intact.
+  failExpiredOnce = true;
+  findBtn(sourcesPanel, "Refresh catalog")!.click();
+  await flush();
+  assert.ok(
+    sourcesPanel.textContent?.includes("This view expired. Return to the feed root."),
+  );
+  findBtn(sourcesPanel, "Return to feed")!.click();
+  await flush();
+  assert.equal(calls[6]?.parentId, undefined);
+  assert.equal(baseState.libraryWorks?.length, 1);
 });

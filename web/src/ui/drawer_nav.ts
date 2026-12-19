@@ -18,6 +18,18 @@ import type {
   LibraryWorkRecord,
   PluginMetadataRecord,
 } from "../core/types.js";
+import {
+  getSourceBrowseStrings,
+  SourceBrowseControls,
+} from "./source_browse_controls.js";
+
+function isExpiredBrowseTokenError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const rec = err as { status?: unknown; code?: unknown };
+  return rec.status === 410 && rec.code === "browse_token_expired";
+}
 
 export type NavSectionId = "library" | "sources" | "account" | "about";
 
@@ -90,6 +102,8 @@ export interface NavDrawerCallbacks {
     query?: string,
     noCache?: boolean,
     cursor?: string,
+    scope?: string,
+    fields?: Readonly<Record<string, string>>,
   ) => Promise<BrowseResponse>;
   onDownloadBrowseNode: (
     pluginId: string,
@@ -122,13 +136,13 @@ export class NavDrawerController {
   private browseParentStack: Array<{ id?: string; label: string }> = [];
   private browseNodes: BrowseNode[] = [];
   private browseNextCursor: string | null = null;
-  private browseQuery = "";
   private browseLoading = false;
   private browseLoadingMore = false;
   private browseError: string | null = null;
   private browseLoadMoreError: string | null = null;
   private browseStale = false;
   private browseRequestSeq = 0;
+  private readonly browseControls: SourceBrowseControls;
   private collisionFile: { file: File; candidates: BootstrapPlugin[] } | null = null;
   private locale: AppLocale = getLocale("en");
 
@@ -136,6 +150,72 @@ export class NavDrawerController {
     private readonly el: NavDrawerElements,
     private readonly cb: NavDrawerCallbacks,
   ) {
+    this.browseControls = new SourceBrowseControls(
+      {
+        onSearch: (scope, query, fields) => {
+          if (!this.activeSourceId) return;
+          void this.loadBrowse(
+            this.activeSourceId,
+            undefined,
+            query,
+            false,
+            undefined,
+            scope,
+            fields,
+            false,
+          );
+        },
+        onSelectFacet: (nodeId) => {
+          if (!this.activeSourceId) return;
+          if (nodeId) {
+            void this.loadBrowse(
+              this.activeSourceId,
+              nodeId,
+              undefined,
+              false,
+              undefined,
+              undefined,
+              undefined,
+              true,
+            );
+            return;
+          }
+          const st = this.browseControls.getState();
+          if (this.browseControls.hasSubmittedSearch()) {
+            void this.loadBrowse(
+              this.activeSourceId,
+              undefined,
+              st.submittedQuery,
+              false,
+              undefined,
+              st.activeScopeId ?? undefined,
+              st.submittedFields,
+              false,
+            );
+            return;
+          }
+          const topCrumb =
+            this.browseParentStack[this.browseParentStack.length - 1];
+          void this.loadBrowse(
+            this.activeSourceId,
+            topCrumb?.id,
+            "",
+            false,
+            undefined,
+            undefined,
+            undefined,
+            false,
+          );
+        },
+        onReset: () => {
+          this.returnToFeedRoot(false);
+        },
+        onReturnToFeedRoot: () => {
+          this.returnToFeedRoot(true);
+        },
+      },
+      this.locale,
+    );
     this.el.closeBtn.addEventListener("click", () => this.close());
     this.el.backdrop.addEventListener("click", () => this.close());
     for (const btn of this.el.tabButtons) {
@@ -180,6 +260,7 @@ export class NavDrawerController {
 
   setLocale(locale: AppLocale): void {
     this.locale = locale;
+    this.browseControls.setLocale(locale);
     if (!this.el.drawer.hidden) {
       this.renderActiveSection();
     }
@@ -217,17 +298,75 @@ export class NavDrawerController {
     this.browseStale = true;
   }
 
+  private returnToFeedRoot(fullReset: boolean): void {
+    if (!this.activeSourceId) {
+      return;
+    }
+    const targetIdx = this.browseParentStack.length > 1 ? 1 : 0;
+    const targetCrumb = this.browseParentStack[targetIdx];
+    this.browseParentStack = this.browseParentStack.slice(0, targetIdx + 1);
+    if (fullReset) {
+      this.browseControls.reset();
+    }
+    void this.loadBrowse(
+      this.activeSourceId,
+      targetCrumb?.id,
+      "",
+      false,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+  }
+
+  private resolveCurrentBrowseArgs(): {
+    parentId?: string;
+    query: string;
+    scope?: string;
+    fields?: Record<string, string>;
+    isFacet: boolean;
+  } {
+    const st = this.browseControls.getState();
+    if (st.activeFacetNodeId) {
+      return {
+        parentId: st.activeFacetNodeId,
+        query: "",
+        isFacet: true,
+      };
+    }
+    if (this.browseControls.hasSubmittedSearch()) {
+      return {
+        parentId: undefined,
+        query: st.submittedQuery,
+        scope: st.activeScopeId ?? undefined,
+        fields: st.submittedFields,
+        isFacet: false,
+      };
+    }
+    const topCrumb = this.browseParentStack[this.browseParentStack.length - 1];
+    return {
+      parentId: topCrumb?.id,
+      query: "",
+      isFacet: false,
+    };
+  }
+
   private reloadCurrentBrowse(): void {
     if (!this.activeSourceId) {
       return;
     }
     this.browseStale = false;
-    const topCrumb =
-      this.browseParentStack[this.browseParentStack.length - 1];
+    const args = this.resolveCurrentBrowseArgs();
     void this.loadBrowse(
       this.activeSourceId,
-      this.browseQuery ? undefined : topCrumb?.id,
-      this.browseQuery,
+      args.parentId,
+      args.query,
+      false,
+      undefined,
+      args.scope,
+      args.fields,
+      args.isFacet,
     );
   }
 
@@ -510,19 +649,27 @@ export class NavDrawerController {
         btn.textContent = isActive ? "Refresh catalog" : "Browse Source";
         btn.addEventListener("click", () => {
           if (isActive) {
-            const topCrumb =
-              this.browseParentStack[this.browseParentStack.length - 1];
+            const args = this.resolveCurrentBrowseArgs();
             void this.loadBrowse(
               p.id,
-              this.browseQuery ? undefined : topCrumb?.id,
-              this.browseQuery,
+              args.parentId,
+              args.query,
               true,
+              undefined,
+              args.scope,
+              args.fields,
+              args.isFacet,
             );
             return;
           }
           this.activeSourceId = p.id;
           this.browseParentStack = [{ label: p.displayName }];
-          this.browseQuery = "";
+          this.browseControls.reset();
+          this.browseControls.setDefaultContext(
+            Boolean(p.capabilities?.search),
+            p.displayName,
+            true,
+          );
           void this.loadBrowse(p.id, undefined, "", false);
         });
         card.appendChild(btn);
@@ -537,7 +684,7 @@ export class NavDrawerController {
   }
 
   private openBrowseFolder(pluginId: string, nodeId: string, label: string): void {
-    this.browseQuery = "";
+    this.browseControls.reset();
     this.browseParentStack.push({ id: nodeId, label });
     void this.loadBrowse(pluginId, nodeId, "");
   }
@@ -548,6 +695,9 @@ export class NavDrawerController {
     query?: string,
     noCache = false,
     cursor?: string,
+    scope?: string,
+    fields?: Readonly<Record<string, string>>,
+    isFacetNavigation = false,
   ): Promise<void> {
     if (cursor && (this.browseLoading || this.browseLoadingMore)) {
       return;
@@ -564,16 +714,29 @@ export class NavDrawerController {
       this.browseLoadMoreError = null;
       this.browseNextCursor = null;
       this.browseStale = false;
+      this.browseControls.setExpiredTokenError(false);
     }
     this.renderActiveSection();
     try {
-      const res = await this.cb.onBrowsePlugin(
-        pluginId,
-        parentId,
-        query,
-        noCache,
-        cursor || undefined,
-      );
+      const hasFields = fields !== undefined && Object.keys(fields).length > 0;
+      const res =
+        scope !== undefined || hasFields
+          ? await this.cb.onBrowsePlugin(
+              pluginId,
+              parentId,
+              query,
+              noCache,
+              cursor || undefined,
+              scope,
+              fields,
+            )
+          : await this.cb.onBrowsePlugin(
+              pluginId,
+              parentId,
+              query,
+              noCache,
+              cursor || undefined,
+            );
       if (seq !== this.browseRequestSeq) return;
       if (isLoadMore) {
         const seen = new Set(this.browseNodes.map((n) => n.id));
@@ -583,9 +746,33 @@ export class NavDrawerController {
         this.browseNodes = res.nodes;
       }
       this.browseNextCursor = res.nextCursor || null;
+
+      const plugin = this.state?.plugins.find((p) => p.id === pluginId);
+      const atRoot =
+        this.browseParentStack.length <= 1 &&
+        !this.browseControls.hasSubmittedSearch();
+      const preserveFacet =
+        isFacetNavigation ||
+        (isLoadMore && Boolean(this.browseControls.getState().activeFacetNodeId));
+      this.browseControls.syncResponse(res, {
+        atRoot,
+        isFacetNavigation: preserveFacet,
+        locale: this.locale,
+        manifestSearchSupported: Boolean(plugin?.capabilities?.search),
+        fallbackLabel: plugin?.displayName ?? "",
+      });
     } catch (err) {
       if (seq !== this.browseRequestSeq) return;
-      if (isLoadMore) {
+      if (isExpiredBrowseTokenError(err)) {
+        this.browseControls.setExpiredTokenError(true);
+        if (isLoadMore) {
+          this.browseLoadMoreError = null;
+        } else {
+          this.browseError = null;
+          this.browseNodes = [];
+          this.browseNextCursor = null;
+        }
+      } else if (isLoadMore) {
         this.browseLoadMoreError =
           err instanceof Error ? err.message : "Failed to load more items.";
       } else {
@@ -624,7 +811,7 @@ export class NavDrawerController {
       btn.type = "button";
       btn.textContent = crumb.label;
       btn.addEventListener("click", () => {
-        this.browseQuery = "";
+        this.browseControls.reset();
         this.browseParentStack = this.browseParentStack.slice(0, idx + 1);
         void this.loadBrowse(plugin.id, crumb.id, "");
       });
@@ -632,23 +819,17 @@ export class NavDrawerController {
     });
     box.appendChild(bc);
 
-    if (plugin.capabilities?.search) {
-      const searchForm = doc.createElement("form");
-      searchForm.className = "inline-input-group";
-      const input = doc.createElement("input");
-      input.type = "search";
-      input.placeholder = `Search ${plugin.displayName}`;
-      input.value = this.browseQuery;
-      const goBtn = doc.createElement("button");
-      goBtn.type = "submit";
-      goBtn.textContent = "Search";
-      searchForm.append(input, goBtn);
-      searchForm.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        this.browseQuery = input.value.trim();
-        void this.loadBrowse(plugin.id, undefined, this.browseQuery);
-      });
-      box.appendChild(searchForm);
+    this.browseControls.setLocale(this.locale);
+    this.browseControls.setDefaultContext(
+      Boolean(plugin.capabilities?.search),
+      plugin.displayName,
+      this.browseParentStack.length <= 1 &&
+        !this.browseControls.hasSubmittedSearch(),
+    );
+    const controlsHost = doc.createElement("div");
+    this.browseControls.render(controlsHost);
+    if (controlsHost.firstChild) {
+      box.appendChild(controlsHost);
     }
 
     if (this.browseLoading) {
@@ -661,14 +842,17 @@ export class NavDrawerController {
       p.className = "field-error";
       p.textContent = this.browseError;
       box.appendChild(p);
-    } else if (this.browseNodes.length === 0) {
-      const p = doc.createElement("p");
-      p.className = "field-help";
-      p.textContent = "No items found.";
-      box.appendChild(p);
     } else {
       const isEs = this.locale.langCode === "es";
-      for (const node of this.browseNodes) {
+      if (this.browseNodes.length === 0) {
+        const p = doc.createElement("p");
+        p.className = "field-help";
+        p.textContent = this.browseNextCursor
+          ? getSourceBrowseStrings(this.locale).emptyPageNotice
+          : "No items found.";
+        box.appendChild(p);
+      } else {
+        for (const node of this.browseNodes) {
         const item = doc.createElement("div");
         item.className = "card-item-row card-item-row-nowrap";
         const lbl = doc.createElement("span");
@@ -767,6 +951,7 @@ export class NavDrawerController {
 
         item.appendChild(actionGroup);
         box.appendChild(item);
+        }
       }
 
       if (this.browseLoadMoreError) {
@@ -787,16 +972,18 @@ export class NavDrawerController {
           : isEs
             ? "Cargar más"
             : "Load more";
-        const topCrumb =
-          this.browseParentStack[this.browseParentStack.length - 1];
         const nextCursor = this.browseNextCursor;
+        const args = this.resolveCurrentBrowseArgs();
         moreBtn.addEventListener("click", () => {
           void this.loadBrowse(
             plugin.id,
-            this.browseQuery ? undefined : topCrumb?.id,
-            this.browseQuery,
+            args.parentId,
+            args.query,
             false,
             nextCursor,
+            args.scope,
+            args.fields,
+            args.isFacet,
           );
         });
         box.appendChild(moreBtn);

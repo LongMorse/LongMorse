@@ -527,8 +527,24 @@ export class LongMorseApp {
           ),
         onDeleteWork: (workId, pluginId) =>
           void this.handleDeleteWork(workId, pluginId),
-        onBrowsePlugin: (pluginId, parentId, query, noCache, cursor) =>
-          this.handleBrowsePlugin(pluginId, parentId, query, noCache, cursor),
+        onBrowsePlugin: (
+          pluginId,
+          parentId,
+          query,
+          noCache,
+          cursor,
+          scope,
+          fields,
+        ) =>
+          this.handleBrowsePlugin(
+            pluginId,
+            parentId,
+            query,
+            noCache,
+            cursor,
+            scope,
+            fields,
+          ),
         onDownloadBrowseNode: (pluginId, node, openAfterAdd) =>
           this.handleDownloadBrowseNode(pluginId, node, openAfterAdd),
         onImportLocalFile: (pluginId, file) =>
@@ -2745,6 +2761,8 @@ export class LongMorseApp {
     query?: string,
     noCache = false,
     cursor?: string,
+    scope?: string,
+    fields?: Readonly<Record<string, string>>,
   ): Promise<BrowseResponse> {
     const plugin = this.plugins.find((p) => p.id === pluginId);
     const active = this.getActiveThread()?.currentThread ?? null;
@@ -2761,9 +2779,15 @@ export class LongMorseApp {
       parentId,
       query,
       cursor,
+      scope,
+      fields,
     );
     const opts = noCache ? { noCache: true } : undefined;
-    if (query) {
+    const hasSearchQuery = typeof query === "string" && query.trim().length > 0;
+    const hasSearchFields =
+      fields !== undefined &&
+      Object.values(fields).some((v) => v.trim().length > 0);
+    if (hasSearchQuery || hasSearchFields) {
       return this.http.searchPlugin(
         pluginId,
         activeLang,

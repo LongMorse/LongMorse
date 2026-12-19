@@ -68,8 +68,45 @@ type ClientPluginBundle struct {
 
 // BrowseResponse mirrors the /v1/browse and /v1/search response envelope.
 type BrowseResponse struct {
-	Nodes      []BrowseNode `json:"nodes"`
-	NextCursor string       `json:"nextCursor,omitempty"`
+	Nodes      []BrowseNode              `json:"nodes"`
+	NextCursor string                    `json:"nextCursor,omitempty"`
+	Search     *BrowseSearchCapabilities `json:"search,omitempty"`
+	Facets     []BrowseFacetGroup        `json:"facets,omitempty"`
+}
+
+// BrowseSearchCapabilities describes scoped search support for a browse/search response.
+type BrowseSearchCapabilities struct {
+	Supported   bool                `json:"supported"`
+	ActiveScope string              `json:"activeScope,omitempty"`
+	Scopes      []BrowseSearchScope `json:"scopes,omitempty"`
+}
+
+// BrowseSearchScope describes one selectable catalog search scope and its optional fields.
+type BrowseSearchScope struct {
+	ID     string              `json:"id"`
+	Label  string              `json:"label"`
+	Fields []BrowseSearchField `json:"fields,omitempty"`
+}
+
+// BrowseSearchField describes an optional structured field in a plugin search template.
+type BrowseSearchField struct {
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// BrowseFacetGroup describes a collapsible facet filter group returned with browse/search results.
+type BrowseFacetGroup struct {
+	Title   string              `json:"title"`
+	Options []BrowseFacetOption `json:"options"`
+}
+
+// BrowseFacetOption represents one opaque hypermedia facet filter link.
+type BrowseFacetOption struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Count  *int   `json:"count,omitempty"`
+	Active *bool  `json:"active,omitempty"`
 }
 
 // BrowseNode represents a browsable group or playable unit returned by a plugin.

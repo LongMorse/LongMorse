@@ -671,3 +671,96 @@ func TestManifestCacheEpochIsolationAndCallerCancel(t *testing.T) {
 		t.Fatalf("expected post-reload cache entry preserved, got ok=%v %+v", ok, cached)
 	}
 }
+
+func TestProxySearchScopedParamsAndStatusPropagation(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+	var mode atomic.Value
+	mode.Store("ok")
+	var gotRawQuery atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/manifest":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, buildManifestJSON("epub", "", "", 1, false))
+		case "/v1/browse":
+			http.SetCookie(w, &http.Cookie{Name: "ignored", Value: "1"})
+			w.Header().Set("Content-Type", "application/json")
+			switch mustLoadAtomicString(t, &mode) {
+			case "expired":
+				w.WriteHeader(http.StatusGone)
+				mustWriteTestResp(t, w, []byte(`{"error":{"code":"browse_token_expired","message":"This view expired."}}`))
+			case "throttled":
+				w.Header().Set("Retry-After", "45")
+				w.WriteHeader(http.StatusTooManyRequests)
+				mustWriteTestResp(t, w, []byte(`{"error":{"code":"rate_limited","message":"Too many requests."}}`))
+			case "unavailable":
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				mustWriteTestResp(t, w, []byte(`{"error":{"code":"upstream_unavailable","message":"Warming catalog."}}`))
+			default:
+				mustWriteTestResp(t, w, []byte(`{"nodes":[]}`))
+			}
+		case "/v1/search":
+			gotRawQuery.Store(r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTestResp(t, w, []byte(`{"nodes":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "epub", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	// Scoped search forwards dot-less scope and field_* params verbatim.
+	reqSearch := httptest.NewRequest(http.MethodGet, "/plugins/epub/api/search?scope=opds-main&field_author=Austin&field_title=Pride", nil)
+	recSearch := httptest.NewRecorder()
+	if err := proxy.ProxySearch(recSearch, reqSearch, cfg, user, "req-scoped"); err != nil {
+		t.Fatalf("ProxySearch: %v", err)
+	}
+	if recSearch.Code != http.StatusOK {
+		t.Fatalf("ProxySearch status = %d, want 200", recSearch.Code)
+	}
+	if got := mustLoadAtomicString(t, &gotRawQuery); got != "scope=opds-main&field_author=Austin&field_title=Pride" {
+		t.Fatalf("forwarded search raw query = %q", got)
+	}
+
+	// 410 browse_token_expired, 429 + Retry-After, and 503 + Retry-After pass through verbatim with Set-Cookie stripped.
+	for _, tc := range []struct {
+		mode       string
+		wantStatus int
+		wantRetry  string
+		wantBody   string
+	}{
+		{mode: "expired", wantStatus: http.StatusGone, wantBody: `"browse_token_expired"`},
+		{mode: "throttled", wantStatus: http.StatusTooManyRequests, wantRetry: "45", wantBody: `"rate_limited"`},
+		{mode: "unavailable", wantStatus: http.StatusServiceUnavailable, wantRetry: "5", wantBody: `"upstream_unavailable"`},
+	} {
+		mode.Store(tc.mode)
+		reqBrowse := httptest.NewRequest(http.MethodGet, "/plugins/epub/api/browse?node=n/opds-main/abc123", nil)
+		recBrowse := httptest.NewRecorder()
+		if err := proxy.ProxyBrowse(recBrowse, reqBrowse, cfg, user, "req-"+tc.mode); err != nil {
+			t.Fatalf("ProxyBrowse(%s) unexpected error: %v", tc.mode, err)
+		}
+		if recBrowse.Code != tc.wantStatus {
+			t.Fatalf("ProxyBrowse(%s) status = %d, want %d", tc.mode, recBrowse.Code, tc.wantStatus)
+		}
+		if recBrowse.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("ProxyBrowse(%s) leaked Set-Cookie header", tc.mode)
+		}
+		if recBrowse.Header().Get("Retry-After") != tc.wantRetry {
+			t.Fatalf("ProxyBrowse(%s) Retry-After = %q, want %q", tc.mode, recBrowse.Header().Get("Retry-After"), tc.wantRetry)
+		}
+		if !strings.Contains(recBrowse.Body.String(), tc.wantBody) {
+			t.Fatalf("ProxyBrowse(%s) body %q missing %s", tc.mode, recBrowse.Body.String(), tc.wantBody)
+		}
+	}
+}

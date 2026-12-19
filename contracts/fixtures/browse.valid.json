@@ -22,5 +22,45 @@
       "downloadable": true
     }
   ],
-  "nextCursor": "page-2"
+  "nextCursor": "page-2",
+  "search": {
+    "supported": true,
+    "activeScope": "opds-main",
+    "scopes": [
+      {
+        "id": "opds-main",
+        "label": "Public Catalog (OPDS 2)",
+        "fields": [
+          {
+            "name": "title",
+            "label": "Title",
+            "placeholder": "Book title"
+          },
+          {
+            "name": "author",
+            "label": "Author",
+            "placeholder": "Author name"
+          }
+        ]
+      }
+    ]
+  },
+  "facets": [
+    {
+      "title": "Sort By",
+      "options": [
+        {
+          "id": "n/opds-main/8f1c001122334455667788",
+          "title": "Relevance",
+          "count": 42,
+          "active": true
+        },
+        {
+          "id": "n/opds-main/3b7a001122334455667788",
+          "title": "Popularity",
+          "count": 42
+        }
+      ]
+    }
+  ]
 }
