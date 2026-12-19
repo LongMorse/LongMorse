@@ -36,6 +36,7 @@ import {
   planCrossUnitSentenceStep,
   planCrossUnitWordStep,
   resolvePlayerNavKeyAction,
+  resolveThreadTimingParams,
   resolveUnitStartTokenIndex,
   shouldEndStepToNextUnit,
   shouldHomeStepToPreviousUnit,
@@ -1443,4 +1444,32 @@ test("splitTrailingNumericSuffix separates trailing Arabic numbers and Roman num
       suffix: "",
     });
   }
+});
+
+test("issue #25: resolveThreadTimingParams gates Farnsworth and additionalWordSpaceSec on trainingSpaceEnabled", () => {
+  assert.deepEqual(
+    resolveThreadTimingParams({
+      wpm: 20,
+      trainingSpaceEnabled: true,
+      effectiveWpm: 12,
+      additionalWordSpaceMs: 400,
+    }),
+    {
+      charWpm: 20,
+      effectiveWpm: 12,
+      additionalWordSpaceSec: 0.4,
+    },
+  );
+  assert.deepEqual(
+    resolveThreadTimingParams({
+      wpm: 20,
+      trainingSpaceEnabled: false,
+      effectiveWpm: 12,
+      additionalWordSpaceMs: 400,
+    }),
+    {
+      charWpm: 20,
+      additionalWordSpaceSec: 0,
+    },
+  );
 });

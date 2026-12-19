@@ -1095,3 +1095,144 @@ test("Issue #24: navigating during active playback inserts configured word-separ
     restoreOnline();
   }
 });
+
+test("Issue #25: disabling Add training space suppresses additionalWordSpaceSec without losing stored value", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const doc = makeDoc("local-src", "u1", "Alpha bravo charlie.", "Chapter 1");
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-space",
+    });
+    const libWork: LibraryWorkRecord = {
+      pluginId: "local-src",
+      workId: "work-space",
+      workTitle: "Space Book",
+      workRef: "work-space",
+      origin: "local",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const node: CatalogNodeRecord = {
+      pluginId: "local-src",
+      nodeId: "work-space:u1",
+      workId: "work-space",
+      workTitle: "Space Book",
+      parentId: null,
+      kind: "unit",
+      title: "Chapter 1",
+      unitId: "u1",
+      pluginRef: "u1",
+      orderIndex: 0,
+      origin: "local",
+    };
+    await idb.stageDocument("imp-space", doc, "work-space", "local");
+    await idb.promoteImportStaging("imp-space", [node], libWork);
+
+    const thread = makeThread({
+      id: "t-space",
+      pluginId: "local-src",
+      workId: "work-space",
+      workTitle: "Space Book",
+      unitId: "u1",
+      pluginRef: "u1",
+      tokenIndex: 0,
+      origin: "local",
+    });
+    thread.currentThread.wpm = 20;
+    thread.currentThread.trainingSpaceEnabled = true;
+    thread.currentThread.effectiveWpm = 12;
+    thread.currentThread.additionalWordSpaceMs = 500;
+    await idb.saveThread(thread);
+
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const timingCalls: TimingParams[] = [];
+    let startCount = 0;
+    const stubEngine: AudioEngine = {
+      unlock: async () => {},
+      startSegment: () => {
+        startCount += 1;
+      },
+      stopSegment: () => {},
+      setTiming: (t: TimingParams) => {
+        timingCalls.push(t);
+      },
+      setPitchHz: () => {},
+      setToneShape: () => {},
+      setRampSec: () => {},
+      setVolume: () => {},
+      getCurrentTimeSec: () => 0,
+      getProjectedTokenStarts: () => [],
+      getAudioState: () => "running",
+      dispose: () => {},
+    };
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    (app as unknown as { audioEngine: AudioEngine }).audioEngine = stubEngine;
+    await app.init();
+
+    // Start playing -> setTiming receives effectiveWpm=12 and additionalWordSpaceSec=0.5.
+    (document.getElementById("play-pause-btn") as HTMLButtonElement).click();
+    await waitForCondition(() => startCount === 1);
+    assert.deepEqual(timingCalls[timingCalls.length - 1], {
+      charWpm: 20,
+      effectiveWpm: 12,
+      additionalWordSpaceSec: 0.5,
+    });
+
+    // Open Settings drawer and disable "Add training space".
+    (document.getElementById("settings-btn") as HTMLButtonElement).click();
+    const trainingCheckbox = document.getElementById("set-training-space") as HTMLInputElement;
+    const extraSlider = document.getElementById("set-extra-word-space") as HTMLInputElement;
+    assert.equal(trainingCheckbox.checked, true);
+
+    const callsBeforeDisable = timingCalls.length;
+    trainingCheckbox.checked = false;
+    trainingCheckbox.dispatchEvent(
+      new document.defaultView!.Event("change", { bubbles: true }),
+    );
+    await waitForCondition(() => timingCalls.length > callsBeforeDisable);
+    assert.deepEqual(timingCalls[timingCalls.length - 1], {
+      charWpm: 20,
+      additionalWordSpaceSec: 0,
+    });
+
+    // Stored additionalWordSpaceMs is preserved and restored if re-enabled.
+    const callsBeforeReenable = timingCalls.length;
+    trainingCheckbox.checked = true;
+    trainingCheckbox.dispatchEvent(
+      new document.defaultView!.Event("change", { bubbles: true }),
+    );
+    await waitForCondition(() => timingCalls.length > callsBeforeReenable);
+    assert.deepEqual(timingCalls[timingCalls.length - 1], {
+      charWpm: 20,
+      effectiveWpm: 12,
+      additionalWordSpaceSec: 0.5,
+    });
+    assert.equal(extraSlider.value, "500");
+  } finally {
+    restoreOnline();
+  }
+});

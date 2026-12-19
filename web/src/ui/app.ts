@@ -282,6 +282,29 @@ interface NavigateToUnitOptions {
 }
 
 /**
+ * Resolves runtime `TimingParams` from thread/default spacing preferences.
+ * Both Farnsworth `effectiveWpm` and `additionalWordSpaceSec` are gated on
+ * `trainingSpaceEnabled` so disabling training space stops extra spacing
+ * immediately without clearing the stored `additionalWordSpaceMs` setting.
+ */
+export function resolveThreadTimingParams(
+  prefs: Pick<
+    ListeningThread,
+    "wpm" | "trainingSpaceEnabled" | "effectiveWpm" | "additionalWordSpaceMs"
+  >,
+): TimingParams {
+  return {
+    charWpm: prefs.wpm,
+    ...(prefs.trainingSpaceEnabled
+      ? {
+          effectiveWpm: prefs.effectiveWpm,
+          additionalWordSpaceSec: prefs.additionalWordSpaceMs / 1000,
+        }
+      : { additionalWordSpaceSec: 0 }),
+  };
+}
+
+/**
  * Resolves lead-in silence and optional auto-advance separator transitions
  * before starting playback of a segment.
  */
@@ -1051,11 +1074,7 @@ export class LongMorseApp {
     const t =
       this.getActiveThread()?.currentThread ??
       this.deviceSettings.defaultThreadPrefs;
-    return {
-      charWpm: t.wpm,
-      ...(t.trainingSpaceEnabled ? { effectiveWpm: t.effectiveWpm } : {}),
-      additionalWordSpaceSec: t.additionalWordSpaceMs / 1000,
-    };
+    return resolveThreadTimingParams(t);
   }
 
   private applyThemeAndTypography(): void {
