@@ -543,6 +543,7 @@ export class LongMorseApp {
         unitStartBtn: byId(doc, "unit-start-btn"),
         prevUnitBtn: byId(doc, "prev-unit-btn"),
         nextUnitBtn: byId(doc, "next-unit-btn"),
+        topBar: byId(doc, "top-bar"),
         locationLabel: byId(doc, "location-label"),
         locationBtn: byId(doc, "location-btn") as HTMLButtonElement,
         threadsBtn: byId(doc, "threads-btn") as HTMLButtonElement,

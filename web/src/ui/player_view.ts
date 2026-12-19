@@ -32,6 +32,7 @@ export interface PlayerViewElements {
   unitStartBtn: HTMLButtonElement;
   prevUnitBtn: HTMLButtonElement;
   nextUnitBtn: HTMLButtonElement;
+  topBar?: HTMLElement;
   locationLabel: HTMLElement;
   locationBtn?: HTMLButtonElement;
   threadsBtn?: HTMLButtonElement;
@@ -61,6 +62,81 @@ function getHeadingTag(level: 1 | 2 | 3 | 4 | 5 | 6): "h2" | "h3" | "h4" | "h5" 
   if (level === 4) return "h4";
   if (level === 5) return "h5";
   return "h6";
+}
+
+const STRICT_ROMAN_UPPER =
+  /^M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$/;
+
+const LOWERCASE_ROMAN_PREFIX =
+  /(?:^|[\s\u2014\u2013\-:/(])(?:chapter|ch\.?|part|pt\.?|book|bk\.?|section|sec\.?|act|scene|canto|psalm|vol\.?|volume|capítulo|capitulo|cap\.?|parte|libro|sección|seccion|salmo)$/i;
+
+/**
+ * Splits a trailing Arabic number or Roman numeral (preserving its leading
+ * whitespace) from a title so CSS ellipsis truncates the prefix before the
+ * chapter/section number.
+ */
+export function splitTrailingNumericSuffix(rawTitle: string): {
+  prefix: string;
+  suffix: string;
+} {
+  const arabicMatch = rawTitle.match(/^(.*?\S)(\s+#?\d+(?:[.\-]\d+)*\.?)$/);
+  if (arabicMatch && arabicMatch[1] && arabicMatch[2]) {
+    return { prefix: arabicMatch[1], suffix: arabicMatch[2] };
+  }
+
+  const romanMatch = rawTitle.match(/^(.*?\S)(\s+)([A-Za-z]+)(\.?)$/);
+  if (romanMatch && romanMatch[1] && romanMatch[2] && romanMatch[3]) {
+    const prefix = romanMatch[1];
+    const sep = romanMatch[2];
+    const token = romanMatch[3];
+    const dot = romanMatch[4] ?? "";
+    const upper = token.toUpperCase();
+    if (STRICT_ROMAN_UPPER.test(upper)) {
+      const isAllUpper = token === upper;
+      const isAllLower = token === token.toLowerCase();
+      if (
+        isAllUpper ||
+        (isAllLower && LOWERCASE_ROMAN_PREFIX.test(prefix))
+      ) {
+        return { prefix, suffix: `${sep}${token}${dot}` };
+      }
+    }
+  }
+
+  return { prefix: rawTitle, suffix: "" };
+}
+
+function renderTruncatableTitle(container: HTMLElement, title: string): void {
+  const doc = container.ownerDocument;
+  const { prefix, suffix } = splitTrailingNumericSuffix(title);
+  const prefixEl = doc.createElement("span");
+  prefixEl.className = "title-ellipsis-prefix";
+  prefixEl.textContent = prefix;
+  if (!suffix) {
+    container.replaceChildren(prefixEl);
+    return;
+  }
+  const suffixEl = doc.createElement("span");
+  suffixEl.className = "title-ellipsis-suffix";
+  suffixEl.textContent = suffix;
+  container.replaceChildren(prefixEl, suffixEl);
+}
+
+function syncWrappedSelectDisplay(
+  sel: HTMLSelectElement,
+  visible: boolean,
+  selectedTitle: string,
+): void {
+  const wrap = sel.closest?.(".top-select-wrap") as HTMLElement | null;
+  if (!wrap) return;
+  wrap.hidden = !visible;
+  const display = wrap.querySelector(".top-select-display") as HTMLElement | null;
+  if (!display) return;
+  if (visible) {
+    renderTruncatableTitle(display, selectedTitle);
+  } else {
+    display.textContent = "";
+  }
 }
 
 function sameTranscriptRuns(
@@ -257,9 +333,10 @@ export class PlayerView {
   ): void {
     this.hasPrevUnit = hasPrevUnit;
     this.hasNextUnit = hasNextUnit;
-    this.el.locationLabel.textContent = workTitle.trim()
+    const locationText = workTitle.trim()
       ? formatCompositeTitle(workTitle, unitTitle)
       : (this.locale.staticText["location-choose"] ?? "Choose reading");
+    renderTruncatableTitle(this.el.locationLabel, locationText);
     this.el.threadProgress.textContent = threadName;
     this.el.threadProgress.hidden = !threadName;
     this.setButtonAvailability(
@@ -295,24 +372,36 @@ export class PlayerView {
     const unitSel = this.el.topUnitSelect;
     const locBtn = this.el.locationBtn;
     const stepGroup = this.el.unitStepGroup;
+    const topBar =
+      this.el.topBar ??
+      stepGroup?.closest?.("#top-bar") ??
+      locBtn?.closest?.("#top-bar") ??
+      null;
     if (!groupSel || !unitSel || !locBtn || !stepGroup) {
       return;
     }
 
     if (model.depth === 0 || model.allUnits.length === 0) {
+      topBar?.setAttribute("data-nav-depth", "0");
       locBtn.hidden = false;
       groupSel.hidden = true;
       unitSel.hidden = true;
+      syncWrappedSelectDisplay(groupSel, false, "");
+      syncWrappedSelectDisplay(unitSel, false, "");
       stepGroup.hidden = model.allUnits.length <= 1;
       return;
     }
 
+    const effectiveDepth =
+      model.depth === 2 && model.groups.length > 0 ? "2" : "1";
+    topBar?.setAttribute("data-nav-depth", effectiveDepth);
     locBtn.hidden = true;
     stepGroup.hidden = false;
 
     if (model.depth === 2 && model.groups.length > 0) {
       groupSel.hidden = false;
       const doc = groupSel.ownerDocument;
+      let selectedGroup = model.groups[0];
       groupSel.replaceChildren(
         ...model.groups.map((g) => {
           const opt = doc.createElement("option");
@@ -320,18 +409,22 @@ export class PlayerView {
           opt.textContent = g.title;
           if (model.activeGroupId && g.nodeId === model.activeGroupId) {
             opt.selected = true;
+            selectedGroup = g;
           }
           return opt;
         }),
       );
+      syncWrappedSelectDisplay(groupSel, true, selectedGroup?.title ?? "");
     } else {
       groupSel.hidden = true;
+      syncWrappedSelectDisplay(groupSel, false, "");
     }
 
     const unitList = model.depth === 2 ? model.unitsInActiveGroup : model.allUnits;
     unitSel.hidden = unitList.length === 0;
     if (unitList.length > 0) {
       const doc = unitSel.ownerDocument;
+      let selectedUnit = unitList[0];
       unitSel.replaceChildren(
         ...unitList.map((u) => {
           const opt = doc.createElement("option");
@@ -339,10 +432,14 @@ export class PlayerView {
           opt.textContent = u.title;
           if (activeUnitId && u.unitId === activeUnitId) {
             opt.selected = true;
+            selectedUnit = u;
           }
           return opt;
         }),
       );
+      syncWrappedSelectDisplay(unitSel, true, selectedUnit?.title ?? "");
+    } else {
+      syncWrappedSelectDisplay(unitSel, false, "");
     }
   }
 

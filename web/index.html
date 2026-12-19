@@ -21,7 +21,7 @@
   <body>
     <a class="skip-link" href="#transcript-viewport" data-i18n="skip-link">Skip to transcript</a>
 
-    <header id="top-bar">
+    <header id="top-bar" data-nav-depth="0">
       <button
         id="menu-btn"
         type="button"
@@ -43,16 +43,19 @@
         aria-expanded="false"
         disabled
       >
-        <span id="location-label" data-i18n="location-choose">Choose reading</span>
+        <span id="location-label" class="top-select-display" data-i18n="location-choose">Choose reading</span>
       </button>
 
-      <select
-        id="top-group-select"
-        class="top-nav-select"
-        aria-label="Select group"
-        data-i18n-aria-label="top-group-select-aria"
-        hidden
-      ></select>
+      <span id="top-group-select-wrap" class="top-select-wrap" hidden>
+        <span id="top-group-select-display" class="top-select-display" aria-hidden="true"></span>
+        <select
+          id="top-group-select"
+          class="top-nav-select"
+          aria-label="Select group"
+          data-i18n-aria-label="top-group-select-aria"
+          hidden
+        ></select>
+      </span>
 
       <div id="unit-step-group" class="unit-step-group" role="group" aria-label="Section navigation">
         <button
@@ -64,13 +67,16 @@
         >
           &lsaquo;
         </button>
-        <select
-          id="top-unit-select"
-          class="top-nav-select"
-          aria-label="Select section"
-          data-i18n-aria-label="top-unit-select-aria"
-          hidden
-        ></select>
+        <span id="top-unit-select-wrap" class="top-select-wrap" hidden>
+          <span id="top-unit-select-display" class="top-select-display" aria-hidden="true"></span>
+          <select
+            id="top-unit-select"
+            class="top-nav-select"
+            aria-label="Select section"
+            data-i18n-aria-label="top-unit-select-aria"
+            hidden
+          ></select>
+        </span>
         <button
           id="next-unit-btn"
           type="button"

@@ -45,6 +45,7 @@ import {
 } from "../../src/ui/location_picker.js";
 import {
   PlayerView,
+  splitTrailingNumericSuffix,
   type PlayerViewCallbacks,
 } from "../../src/ui/player_view.js";
 
@@ -968,13 +969,21 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
       <button id="play-pause-btn" type="button"><svg id="play-icon"></svg><svg id="pause-icon" hidden></svg></button>
       <button id="prev-sentence-btn" type="button"></button><button id="next-sentence-btn" type="button"></button>
       <button id="unit-start-btn" type="button"></button>
-      <button id="location-btn" type="button"><span id="location-label"></span></button>
-      <select id="top-group-select" hidden></select>
-      <div id="unit-step-group" hidden>
-        <button id="prev-unit-btn" type="button"></button>
-        <select id="top-unit-select" hidden></select>
-        <button id="next-unit-btn" type="button"></button>
-      </div>
+      <header id="top-bar" data-nav-depth="0">
+        <button id="location-btn" type="button"><span id="location-label" class="top-select-display"></span></button>
+        <span id="top-group-select-wrap" class="top-select-wrap" hidden>
+          <span id="top-group-select-display" class="top-select-display" aria-hidden="true"></span>
+          <select id="top-group-select" hidden></select>
+        </span>
+        <div id="unit-step-group" hidden>
+          <button id="prev-unit-btn" type="button"></button>
+          <span id="top-unit-select-wrap" class="top-select-wrap" hidden>
+            <span id="top-unit-select-display" class="top-select-display" aria-hidden="true"></span>
+            <select id="top-unit-select" hidden></select>
+          </span>
+          <button id="next-unit-btn" type="button"></button>
+        </div>
+      </header>
       <div id="wake-lock-badge" hidden></div><div id="auth-banner" hidden><span id="auth-msg"></span></div>
       <div id="error-banner" hidden><span id="error-msg"></span></div><div id="undo-banner" hidden><span id="undo-msg"></span></div>
       <div id="location-backdrop" hidden></div>
@@ -987,8 +996,13 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
     </div>
   `);
   const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+  const topBar = byId<HTMLElement>("top-bar");
   const locationBtn = byId<HTMLButtonElement>("location-btn");
+  const topGroupWrap = byId<HTMLElement>("top-group-select-wrap");
+  const topGroupDisplay = byId<HTMLElement>("top-group-select-display");
   const topGroupSelect = byId<HTMLSelectElement>("top-group-select");
+  const topUnitWrap = byId<HTMLElement>("top-unit-select-wrap");
+  const topUnitDisplay = byId<HTMLElement>("top-unit-select-display");
   const topUnitSelect = byId<HTMLSelectElement>("top-unit-select");
   const unitStepGroup = byId<HTMLElement>("unit-step-group");
 
@@ -1011,6 +1025,7 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
       unitStartBtn: byId("unit-start-btn"),
       prevUnitBtn: byId("prev-unit-btn"),
       nextUnitBtn: byId("next-unit-btn"),
+      topBar,
       locationLabel: byId("location-label"),
       locationBtn,
       topGroupSelect,
@@ -1033,18 +1048,45 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
   ];
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 0 }, flatNodes, "u1"), "Flat", "u1", "Part 1", "Thread");
   assert.equal(byId("location-label").textContent, "Flat — Part 1");
+  assert.equal(byId("location-label").querySelector(".title-ellipsis-prefix")?.textContent, "Flat — Part");
+  assert.equal(byId("location-label").querySelector(".title-ellipsis-suffix")?.textContent, " 1");
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 0 }, [flatNodes[0]!], "u1"), "Ozymandias", "u1", "Ozymandias", "Ozymandias");
   assert.equal(byId("location-label").textContent, "Ozymandias");
+  assert.equal(topBar.getAttribute("data-nav-depth"), "0");
   assert.equal(locationBtn.hidden, false);
   assert.equal(topGroupSelect.hidden, true);
+  assert.equal(topGroupWrap.hidden, true);
   assert.equal(topUnitSelect.hidden, true);
+  assert.equal(topUnitWrap.hidden, true);
   assert.equal(unitStepGroup.hidden, true);
 
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 1 }, flatNodes, "u2"), "Flat", "u2", "Part 2", "Thread");
+  assert.equal(topBar.getAttribute("data-nav-depth"), "1");
   assert.equal(locationBtn.hidden, true);
   assert.equal(topGroupSelect.hidden, true);
+  assert.equal(topGroupWrap.hidden, true);
   assert.equal(topUnitSelect.hidden, false);
+  assert.equal(topUnitWrap.hidden, false);
   assert.equal(topUnitSelect.value, "u2");
+  assert.equal(topUnitDisplay.textContent, "Part 2");
+  assert.equal(topUnitDisplay.querySelector(".title-ellipsis-prefix")?.textContent, "Part");
+  assert.equal(topUnitDisplay.querySelector(".title-ellipsis-suffix")?.textContent, " 2");
+
+  // Long title without trailing numeral renders solely in prefix so standard trailing ellipsis applies.
+  const whiteCompanyNodes: CatalogNodeRecord[] = [
+    { pluginId: "p", nodeId: "w::u1", parentId: null, orderIndex: 0, kind: "unit", title: "THE WHITE COMPANY", workId: "w", workTitle: "The White Company", unitId: "u1", origin: "remote", pluginRef: "u1" },
+    { pluginId: "p", nodeId: "w::u2", parentId: null, orderIndex: 1, kind: "unit", title: "Chapter XIV", workId: "w", workTitle: "The White Company", unitId: "u2", origin: "remote", pluginRef: "u2" },
+  ];
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 1 }, whiteCompanyNodes, "u1"), "The White Company", "u1", "THE WHITE COMPANY", "Thread");
+  assert.equal(topUnitDisplay.querySelector(".title-ellipsis-prefix")?.textContent, "THE WHITE COMPANY");
+  assert.equal(topUnitDisplay.querySelector(".title-ellipsis-suffix"), null);
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 1 }, whiteCompanyNodes, "u2"), "The White Company", "u2", "Chapter XIV", "Thread");
+  assert.equal(topUnitDisplay.querySelector(".title-ellipsis-prefix")?.textContent, "Chapter");
+  assert.equal(topUnitDisplay.querySelector(".title-ellipsis-suffix")?.textContent, " XIV");
+
+  // Depth 2 without groups collapses to single-level layout ("1").
+  view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 2 }, flatNodes, "u2"), "Flat", "u2", "Part 2", "Thread");
+  assert.equal(topBar.getAttribute("data-nav-depth"), "1");
 
   const twoLevelNodes: CatalogNodeRecord[] = [
     { pluginId: "p", nodeId: "w::g1", parentId: null, orderIndex: 0, kind: "group", title: "Gen", workId: "w", workTitle: "Bible", origin: "remote", pluginRef: "gen" },
@@ -1053,9 +1095,13 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
     { pluginId: "p", nodeId: "w::exod1", parentId: "w::g2", orderIndex: 3, kind: "unit", title: "1", workId: "w", workTitle: "Bible", unitId: "exod1", origin: "remote", pluginRef: "exod1" },
   ];
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 2 }, twoLevelNodes, "exod1"), "Bible", "exod1", "1", "Thread");
+  assert.equal(topBar.getAttribute("data-nav-depth"), "2");
   assert.equal(locationBtn.hidden, true);
   assert.equal(topGroupSelect.hidden, false);
+  assert.equal(topGroupWrap.hidden, false);
+  assert.equal(topGroupDisplay.textContent, "Exod");
   assert.equal(topUnitSelect.hidden, false);
+  assert.equal(topUnitWrap.hidden, false);
   assert.equal(topGroupSelect.value, "w::g2");
   assert.equal(topUnitSelect.options.length, 1);
 
@@ -1308,4 +1354,75 @@ test("issue #23: computePlaybackControlsState and PlayerView reflect disabled st
 
   // 6. Ended with next unit available (hasNextUnit=true): Next Sentence enabled (can advance to next unit).
   assert.equal(computePlaybackControlsState(ended, false, true).nextSentence.enabled, true);
+});
+
+test("splitTrailingNumericSuffix separates trailing Arabic numbers and Roman numerals cleanly", () => {
+  assert.deepEqual(splitTrailingNumericSuffix("Chapter 1"), {
+    prefix: "Chapter",
+    suffix: " 1",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Chapter 12."), {
+    prefix: "Chapter",
+    suffix: " 12.",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Section 3.2"), {
+    prefix: "Section",
+    suffix: " 3.2",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Book #4"), {
+    prefix: "Book",
+    suffix: " #4",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Flat — Part 1"), {
+    prefix: "Flat — Part",
+    suffix: " 1",
+  });
+
+  // Uppercase Roman numerals.
+  assert.deepEqual(splitTrailingNumericSuffix("Chapter I"), {
+    prefix: "Chapter",
+    suffix: " I",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("CHAPTER XXXVI."), {
+    prefix: "CHAPTER",
+    suffix: " XXXVI.",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Capítulo XIV"), {
+    prefix: "Capítulo",
+    suffix: " XIV",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Act V"), {
+    prefix: "Act",
+    suffix: " V",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("Psalm CXIX"), {
+    prefix: "Psalm",
+    suffix: " CXIX",
+  });
+
+  // Lowercase Roman numerals preceded by structural keyword.
+  assert.deepEqual(splitTrailingNumericSuffix("chapter iv"), {
+    prefix: "chapter",
+    suffix: " iv",
+  });
+  assert.deepEqual(splitTrailingNumericSuffix("part ii"), {
+    prefix: "part",
+    suffix: " ii",
+  });
+
+  // Standalone numbers/numerals, ordinary prose words, and trailing prose stay intact.
+  for (const unchanged of [
+    "13",
+    "IV",
+    "THE WHITE COMPANY",
+    "The Civil War",
+    "In the mix",
+    "Chapter 12 — The Battle",
+    "",
+  ]) {
+    assert.deepEqual(splitTrailingNumericSuffix(unchanged), {
+      prefix: unchanged,
+      suffix: "",
+    });
+  }
 });

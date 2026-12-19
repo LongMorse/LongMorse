@@ -92,7 +92,19 @@ test("wcag_controls: transcript has zero aria-live attributes, dialogs are modal
 
   // Threads button uses a bookmark SVG in #bottom-controls (far lower-left) and is removed from #top-bar
   const topBar = document.getElementById("top-bar")!;
+  assert.equal(topBar.getAttribute("data-nav-depth"), "0");
   assert.equal(topBar.querySelector("#threads-btn"), null);
+  assert.match(css, /#top-bar\s*\{[^}]*flex-wrap:\s*nowrap/s);
+  assert.match(css, /#menu-btn\s*\{[^}]*flex:\s*0 0 auto[^}]*margin-right:\s*auto/s);
+  assert.match(css, /#settings-btn\s*\{[^}]*flex:\s*0 0 auto/s);
+  assert.match(css, /\.top-nav-select\s*\{[^}]*min-width:\s*0/s);
+  assert.match(css, /\.unit-step-group\s*\{[^}]*min-width:\s*0/s);
+  assert.match(css, /\.title-ellipsis-prefix\s*\{[^}]*text-overflow:\s*ellipsis/s);
+  assert.match(css, /\.title-ellipsis-suffix\s*\{[^}]*flex:\s*0 0 auto/s);
+  assert.match(
+    css,
+    /@media\s*\(\s*max-width:\s*479px\s*\)\s*\{[\s\S]*#top-bar\[data-nav-depth="2"\]\s*\{[^}]*display:\s*grid[\s\S]*#top-group-select-wrap\s*\{[^}]*grid-column:\s*2;\s*grid-row:\s*1;\s*justify-self:\s*end[\s\S]*#settings-btn\s*\{[^}]*grid-column:\s*3;\s*grid-row:\s*1[\s\S]*#unit-step-group\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;\s*grid-row:\s*2;\s*justify-self:\s*end/s,
+  );
   const bottomControls = document.getElementById("bottom-controls")!;
   const bottomButtons = [...bottomControls.querySelectorAll("button")];
   assert.equal(bottomButtons[0]?.id, "threads-btn");
