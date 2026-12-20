@@ -1841,9 +1841,12 @@ export class LongMorseApp {
   }
 
   private renderPlayer(): void {
-    const active = this.getActiveThread()?.currentThread;
-    const activeWork = this.getActiveWork();
-    const workNodes = this.getCatalogNodesForActiveWork();
+    const hasLoadedDoc = this.activeDocument !== null;
+    const active = hasLoadedDoc
+      ? this.getActiveThread()?.currentThread
+      : undefined;
+    const activeWork = hasLoadedDoc ? this.getActiveWork() : undefined;
+    const workNodes = hasLoadedDoc ? this.getCatalogNodesForActiveWork() : [];
     const navModel = buildTopBarNavModel(
       activeWork,
       workNodes,
@@ -1859,14 +1862,15 @@ export class LongMorseApp {
       active?.workTitle ?? "",
       active?.unitId ?? null,
       curUnit?.title ?? active?.unitId ?? "",
-      active?.name ?? "Threads",
+      active?.name ?? "",
     );
     const hasCatalogUnits = this.catalogNodes.some(
       (n) => n.kind === "unit" && Boolean(n.unitId),
     );
     this.playerView.setShellButtonStates({
       canChooseLocation:
-        hasCatalogUnits || this.getAlignedEditionsForActive().length >= 2,
+        hasCatalogUnits ||
+        (hasLoadedDoc && this.getAlignedEditionsForActive().length >= 2),
       canOpenThreads: this.threads.length > 0,
     });
     this.playerView.setCarryoverContext(this.carryoverContext);
@@ -2997,6 +3001,14 @@ export class LongMorseApp {
       pluginId ??
       this.libraryWorks.find((w) => w.workId === workId)?.pluginId ??
       this.catalogNodes.find((n) => n.workId === workId)?.pluginId;
+    const activeThread = this.getActiveThread()?.currentThread;
+    if (
+      targetPluginId &&
+      activeThread?.pluginId === targetPluginId &&
+      activeThread?.workId === workId
+    ) {
+      this.stopPlaybackAudio();
+    }
     if (targetPluginId) {
       await this.idb.deleteWork(targetPluginId, workId);
       this.remoteWorkUnits.delete(`${targetPluginId}:${workId}`);
@@ -3005,6 +3017,13 @@ export class LongMorseApp {
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     this.threads = await this.idb.listThreads();
+    if (
+      this.deviceSettings.activeThreadId &&
+      !this.threads.some((t) => t.id === this.deviceSettings.activeThreadId)
+    ) {
+      this.deviceSettings = { ...this.deviceSettings, activeThreadId: null };
+      await this.idb.saveDeviceSettings(this.deviceSettings);
+    }
     await this.loadActiveThreadDocument();
     await this.openNavDrawer("library");
   }

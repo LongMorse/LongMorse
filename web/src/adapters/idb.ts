@@ -485,12 +485,13 @@ export class LongMorseIDB {
 
   async deleteWork(pluginId: string, workId: string): Promise<void> {
     const tx = this.db.transaction(
-      [STORE_LIBRARY_WORKS, STORE_DOCUMENTS, STORE_CATALOG_NODES],
+      [STORE_LIBRARY_WORKS, STORE_DOCUMENTS, STORE_CATALOG_NODES, STORE_THREADS],
       "readwrite",
     );
     const libStore = tx.objectStore(STORE_LIBRARY_WORKS);
     const docStore = tx.objectStore(STORE_DOCUMENTS);
     const catStore = tx.objectStore(STORE_CATALOG_NODES);
+    const threadStore = tx.objectStore(STORE_THREADS);
 
     libStore.delete([pluginId, workId]);
     const docKeys = await reqPromise(
@@ -504,6 +505,18 @@ export class LongMorseIDB {
     );
     for (const k of catKeys) {
       catStore.delete(k);
+    }
+    const threadRows = (await reqPromise(
+      threadStore.getAll(),
+    )) as StoredThreadRow[];
+    for (const tr of threadRows) {
+      if (
+        tr.origin === "local" &&
+        tr.currentThread.pluginId === pluginId &&
+        tr.currentThread.workId === workId
+      ) {
+        threadStore.delete(tr.id);
+      }
     }
     await txDone(tx);
   }

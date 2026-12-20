@@ -647,6 +647,11 @@ test("Anti-resurrection and footer reset: deleted Library work does not auto-dow
     assert.equal(document.getElementById("empty-state")!.hidden, false);
     assert.equal(document.getElementById("error-banner")!.hidden, true);
     assert.equal(
+      document.getElementById("location-label")!.textContent,
+      "Choose reading",
+    );
+    assert.equal(document.getElementById("thread-progress")!.hidden, true);
+    assert.equal(
       document.getElementById("time-progress")!.textContent,
       "00:00 / 00:00 (0%)",
     );
@@ -1388,6 +1393,107 @@ test("Issue #26: switching threads switches UI language and Settings Language co
 
     await waitForCondition(() => document.documentElement.lang === "en");
     assert.equal(settingsBtn.textContent?.trim(), "Settings");
+  } finally {
+    restoreOnline();
+  }
+});
+
+test("Issue #27: removing the active local work from Library returns to Welcome screen with cleared navigation and removes dead local thread", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const workId = "local:imp_123";
+    const unitId = "local:imp_123/ch-1";
+    const doc = makeDoc("text", unitId, "Alpha bravo charlie.", "Intro");
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-local",
+    });
+    const libWork: LibraryWorkRecord = {
+      pluginId: "text",
+      workId,
+      workTitle: "guide",
+      workRef: workId,
+      origin: "local",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const node: CatalogNodeRecord = {
+      pluginId: "text",
+      nodeId: `${workId}:${unitId}`,
+      workId,
+      workTitle: "guide",
+      parentId: null,
+      kind: "unit",
+      title: "Intro",
+      unitId,
+      pluginRef: unitId,
+      orderIndex: 0,
+      origin: "local",
+    };
+    await idb.stageDocument("imp_123", doc, workId, "local");
+    await idb.promoteImportStaging("imp_123", [node], libWork);
+    await idb.saveThread(
+      makeThread({
+        id: "t-local",
+        pluginId: "text",
+        workId,
+        workTitle: "guide",
+        unitId,
+        pluginRef: unitId,
+        tokenIndex: 0,
+        origin: "local",
+      }),
+    );
+
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    assert.equal(document.getElementById("empty-state")!.hidden, true);
+    assert.ok(document.getElementById("location-label")!.textContent!.includes("guide"));
+
+    // Open Menu -> Library and click Remove on "guide".
+    (document.getElementById("menu-btn") as HTMLButtonElement).click();
+    await waitForCondition(() =>
+      document.getElementById("nav-panel-library")!.textContent!.includes("guide"),
+    );
+    const removeBtn = [
+      ...document.getElementById("nav-panel-library")!.querySelectorAll("button"),
+    ].find((b) => b.textContent === "Remove") as HTMLButtonElement;
+    assert.ok(removeBtn);
+    removeBtn.click();
+
+    await waitForCondition(() => !document.getElementById("empty-state")!.hidden);
+    (document.getElementById("nav-close-btn") as HTMLButtonElement).click();
+
+    assert.equal(document.getElementById("empty-state")!.hidden, false);
+    assert.equal(document.getElementById("location-label")!.textContent, "Choose reading");
+    assert.equal(document.getElementById("thread-progress")!.hidden, true);
+    assert.equal((document.getElementById("location-btn") as HTMLButtonElement).disabled, true);
+    assert.equal((document.getElementById("threads-btn") as HTMLButtonElement).disabled, true);
+    assert.deepEqual(await idb.listThreads(), []);
   } finally {
     restoreOnline();
   }
