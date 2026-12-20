@@ -627,8 +627,9 @@ export class SettingsDrawerController {
   private readonly srcPluginSettingsContainer: HTMLElement;
 
   // Style panel controls
-  private readonly styleDeviceHeading: HTMLElement;
+  private readonly styleThreadHeading: HTMLElement;
   private readonly languageControl: SelectBinding;
+  private readonly styleDeviceHeading: HTMLElement;
   private readonly themeControl: SelectBinding;
   private readonly fontFamilyControl: SelectBinding;
   private readonly fontSizeControl: SliderControlRow;
@@ -1021,7 +1022,7 @@ export class SettingsDrawerController {
     const stylePanel = this.el.panels.style;
     const styleDoc = stylePanel.ownerDocument;
     stylePanel.textContent = "";
-    this.styleDeviceHeading = createScopeHeading(styleDoc, stylePanel);
+    this.styleThreadHeading = createScopeHeading(styleDoc, stylePanel);
     this.languageControl = createSelectRow(
       styleDoc,
       stylePanel,
@@ -1032,6 +1033,7 @@ export class SettingsDrawerController {
       ],
       (language) => this.cb.onThreadChange({ language }),
     );
+    this.styleDeviceHeading = createScopeHeading(styleDoc, stylePanel);
     this.themeControl = createSelectRow(
       styleDoc,
       stylePanel,
@@ -1326,7 +1328,7 @@ export class SettingsDrawerController {
 
   private getContextAbbrevLanguage(st: SettingsDrawerState): string {
     return normalizeAbbreviationLanguage(
-      st.documentLanguage || st.device.defaultThreadPrefs.language,
+      st.documentLanguage || this.getUiLanguage(st),
     );
   }
 
@@ -1343,7 +1345,7 @@ export class SettingsDrawerController {
   }
 
   private getUiLanguage(st: SettingsDrawerState): string {
-    return st.device.defaultThreadPrefs.language;
+    return st.thread?.language || st.device.defaultThreadPrefs.language;
   }
 
   open(state: SettingsDrawerState, tab: SettingsTabId = this.activeTab): void {
@@ -1414,6 +1416,7 @@ export class SettingsDrawerController {
     // Scope headings
     this.cwThreadHeading.textContent = t["scope-thread"] ?? "This thread";
     this.textThreadHeading.textContent = t["scope-thread"] ?? "This thread";
+    this.styleThreadHeading.textContent = t["scope-thread"] ?? "This thread";
     this.cwSyncedHeading.textContent = t["scope-synced"] ?? "Synced";
     this.textSyncedHeading.textContent = t["scope-synced"] ?? "Synced";
     this.cwDeviceHeading.textContent = t["scope-device"] ?? "This device";
@@ -1533,7 +1536,7 @@ export class SettingsDrawerController {
 
     this.languageControl.labelEl.textContent =
       t["text-language-label"] ?? "Language";
-    this.languageControl.setValue(st.device.defaultThreadPrefs.language);
+    this.languageControl.setValue(prefs.language);
 
     this.autoAdvanceLabel.textContent =
       t["text-auto-advance-label"] ?? "Auto-Advance";

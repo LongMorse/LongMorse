@@ -626,7 +626,7 @@ test("wcag_controls: SettingsDrawerController shows edition selector for >=2 ali
     workTitle: "Spanish Edition",
     pluginRef: "ed-es",
     unitId: "u1",
-    language: "es",
+    language: "en",
     lastUsedAt: "2026-01-01T00:00:00.000Z",
   });
   const editions: LibraryWorkRecord[] = [
@@ -807,7 +807,7 @@ test("wcag_controls: CW Abbreviations selector lets user switch languages while 
   assert.equal(togglePatch?.["es-MX"], undefined);
 });
 
-test("wcag_controls: CW Abbreviations ignores stale thread.language when documentLanguage is omitted under English UI", () => {
+test("wcag_controls: CW Abbreviations prefers documentLanguage over thread.language while falling back to active thread language", () => {
   const { document, controller } = createControllerHarness();
   const device = createDefaultDeviceSettings("", "en");
   const synced = createDefaultSyncedSettings();
@@ -823,6 +823,7 @@ test("wcag_controls: CW Abbreviations ignores stale thread.language when documen
     lastUsedAt: "2026-12-17T00:00:00.000Z",
   });
 
+  // Explicit documentLanguage ("en") overrides thread.language ("es") for abbreviations while UI stays Spanish.
   controller.open(
     {
       device,
@@ -830,6 +831,7 @@ test("wcag_controls: CW Abbreviations ignores stale thread.language when documen
       thread,
       activePlugin: null,
       swStatusLabel: "Active",
+      documentLanguage: "en",
     },
     "text",
   );
@@ -842,22 +844,23 @@ test("wcag_controls: CW Abbreviations ignores stale thread.language when documen
     [...langSelect.options].find((o) => o.selected)?.value,
     "en",
   );
-  assert.equal(cfgBtn.textContent, "Configure (41/41)");
+  assert.equal(cfgBtn.textContent, "Configurar (41/41)");
   cfgBtn.click();
-  assert.equal(modalTitle.textContent, "CW Abbreviations — English");
+  assert.equal(modalTitle.textContent, "Abreviaturas CW — Inglés");
   assert.match(
     document.getElementById("cw-abbreviations-list")?.textContent ?? "",
     /ABOUT → ABT/,
   );
 
   // Issue #23: Select All / Select None & Configure inactive states and aria-labels.
+  const esLocale = getLocale("es");
   const enLocale = getLocale("en");
   const selectAllBtn = document.getElementById("cw-abbreviations-select-all-btn") as HTMLButtonElement;
   const selectNoneBtn = document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement;
   assert.equal(selectAllBtn.disabled, true);
   assert.equal(
     selectAllBtn.getAttribute("aria-label"),
-    enLocale.settings.selectAllUnavailableAriaLabel,
+    esLocale.settings.selectAllUnavailableAriaLabel,
   );
   assert.equal(selectNoneBtn.disabled, false);
   assert.equal(selectNoneBtn.getAttribute("aria-label"), null);
@@ -866,11 +869,24 @@ test("wcag_controls: CW Abbreviations ignores stale thread.language when documen
   assert.equal(selectNoneBtn.disabled, true);
   assert.equal(
     selectNoneBtn.getAttribute("aria-label"),
-    enLocale.settings.selectNoneUnavailableAriaLabel,
+    esLocale.settings.selectNoneUnavailableAriaLabel,
   );
   assert.equal(selectAllBtn.disabled, false);
   assert.equal(selectAllBtn.getAttribute("aria-label"), null);
   (document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement).click();
+
+  // When documentLanguage is omitted, abbreviations fall back to the active thread language ("es").
+  controller.update({
+    device,
+    synced,
+    thread,
+    activePlugin: null,
+    swStatusLabel: "Active",
+  });
+  assert.equal(
+    [...langSelect.options].find((o) => o.selected)?.value,
+    "es",
+  );
 
   controller.update({
     device,
@@ -885,6 +901,76 @@ test("wcag_controls: CW Abbreviations ignores stale thread.language when documen
     cfgBtn.getAttribute("aria-label"),
     enLocale.settings.configureAbbrevUnavailableAriaLabel,
   );
+});
+
+test("Issue #26: Language sits under This thread in Appearance and follows active thread language", () => {
+  const { document, controller } = createControllerHarness();
+  const device = createDefaultDeviceSettings("", "en");
+  const synced = createDefaultSyncedSettings();
+  const thread = createDefaultListeningThread({
+    id: "t-es",
+    name: "Spanish Thread",
+    pluginId: "text",
+    workId: "es/doc",
+    workTitle: "Obra",
+    pluginRef: "es/doc",
+    unitId: "es/doc",
+    language: "es",
+    lastUsedAt: "2026-12-19T00:00:00.000Z",
+  });
+
+  // Even when device default language is "en", opening with a "es" thread applies Spanish UI & selects "es".
+  controller.open(
+    {
+      device,
+      synced,
+      thread,
+      activePlugin: null,
+      swStatusLabel: "Active",
+    },
+    "style",
+  );
+
+  const stylePanel = document.getElementById("settings-panel-style")!;
+  const scopeHeadings = [...stylePanel.querySelectorAll(".scope-heading")];
+  assert.deepEqual(
+    scopeHeadings.map((el) => el.textContent),
+    ["Este hilo", "Este dispositivo"],
+  );
+
+  const langSelect = document.getElementById("set-language") as HTMLSelectElement;
+  const themeSelect = document.getElementById("set-theme") as HTMLSelectElement;
+  const langRow = langSelect.closest(".setting-row")!;
+  const themeRow = themeSelect.closest(".setting-row")!;
+  const children = [...stylePanel.children];
+  const threadHeadingIdx = children.indexOf(scopeHeadings[0]!);
+  const langRowIdx = children.indexOf(langRow);
+  const deviceHeadingIdx = children.indexOf(scopeHeadings[1]!);
+  const themeRowIdx = children.indexOf(themeRow);
+  assert.ok(
+    threadHeadingIdx >= 0 &&
+      threadHeadingIdx < langRowIdx &&
+      langRowIdx < deviceHeadingIdx &&
+      deviceHeadingIdx < themeRowIdx,
+  );
+
+  assert.equal(document.querySelector('label[for="set-language"]')?.textContent, "Idioma");
+  assert.equal(langSelect.value, "es");
+
+  // With thread: null, falls back to device defaultThreadPrefs.language ("en").
+  controller.update({
+    device,
+    synced,
+    thread: null,
+    activePlugin: null,
+    swStatusLabel: "Active",
+  });
+  assert.deepEqual(
+    scopeHeadings.map((el) => el.textContent),
+    ["This thread", "This device"],
+  );
+  assert.equal(document.querySelector('label[for="set-language"]')?.textContent, "Language");
+  assert.equal(langSelect.value, "en");
 });
 
 test("issue #23: ThreadsModalController sets inactive aria-label on disabled New thread button", () => {

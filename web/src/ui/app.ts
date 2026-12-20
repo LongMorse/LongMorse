@@ -1029,7 +1029,11 @@ export class LongMorseApp {
   }
 
   private getUiLanguage(): string {
-    return this.deviceSettings?.defaultThreadPrefs.language || "en";
+    return (
+      this.getActiveThread()?.currentThread.language ||
+      this.deviceSettings?.defaultThreadPrefs.language ||
+      "en"
+    );
   }
 
   private getActiveDocumentLanguage(): string | undefined {
@@ -1096,14 +1100,12 @@ export class LongMorseApp {
   }
 
   private applyLocale(language?: string): void {
-    const lang =
-      language ??
-      this.deviceSettings.defaultThreadPrefs.language;
+    const lang = language ?? this.getUiLanguage();
     const locale = getLocale(lang);
     this.doc.documentElement.lang = locale.langCode;
 
     for (const el of this.doc.querySelectorAll<HTMLElement>("[data-i18n]")) {
-      const key = el.dataset["i18n"];
+      const key = el.getAttribute("data-i18n");
       if (!key) continue;
       const val = locale.staticText[key];
       if (val !== undefined) {
@@ -1113,7 +1115,7 @@ export class LongMorseApp {
     for (const el of this.doc.querySelectorAll<HTMLElement>(
       "[data-i18n-aria-label]",
     )) {
-      const key = el.dataset["i18nAriaLabel"];
+      const key = el.getAttribute("data-i18n-aria-label");
       if (!key) continue;
       const val = locale.staticAriaLabels[key];
       if (val !== undefined) {
@@ -1123,7 +1125,7 @@ export class LongMorseApp {
     for (const el of this.doc.querySelectorAll<HTMLInputElement>(
       "[data-i18n-placeholder]",
     )) {
-      const key = el.dataset["i18nPlaceholder"];
+      const key = el.getAttribute("data-i18n-placeholder");
       if (!key) continue;
       const val = locale.staticPlaceholders[key];
       if (val !== undefined) {

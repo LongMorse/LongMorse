@@ -1236,3 +1236,159 @@ test("Issue #25: disabling Add training space suppresses additionalWordSpaceSec 
     restoreOnline();
   }
 });
+
+test("Issue #26: switching threads switches UI language and Settings Language control to follow active thread", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const docEn = makeDoc("local-src", "u-en", "Alpha bravo.", "English Unit");
+    const docEs = makeDoc("local-src", "u-es", "Uno dos.", "Unidad");
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings("", "en"),
+      activeThreadId: "t-en",
+    });
+    const libWork: LibraryWorkRecord = {
+      pluginId: "local-src",
+      workId: "work-lang",
+      workTitle: "Lang Book",
+      workRef: "work-lang",
+      origin: "local",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const nodes: CatalogNodeRecord[] = [
+      {
+        pluginId: "local-src",
+        nodeId: "work-lang:u-en",
+        workId: "work-lang",
+        workTitle: "Lang Book",
+        parentId: null,
+        kind: "unit",
+        title: "English Unit",
+        unitId: "u-en",
+        pluginRef: "u-en",
+        orderIndex: 0,
+        origin: "local",
+      },
+      {
+        pluginId: "local-src",
+        nodeId: "work-lang:u-es",
+        workId: "work-lang",
+        workTitle: "Lang Book",
+        parentId: null,
+        kind: "unit",
+        title: "Unidad",
+        unitId: "u-es",
+        pluginRef: "u-es",
+        orderIndex: 1,
+        origin: "local",
+      },
+    ];
+    await idb.stageDocument("imp-lang-1", docEn, "work-lang", "local");
+    await idb.promoteImportStaging("imp-lang-1", [nodes[0]!], libWork);
+    await idb.stageDocument("imp-lang-2", docEs, "work-lang", "local");
+    await idb.promoteImportStaging("imp-lang-2", nodes, libWork);
+
+    const threadEn = makeThread({
+      id: "t-en",
+      pluginId: "local-src",
+      workId: "work-lang",
+      workTitle: "Lang Book",
+      unitId: "u-en",
+      pluginRef: "u-en",
+      tokenIndex: 0,
+      origin: "local",
+    });
+    threadEn.currentThread.name = "English Thread";
+    threadEn.currentThread.language = "en";
+
+    const threadEs = makeThread({
+      id: "t-es",
+      pluginId: "local-src",
+      workId: "work-lang",
+      workTitle: "Lang Book",
+      unitId: "u-es",
+      pluginRef: "u-es",
+      tokenIndex: 0,
+      origin: "local",
+    });
+    threadEs.currentThread.name = "Spanish Thread";
+    threadEs.currentThread.language = "es";
+
+    await idb.saveThread(threadEn);
+    await idb.saveThread(threadEs);
+
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    // Boots on t-en -> English UI and Appearance Language under "This thread".
+    const settingsBtn = document.getElementById("settings-btn") as HTMLButtonElement;
+    assert.equal(document.documentElement.lang, "en");
+    assert.equal(settingsBtn.textContent?.trim(), "Settings");
+
+    settingsBtn.click();
+    (document.querySelector('[data-settings-tab="style"]') as HTMLButtonElement).click();
+    const stylePanel = document.getElementById("settings-panel-style")!;
+    const langSelect = document.getElementById("set-language") as HTMLSelectElement;
+    assert.deepEqual(
+      [...stylePanel.querySelectorAll(".scope-heading")].map((h) => h.textContent),
+      ["This thread", "This device"],
+    );
+    assert.equal(langSelect.value, "en");
+    (document.getElementById("settings-close-btn") as HTMLButtonElement).click();
+
+    // Switch to t-es -> UI switches to Spanish and Language selector updates to "es".
+    (document.getElementById("threads-btn") as HTMLButtonElement).click();
+    const cardEs = document.querySelector('[data-thread-id="t-es"]');
+    const switchEsBtn = [...cardEs!.querySelectorAll("button")].find(
+      (b) => b.textContent === "Switch",
+    )!;
+    switchEsBtn.click();
+
+    await waitForCondition(() => document.documentElement.lang === "es");
+    assert.equal(settingsBtn.textContent?.trim(), "Ajustes");
+    settingsBtn.click();
+    (document.querySelector('[data-settings-tab="style"]') as HTMLButtonElement).click();
+    assert.deepEqual(
+      [...stylePanel.querySelectorAll(".scope-heading")].map((h) => h.textContent),
+      ["Este hilo", "Este dispositivo"],
+    );
+    assert.equal(langSelect.value, "es");
+    (document.getElementById("settings-close-btn") as HTMLButtonElement).click();
+
+    // Switch back to t-en -> UI returns to English.
+    (document.getElementById("threads-btn") as HTMLButtonElement).click();
+    const cardEn = document.querySelector('[data-thread-id="t-en"]');
+    const switchEnBtn = [...cardEn!.querySelectorAll("button")].find(
+      (b) => b.textContent === "Cambiar",
+    )!;
+    switchEnBtn.click();
+
+    await waitForCondition(() => document.documentElement.lang === "en");
+    assert.equal(settingsBtn.textContent?.trim(), "Settings");
+  } finally {
+    restoreOnline();
+  }
+});
