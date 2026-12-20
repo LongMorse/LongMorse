@@ -39,6 +39,7 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
     *   **Import local document:** Pick a file from your device (for example `.txt`, `.md`, or `.epub`, depending on the installed Sources). Local imports stay strictly on your device and are never uploaded when syncing.
 *   **Account & Sync:** Sign in, update your password (`12` to `128` characters), or trigger **Sync now** for your remote threads and settings.
 *   **Help & About:** View app and Source help information.
+*   **Admin:** Button at the bottom of the navigation menus is visible only to administrator accounts.
 
 ## Player Controls
 
@@ -52,7 +53,6 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
     *   **Start:** Jump directly to the beginning of the active section, with a temporary **Undo** banner.
     *   **« Prev / Next »:** Step backward or forward sentence by sentence. Double-tapping **« Prev** near the beginning of a sentence steps to the previous sentence. At the start or end of a unit (for example, a book chapter), these can move to the previous or next unit. When navigating while playing, LongMorse inserts a word-separator pause before resuming.
     *   **Play / Pause:** Start or pause synchronized Morse playback and progressive text reveal.
-    *   (Administrator accounts also see an **Admin** button here.)
 *   **Transcript interaction:** Click any word to move directly to that word, hiding all words past it. Drag vertically in the transcript viewport to "scrub" forward and backward word-by-word.
 *   **Keyboard shortcuts:** When no menu or dialog is open, use `Space` to play/pause, `←` / `→` to step word-by-word, `↑` / `↓` to step sentence-by-sentence, `Home` / `End` to jump to the start/end of the current section (or step to the adjacent section at boundaries), and `Esc` to close open drawers or dialogs.
 
