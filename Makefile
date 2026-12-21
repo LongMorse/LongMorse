@@ -25,11 +25,14 @@ build:
 	@if [ -d web/src ]; then \
 		LONGMORSE_VERSION="$(LONGMORSE_VERSION)" npm run build; \
 	fi
-	@if [ -d cmd/longmorse ]; then \
-		CGO_ENABLED=0 go build -o longmorse ./cmd/longmorse; \
-	fi
 	@if [ -d cmd/longmorse-tck ]; then \
 		CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck; \
+		if [ -f docs/user/guide.md ] && [ -d web ]; then \
+			./longmorse-tck help compile --input docs/user/guide.md --lang en --output web/dist/help/en.json; \
+		fi; \
+	fi
+	@if [ -d cmd/longmorse ]; then \
+		CGO_ENABLED=0 go build -o longmorse ./cmd/longmorse; \
 	fi
 
 container:

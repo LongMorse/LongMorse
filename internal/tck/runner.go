@@ -183,6 +183,9 @@ func (r *Runner) runRemainingChecks(ctx context.Context, report *Report, manifes
 	r.runOptionalCheck(report, "user_cleanup", manifest != nil && manifest.Capabilities.UserCleanup, "capabilities.userCleanup is false or manifest failed", func() (string, error) {
 		return r.checkUserCleanup(ctx)
 	})
+	r.runOptionalCheck(report, "help", manifest != nil && manifest.Capabilities.Help, "capabilities.help is false or manifest failed", func() (string, error) {
+		return r.checkHelp(ctx)
+	})
 }
 
 func (r *Runner) runOptionalCheck(report *Report, name string, enabled bool, skipReason string, fn func() (string, error)) {

@@ -68,6 +68,9 @@
         },
         "upstreamOAuth": {
           "type": "boolean"
+        },
+        "help": {
+          "type": "boolean"
         }
       }
     },

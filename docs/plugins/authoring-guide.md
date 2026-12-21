@@ -57,6 +57,13 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
     *   Serve ES module `.js`/`.mjs` (`application/javascript`) and `.wasm` (`application/wasm`) files (`<= 5 MB` each). `server core` rewrites URLs to `/plugins/{id}/client/{sha256_prefix16}/...` and adds CSP `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'`.
 7.  **`DELETE /v1/users/{userId}`** *(when `capabilities.userCleanup == true`)*:
     *   Must be **idempotent**: delete any per-user upstream data and return `200`, `204`, or `404` whether the user existed or was already cleaned up.
+8.  **`GET /v1/help`** *(when `capabilities.help == true`, validated against `HelpDocument.schema.json`)*:
+    *   Compile your Markdown user guide at build time using `longmorse-tck`:
+        ```sh
+        longmorse-tck help compile --input docs/help.en.md --lang en --output dist/help/en.json
+        longmorse-tck help validate --input dist/help/en.json
+        ```
+    *   Honors `X-LongMorse-Language` (falling back cleanly to a default language such as `"en"`), supports `ETag` / `If-None-Match` (`304 Not Modified`), and returns `HelpDocument` JSON (`Content-Type: application/vnd.longmorse.help+json` or `application/json`, `<= 64 KB`).
 
 ---
 
@@ -98,5 +105,6 @@ CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck
 *   No `3xx` redirects or outbound `Set-Cookie` headers on any `/v1/*` route.
 *   Declared `/v1/client/*` SHA-256 hashes, valid JS/WASM MIME types, and zero bare ESM specifiers.
 *   Idempotent `DELETE /v1/users/{userId}` cleanup behavior.
+*   `/v1/help` schema validity, `<= 64 KB` cap, and `ETag` / `304` handling when `capabilities.help: true`.
 
 Once `./longmorse-tck` exits `0`, add the plugin entry to `plugins.json`, add its endpoint pattern to `LONGMORSE_PLUGIN_URL_ALLOWLIST`, and run `longmorse admin plugin status --refresh` (or grant access with `longmorse admin grant add`).

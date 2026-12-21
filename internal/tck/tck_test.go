@@ -643,4 +643,48 @@ func TestTCKScopedSearchAndFacets(t *testing.T) {
 		assertCheckStatus(t, report, "browse", tck.StatusFail)
 		assertCheckStatus(t, report, "search", tck.StatusFail)
 	})
+
+	t.Run("validates /v1/help when capabilities.help is true", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/healthz":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/manifest":
+				if r.Header.Get("If-None-Match") == `"m-help"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"m-help"`)
+				w.Header().Set("Content-Type", "application/json")
+				mustWriteTCKResp(t, w, []byte(`{"apiVersion":1,"id":"help-doc","version":"1.0.0","displayName":"Help Doc","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false,"help":true}}`))
+			case "/v1/browse":
+				w.Header().Set("Content-Type", "application/json")
+				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"Unit 1","workId":"w1","workTitle":"Work 1","acquisition":"download"}]}`))
+			case "/v1/content/u1":
+				w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+				mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"pluginId":"help-doc","unitId":"u1","parserVersion":1,"language":"en","title":"Unit 1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"prose","runs":[{"kind":"text","text":"Hello"}]}],"warnings":[]}`))
+			case "/v1/help":
+				if r.Header.Get("If-None-Match") == `"h1"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"h1"`)
+				w.Header().Set("Content-Type", "application/vnd.longmorse.help+json")
+				mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"language":"en","sections":[{"id":"start","title":"Start","blocks":[{"kind":"paragraph","runs":[{"kind":"text","text":"Hi"}]}]}]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		report := runner.Run(context.Background())
+		if !report.Passed {
+			t.Fatalf("expected TCK pass with capabilities.help, got %+v", report)
+		}
+		assertCheckStatus(t, report, "help", tck.StatusPass)
+	})
 }

@@ -10,6 +10,7 @@ import {
 } from "../core/storage.js";
 import type {
   BootstrapPlugin,
+  CachedPluginHelp,
   CatalogNodeRecord,
   ContentOrigin,
   DeviceSettings,
@@ -551,24 +552,52 @@ export class LongMorseIDB {
           ? {
               pluginId: bp.id,
               displayName: bp.displayName,
+              ...(bp.version ? { version: bp.version } : {}),
               status: bp.status,
               capabilities: bp.capabilities,
               settingsSchema: bp.settingsSchema,
               clientPlugin: bp.clientPlugin,
+              ...(prev?.helpByLocale ? { helpByLocale: prev.helpByLocale } : {}),
             }
           : {
               pluginId: bp.id,
               displayName: prev?.displayName ?? bp.displayName,
+              ...(bp.version || prev?.version
+                ? { version: bp.version ?? prev?.version }
+                : {}),
               status: bp.status,
               capabilities: bp.capabilities ?? prev?.capabilities,
               settingsSchema: bp.settingsSchema ?? prev?.settingsSchema,
               clientPlugin: bp.clientPlugin ?? prev?.clientPlugin,
+              ...(prev?.helpByLocale ? { helpByLocale: prev.helpByLocale } : {}),
             };
       store.put(rec);
       merged.push(rec);
     }
     await txDone(tx);
     return merged;
+  }
+
+  async savePluginHelp(
+    pluginId: string,
+    locale: string,
+    entry: CachedPluginHelp,
+  ): Promise<void> {
+    const tx = this.db.transaction([STORE_PLUGIN_METADATA], "readwrite");
+    const store = tx.objectStore(STORE_PLUGIN_METADATA);
+    const existing = (await reqPromise(store.get(pluginId))) as
+      | PluginMetadataRecord
+      | undefined;
+    if (existing) {
+      store.put({
+        ...existing,
+        helpByLocale: {
+          ...(existing.helpByLocale ?? {}),
+          [locale]: entry,
+        },
+      });
+    }
+    await txDone(tx);
   }
 
   async getDeviceSettings(

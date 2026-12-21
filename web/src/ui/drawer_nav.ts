@@ -15,9 +15,11 @@ import type {
   BrowseResponse,
   CatalogNodeRecord,
   ContentOrigin,
+  HelpDocument,
   LibraryWorkRecord,
   PluginMetadataRecord,
 } from "../core/types.js";
+import { renderHelpDocument } from "./help_renderer.js";
 import {
   getSourceBrowseStrings,
   SourceBrowseControls,
@@ -264,6 +266,12 @@ export interface NavDrawerCallbacks {
   onSyncNow: () => Promise<void>;
 }
 
+export interface PluginHelpEntry {
+  pluginId: string;
+  displayName: string;
+  doc: HelpDocument;
+}
+
 export interface NavDrawerState {
   plugins: readonly BootstrapPlugin[];
   catalogNodes: readonly CatalogNodeRecord[];
@@ -271,6 +279,8 @@ export interface NavDrawerState {
   principal: { userId: string; username: string; role: string } | null;
   online: boolean;
   pendingOutboxCount: number;
+  coreHelp?: HelpDocument | null;
+  pluginHelp?: readonly PluginHelpEntry[];
 }
 
 export class NavDrawerController {
@@ -528,7 +538,7 @@ export class NavDrawerController {
     } else if (this.activeSection === "account") {
       this.renderAccount(doc, panel, st);
     } else {
-      this.renderAbout(doc, panel);
+      this.renderAbout(doc, panel, st);
     }
   }
 
@@ -1347,17 +1357,49 @@ export class NavDrawerController {
     panel.appendChild(form);
   }
 
-  private renderAbout(doc: Document, panel: HTMLElement): void {
+  private renderAbout(
+    doc: Document,
+    panel: HTMLElement,
+    st: NavDrawerState,
+  ): void {
     const isEs = this.locale.langCode === "es";
-    const p1 = doc.createElement("p");
-    p1.textContent = isEs
-      ? "LongMorse reproduce textos largos en Código Morse Internacional con revelación progresiva sincronizada e hilos de lectura sin conexión."
-      : "LongMorse plays long-form texts as International Morse Code audio with synchronized progressive text reveal and offline reading threads.";
-    const p2 = doc.createElement("p");
-    p2.className = "field-help";
-    p2.textContent = isEs
-      ? "Navegación: usa Reproducir/Pausar, Frase anterior/siguiente, Inicio o pulsa cualquier palabra en la transcripción para ir a esa frase."
-      : "Navigation: use Play/Pause, Previous/Next sentence, Start, or click any word in the transcript to seek cleanly to that sentence.";
-    panel.append(p1, p2);
+    if (st.coreHelp) {
+      const wrap = doc.createElement("div");
+      wrap.className = "help-doc-container";
+      renderHelpDocument(doc, wrap, st.coreHelp, { openFirst: true });
+      panel.appendChild(wrap);
+    } else {
+      const p1 = doc.createElement("p");
+      p1.textContent = isEs
+        ? "LongMorse reproduce textos largos en Código Morse Internacional con revelación progresiva sincronizada e hilos de lectura sin conexión."
+        : "LongMorse plays long-form texts as International Morse Code audio with synchronized progressive text reveal and offline reading threads.";
+      const p2 = doc.createElement("p");
+      p2.className = "field-help";
+      p2.textContent = isEs
+        ? "Navegación: usa Reproducir/Pausar, Frase anterior/siguiente, Inicio o pulsa cualquier palabra en la transcripción para ir a esa frase."
+        : "Navigation: use Play/Pause, Previous/Next sentence, Start, or click any word in the transcript to seek cleanly to that sentence.";
+      panel.append(p1, p2);
+    }
+
+    const pluginDocs = st.pluginHelp ?? [];
+    if (pluginDocs.length > 0) {
+      const srcHeading = doc.createElement("h3");
+      srcHeading.className = "help-sources-heading";
+      srcHeading.textContent = isEs ? "Fuentes" : "Sources";
+      panel.appendChild(srcHeading);
+      for (const entry of pluginDocs) {
+        const details = doc.createElement("details");
+        details.className = "help-section help-source-section";
+        details.dataset["helpPluginId"] = entry.pluginId;
+        const summary = doc.createElement("summary");
+        summary.className = "help-section-summary";
+        summary.textContent = entry.displayName;
+        const body = doc.createElement("div");
+        body.className = "help-section-body";
+        renderHelpDocument(doc, body, entry.doc, { openFirst: false });
+        details.append(summary, body);
+        panel.appendChild(details);
+      }
+    }
   }
 }

@@ -196,6 +196,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.Handle("GET /plugins/{id}/api/browse", s.adapt(s.handlePluginBrowse))
 	s.mux.Handle("GET /plugins/{id}/api/search", s.adapt(s.handlePluginSearch))
+	s.mux.Handle("GET /plugins/{id}/api/help", s.adapt(s.handlePluginHelp))
 	s.mux.Handle("GET /plugins/{id}/api/outline/{workRef...}", s.adapt(s.handlePluginOutline))
 	s.mux.Handle("GET /plugins/{id}/api/content/{unitId...}", s.adapt(s.handlePluginContent))
 	s.mux.Handle("GET /plugins/{id}/client/{hash}/{path...}", s.adapt(s.handlePluginClientAsset))

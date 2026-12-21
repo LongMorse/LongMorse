@@ -24,10 +24,12 @@ RUN go mod download
 COPY cmd ./cmd
 COPY contracts ./contracts
 COPY internal ./internal
+COPY docs/user/guide.md ./docs/user/guide.md
 COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
 
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/longmorse ./cmd/longmorse
+RUN go run ./cmd/longmorse-tck help compile --input docs/user/guide.md --lang en --output web/dist/help/en.json && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/longmorse ./cmd/longmorse
 
 # Stage 3: Minimal scratch runtime running directly as PID 1 non-root 65532:65532
 FROM scratch

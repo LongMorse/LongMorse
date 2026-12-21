@@ -13,7 +13,7 @@ export const ES_LOCALE: AppLocale = {
     "empty-title": "Bienvenido a LongMorse",
     "empty-subtitle":
       "Abre el menú (≡) para explorar Fuentes o importar un documento local.",
-    "empty-open-sources-btn": "Abrir Fuentes y Biblioteca",
+    "empty-open-sources-btn": "Fuentes",
     "unit-start-btn-text": "Inicio",
     "prev-sentence-btn-text": "« Ant",
     "next-sentence-btn-text": "Sig »",

@@ -120,6 +120,48 @@ export interface PluginCapabilities {
   localExtensions: string[];
   userCleanup: boolean;
   upstreamOAuth?: boolean;
+  help?: boolean;
+}
+
+export type HelpRun =
+  | { kind: "text"; text: string }
+  | { kind: "strong"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "link"; text: string; href: string };
+
+export interface HelpSublist {
+  ordered: boolean;
+  items: HelpListItem[];
+}
+
+export interface HelpListItem {
+  runs: HelpRun[];
+  children?: HelpSublist;
+}
+
+export type HelpBlock =
+  | { kind: "paragraph"; runs: HelpRun[] }
+  | { kind: "list"; ordered: boolean; items: HelpListItem[] }
+  | { kind: "note"; tone: "info" | "warning"; runs: HelpRun[] };
+
+export interface HelpSection {
+  id: string;
+  title: string;
+  blocks: HelpBlock[];
+}
+
+export interface HelpDocument {
+  schemaVersion: 1;
+  language: string;
+  title?: string;
+  intro?: HelpBlock[];
+  sections: HelpSection[];
+}
+
+export interface CachedPluginHelp {
+  pluginVersion: string;
+  etag?: string;
+  doc: HelpDocument;
 }
 
 export type AcquisitionMode = "download" | "on-demand";
@@ -136,6 +178,7 @@ export type PluginStatus = "ready" | "unavailable" | "incompatible";
 export interface BootstrapPlugin {
   id: string;
   displayName: string;
+  version?: string;
   status: PluginStatus;
   capabilities?: PluginCapabilities;
   settingsSchema?: SettingsSchema;
@@ -145,10 +188,12 @@ export interface BootstrapPlugin {
 export interface PluginMetadataRecord {
   pluginId: string;
   displayName: string;
+  version?: string;
   status: PluginStatus;
   capabilities?: PluginCapabilities;
   settingsSchema?: SettingsSchema;
   clientPlugin?: ClientPluginBundle;
+  helpByLocale?: Record<string, CachedPluginHelp>;
 }
 
 export interface BrowseNode {

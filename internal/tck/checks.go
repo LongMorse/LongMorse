@@ -470,6 +470,31 @@ func (r *Runner) checkUserCleanup(ctx context.Context) (string, error) {
 	return "idempotent DELETE /v1/users/{userId} verified (2x)", nil
 }
 
+const maxHelpCheckBytes = 64 * 1024
+
+func (r *Runner) checkHelp(ctx context.Context) (string, error) {
+	resp, err := r.doRequest(ctx, http.MethodGet, "/v1/help", nil, maxHelpCheckBytes)
+	if err != nil {
+		return "", err
+	}
+	if resp.statusCode != http.StatusOK {
+		return "", fmt.Errorf("GET /v1/help returned HTTP %d, want 200", resp.statusCode)
+	}
+	if err := r.validator.ValidateHelpDocument(resp.body); err != nil {
+		return "", fmt.Errorf("/v1/help schema validation failed: %w", err)
+	}
+	if etag := strings.TrimSpace(resp.headers.Get("ETag")); etag != "" {
+		resp304, err := r.doRequest(ctx, http.MethodGet, "/v1/help", map[string]string{"If-None-Match": etag}, maxHelpCheckBytes)
+		if err != nil {
+			return "", err
+		}
+		if resp304.statusCode != http.StatusNotModified {
+			return "", fmt.Errorf("conditional GET /v1/help with ETag %s returned %d, want 304", etag, resp304.statusCode)
+		}
+	}
+	return "HelpDocument validated (GET /v1/help)", nil
+}
+
 // FindBareSpecifiers returns any bare module specifiers (e.g. "htmlparser2")
 // found in static or dynamic ES module import/export statements.
 func FindBareSpecifiers(jsSource string) []string {

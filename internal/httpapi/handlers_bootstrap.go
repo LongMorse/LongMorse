@@ -13,6 +13,7 @@ import (
 type bootstrapPluginDTO struct {
 	ID             string                        `json:"id"`
 	DisplayName    string                        `json:"displayName"`
+	Version        string                        `json:"version,omitempty"`
 	Status         string                        `json:"status"`
 	Capabilities   *contracts.PluginCapabilities `json:"capabilities,omitempty"`
 	SettingsSchema json.RawMessage               `json:"settingsSchema,omitempty"`
@@ -91,6 +92,7 @@ func (s *Server) buildBootstrapPlugin(r *http.Request, cfg config.PluginConfig) 
 	dto := bootstrapPluginDTO{
 		ID:           cfg.ID,
 		DisplayName:  st.Manifest.DisplayName,
+		Version:      st.Manifest.Version,
 		Status:       st.Status,
 		Capabilities: &caps,
 	}

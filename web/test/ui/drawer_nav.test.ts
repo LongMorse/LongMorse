@@ -1442,3 +1442,97 @@ test("Issue #21: duplicate work grouping, editionDetail rendering, and fallback 
   assert.equal(subRows[0]?.querySelector(":scope > span.card-item-title")?.textContent, "#19337");
   assert.equal(subRows[1]?.querySelector(":scope > span.card-item-title")?.textContent, "#24022");
 });
+
+test("Help & About: renders HelpDocument safely with intro, nested lists, collapsible sections, and plugin Sources", () => {
+  const { document, controller } = setupNavDrawer();
+  controller.setLocale(getLocale("en"));
+  controller.open(
+    {
+      plugins: [],
+      catalogNodes: [],
+      principal: null,
+      online: false,
+      pendingOutboxCount: 0,
+      coreHelp: {
+        schemaVersion: 1,
+        language: "en",
+        title: "LongMorse User Guide",
+        intro: [
+          {
+            kind: "paragraph",
+            runs: [
+              { kind: "text", text: "Visit " },
+              { kind: "link", text: "LongMorse", href: "https://longmorse.net/" },
+              { kind: "text", text: " or " },
+              { kind: "link", text: "bad", href: "javascript:alert(1)" },
+            ],
+          },
+        ],
+        sections: [
+          {
+            id: "getting-content",
+            title: "Getting Content",
+            blocks: [
+              {
+                kind: "list",
+                ordered: false,
+                items: [
+                  {
+                    runs: [{ kind: "strong", text: "Sources" }],
+                    children: {
+                      ordered: false,
+                      items: [{ runs: [{ kind: "code", text: ".txt" }] }],
+                    },
+                  },
+                ],
+              },
+              {
+                kind: "note",
+                tone: "info",
+                runs: [{ kind: "text", text: "Works offline." }],
+              },
+            ],
+          },
+          {
+            id: "settings",
+            title: "Settings",
+            blocks: [{ kind: "paragraph", runs: [{ kind: "text", text: "Audio prefs." }] }],
+          },
+        ],
+      },
+      pluginHelp: [
+        {
+          pluginId: "text",
+          displayName: "Sample & Plain Text",
+          doc: {
+            schemaVersion: 1,
+            language: "en",
+            sections: [
+              {
+                id: "samples",
+                title: "Included Samples",
+                blocks: [{ kind: "paragraph", runs: [{ kind: "text", text: "Includes classics." }] }],
+              },
+            ],
+          },
+        },
+      ],
+    },
+    "about",
+  );
+
+  const aboutPanel = document.getElementById("panel-about")!;
+  assert.ok(aboutPanel.querySelector(".help-intro")?.textContent?.includes("Visit LongMorse"));
+  const anchors = [...aboutPanel.querySelectorAll("a")];
+  assert.equal(anchors.length, 1);
+  assert.equal(anchors[0]?.getAttribute("href"), "https://longmorse.net/");
+  assert.equal(anchors[0]?.getAttribute("rel"), "noopener noreferrer");
+
+  const coreSections = [...aboutPanel.querySelectorAll(".help-doc-container > details.help-section")];
+  assert.equal(coreSections.length, 2);
+  assert.equal(coreSections[0]?.hasAttribute("open"), true);
+  assert.equal(coreSections[1]?.hasAttribute("open"), false);
+  assert.ok(aboutPanel.querySelector(".help-list .help-list code")?.textContent === ".txt");
+  assert.ok(aboutPanel.querySelector(".help-source-section summary")?.textContent === "Sample & Plain Text");
+  assert.equal(aboutPanel.querySelector(".help-about-footer"), null);
+});

@@ -6,6 +6,7 @@ import {
 import type {
   BootstrapPlugin,
   BrowseResponse,
+  HelpDocument,
   ListeningThread,
   LongMorseDocument,
   ServerThreadPayload,
@@ -430,5 +431,55 @@ export class LongMorseHttpClient {
       );
     }
     return { kind: "stream", contentType, buffer };
+  }
+
+  async fetchCoreHelp(language: string): Promise<HelpDocument | null> {
+    const normalized = (language.split("-")[0] ?? "en").toLowerCase() || "en";
+    const candidates = normalized === "en" ? ["en"] : [normalized, "en"];
+    for (const tag of candidates) {
+      try {
+        const resp = await this.fetchFn(`${this.baseUrl}/help/${tag}.json`, {
+          credentials: "same-origin",
+        });
+        if (resp.ok) {
+          return (await resp.json()) as HelpDocument;
+        }
+      } catch {
+        // Offline or missing bundle; try fallback or return null.
+      }
+    }
+    return null;
+  }
+
+  async fetchPluginHelp(
+    pluginId: string,
+    language: string,
+    etag?: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { status: 304 }
+    | { status: 200; etag?: string; doc: HelpDocument }
+  > {
+    const headers: Record<string, string> = {
+      "X-LongMorse-Language": language,
+    };
+    if (etag) {
+      headers["If-None-Match"] = etag;
+    }
+    const resp = await this.request(
+      "GET",
+      `/plugins/${encodeURIComponent(pluginId)}/api/help`,
+      { headers, signal },
+    );
+    if (resp.status === 304) {
+      return { status: 304 };
+    }
+    const respEtag = resp.headers.get("ETag") ?? undefined;
+    const doc = (await resp.json()) as HelpDocument;
+    return {
+      status: 200,
+      ...(respEtag ? { etag: respEtag } : {}),
+      doc,
+    };
   }
 }

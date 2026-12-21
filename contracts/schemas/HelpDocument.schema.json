@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longmorse.net/schemas/v1/HelpDocument.schema.json",
+  "title": "LongMorse HelpDocument v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "language", "sections"],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "intro": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HelpBlock"
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HelpSection"
+      }
+    }
+  },
+  "$defs": {
+    "HelpSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "blocks"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HelpBlock"
+          }
+        }
+      }
+    },
+    "HelpBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "runs"],
+          "properties": {
+            "kind": { "const": "paragraph" },
+            "runs": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/HelpRun" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "ordered", "items"],
+          "properties": {
+            "kind": { "const": "list" },
+            "ordered": { "type": "boolean" },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/HelpListItem" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "tone", "runs"],
+          "properties": {
+            "kind": { "const": "note" },
+            "tone": { "enum": ["info", "warning"] },
+            "runs": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/HelpRun" }
+            }
+          }
+        }
+      ]
+    },
+    "HelpSublist": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ordered", "items"],
+      "properties": {
+        "ordered": { "type": "boolean" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/HelpListItem" }
+        }
+      }
+    },
+    "HelpListItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runs"],
+      "properties": {
+        "runs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/HelpRun" }
+        },
+        "children": {
+          "$ref": "#/$defs/HelpSublist"
+        }
+      }
+    },
+    "HelpRun": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "text" },
+            "text": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "strong" },
+            "text": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "code" },
+            "text": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text", "href"],
+          "properties": {
+            "kind": { "const": "link" },
+            "text": { "type": "string", "minLength": 1 },
+            "href": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

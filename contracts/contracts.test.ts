@@ -25,6 +25,7 @@ function createValidator(): Ajv2020 {
     "BrowseResponse.schema.json",
     "LongMorseDocument.schema.json",
     "WorkOutlineResponse.schema.json",
+    "HelpDocument.schema.json",
   ];
 
   for (const file of schemaFiles) {
@@ -39,6 +40,7 @@ const SCHEMA_IDS = {
   settings: "https://longmorse.net/schemas/v1/SettingsSchema.schema.json",
   document: "https://longmorse.net/schemas/v1/LongMorseDocument.schema.json",
   workOutline: "https://longmorse.net/schemas/v1/WorkOutlineResponse.schema.json",
+  helpDocument: "https://longmorse.net/schemas/v1/HelpDocument.schema.json",
 } as const;
 
 void test("offline-guard blocks unmocked network fetch", async () => {
@@ -233,5 +235,55 @@ void test("targeted contract rejections match Go validation", () => {
     }),
     false,
     "reject invalid canonicalUnitKey",
+  );
+
+  const validateHelp = ajv.getSchema(SCHEMA_IDS.helpDocument);
+  assert.ok(validateHelp);
+  assert.equal(
+    validateHelp({
+      schemaVersion: 1,
+      language: "en",
+      title: "Guide",
+      intro: [{ kind: "paragraph", runs: [{ kind: "text", text: "Intro" }] }],
+      sections: [
+        {
+          id: "controls",
+          title: "Controls",
+          blocks: [
+            {
+              kind: "list",
+              ordered: false,
+              items: [
+                {
+                  runs: [{ kind: "strong", text: "Link" }, { kind: "link", text: "home", href: "https://longmorse.net/" }],
+                  children: {
+                    ordered: true,
+                    items: [{ runs: [{ kind: "code", text: "<AA>" }] }],
+                  },
+                },
+              ],
+            },
+            { kind: "note", tone: "warning", runs: [{ kind: "text", text: "Careful" }] },
+          ],
+        },
+      ],
+    }),
+    true,
+    "accept valid HelpDocument",
+  );
+  assert.equal(
+    validateHelp({
+      schemaVersion: 1,
+      language: "en",
+      sections: [
+        {
+          id: "s1",
+          title: "S1",
+          blocks: [{ kind: "paragraph", runs: [{ kind: "link", text: "x", href: "javascript:alert(1)" }] }],
+        },
+      ],
+    }),
+    false,
+    "reject javascript: HelpDocument link",
   );
 });

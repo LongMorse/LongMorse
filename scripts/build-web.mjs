@@ -7,6 +7,7 @@ const CLEAN_TARGETS = [
   "web/dist/js",
   "web/dist/admin",
   "web/dist/icons",
+  "web/dist/help",
   "web/dist/index.html",
   "web/dist/styles.css",
   "web/dist/manifest.webmanifest",

@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/LongMorse/LongMorse/contracts"
+	"github.com/LongMorse/LongMorse/internal/helpdoc"
 	"github.com/LongMorse/LongMorse/internal/tck"
 )
 
@@ -26,6 +29,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "help" {
+		return runHelp(args[1:], stdout, stderr)
+	}
+
 	fs := flag.NewFlagSet("longmorse-tck", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -99,4 +106,88 @@ func stringsUpper(s string) string {
 		}
 	}
 	return string(b)
+}
+
+func runHelp(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: longmorse-tck help <compile|validate> [flags]") //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+	switch args[0] {
+	case "compile":
+		return runHelpCompile(args[1:], stdout, stderr)
+	case "validate":
+		return runHelpValidate(args[1:], stdout, stderr)
+	default:
+		_, _ = fmt.Fprintf(stderr, "unknown help subcommand %q\n", args[0]) //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+}
+
+func runHelpCompile(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("longmorse-tck help compile", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Input Markdown file path")
+	lang := fs.String("lang", "en", "BCP-47 document language tag")
+	outputPath := fs.String("output", "", "Output HelpDocument JSON file path")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() != 0 || *inputPath == "" || *outputPath == "" {
+		_, _ = fmt.Fprintln(stderr, "help compile requires --input and --output") //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+	raw, err := os.ReadFile(*inputPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "read %s: %v\n", *inputPath, err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	compiled, err := helpdoc.CompileAndValidate(raw, *lang)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "compile help: %v\n", err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	if err := os.MkdirAll(filepath.Dir(*outputPath), 0o750); err != nil {
+		_, _ = fmt.Fprintf(stderr, "create output directory: %v\n", err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	if err := os.WriteFile(*outputPath, compiled, 0o600); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write %s: %v\n", *outputPath, err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	_, _ = fmt.Fprintf(stdout, "compiled %s -> %s (%d bytes)\n", *inputPath, *outputPath, len(compiled)) //nolint:errcheck // CLI output
+	return exitPass
+}
+
+func runHelpValidate(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("longmorse-tck help validate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Input HelpDocument JSON file path")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() != 0 || *inputPath == "" {
+		_, _ = fmt.Fprintln(stderr, "help validate requires --input") //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+	raw, err := os.ReadFile(*inputPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "read %s: %v\n", *inputPath, err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	if len(raw) > helpdoc.MaxHelpDocumentBytes {
+		_, _ = fmt.Fprintf(stderr, "help JSON exceeds %d bytes (%d bytes)\n", helpdoc.MaxHelpDocumentBytes, len(raw)) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	v, err := contracts.NewValidator()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "init validator: %v\n", err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	if err := v.ValidateHelpDocument(raw); err != nil {
+		_, _ = fmt.Fprintf(stderr, "validate %s: %v\n", *inputPath, err) //nolint:errcheck // CLI stderr
+		return exitFail
+	}
+	_, _ = fmt.Fprintf(stdout, "valid HelpDocument: %s (%d bytes)\n", *inputPath, len(raw)) //nolint:errcheck // CLI output
+	return exitPass
 }

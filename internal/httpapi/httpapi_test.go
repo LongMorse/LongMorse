@@ -497,3 +497,45 @@ func TestServiceWorkerNoCache(t *testing.T) {
 		t.Fatalf("GET /sw.js Cache-Control = %q, want %q", cc, "no-cache")
 	}
 }
+
+func TestPluginHelpProxyAuthorization(t *testing.T) {
+	pluginSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/manifest":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteHTTP(t, w, []byte(`{"apiVersion":1,"id":"pub","version":"1.2.3","displayName":"Public Help","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false,"help":true}}`))
+		case "/v1/help":
+			if r.Header.Get("If-None-Match") == `"h1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Type", "application/vnd.longmorse.help+json")
+			w.Header().Set("ETag", `"h1"`)
+			mustWriteHTTP(t, w, []byte(`{"schemaVersion":1,"language":"en","sections":[{"id":"intro","title":"Intro","blocks":[]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer pluginSrv.Close()
+
+	h := newTestHarness(t, pluginSrv, []config.PluginConfig{
+		{ID: "pub", Visibility: config.VisibilityPublic, Endpoint: pluginSrv.URL, Enabled: true},
+		{ID: "gated", Visibility: config.VisibilityAdminGated, Endpoint: pluginSrv.URL, Enabled: true},
+	})
+
+	rec := doReq(t, h.handler, http.MethodGet, "/plugins/pub/api/help", "", nil, map[string]string{"X-LongMorse-Language": "en"})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"h1"` {
+		t.Fatalf("GET /plugins/pub/api/help = %d %q, body=%s", rec.Code, rec.Header().Get("ETag"), rec.Body.String())
+	}
+
+	rec304 := doReq(t, h.handler, http.MethodGet, "/plugins/pub/api/help", "", nil, map[string]string{"If-None-Match": `"h1"`})
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("conditional GET /plugins/pub/api/help = %d, want 304", rec304.Code)
+	}
+
+	// Unauthorized admin-gated plugin returns non-enumerating 404.
+	denied := doReq(t, h.handler, http.MethodGet, "/plugins/gated/api/help", "", nil, nil)
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized /plugins/gated/api/help = %d, want 404", denied.Code)
+	}
+}

@@ -47,6 +47,14 @@ func (s *Server) handlePluginSearch(w http.ResponseWriter, r *http.Request) erro
 	return s.proxy.ProxySearch(w, r, cfg, principal, reqID)
 }
 
+func (s *Server) handlePluginHelp(w http.ResponseWriter, r *http.Request) error {
+	cfg, principal, reqID, err := s.resolvePluginRequest(w, r)
+	if err != nil {
+		return err
+	}
+	return s.proxy.ProxyHelp(w, r, cfg, principal, reqID)
+}
+
 func (s *Server) handlePluginOutline(w http.ResponseWriter, r *http.Request) error {
 	cfg, principal, reqID, err := s.resolvePluginRequest(w, r)
 	if err != nil {

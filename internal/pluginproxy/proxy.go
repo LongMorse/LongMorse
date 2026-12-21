@@ -109,7 +109,19 @@ func (p *Proxy) ProxyOutline(w http.ResponseWriter, r *http.Request, cfg config.
 	return p.proxyMetadataRoute(w, r, cfg, principal, requestID, "/v1/outline/"+escapePathSegments(workRef))
 }
 
+// HelpMaxBytes bounds proxied plugin /v1/help responses (64 KiB).
+const HelpMaxBytes int64 = 64 * 1024
+
+// ProxyHelp proxies GET /plugins/{id}/api/help -> GET /v1/help.
+func (p *Proxy) ProxyHelp(w http.ResponseWriter, r *http.Request, cfg config.PluginConfig, principal authz.Principal, requestID string) error {
+	return p.proxyMetadataRouteWithLimit(w, r, cfg, principal, requestID, "/v1/help", HelpMaxBytes)
+}
+
 func (p *Proxy) proxyMetadataRoute(w http.ResponseWriter, r *http.Request, cfg config.PluginConfig, principal authz.Principal, requestID, upstreamPath string) error {
+	return p.proxyMetadataRouteWithLimit(w, r, cfg, principal, requestID, upstreamPath, config.ProxyMetadataMaxBytes)
+}
+
+func (p *Proxy) proxyMetadataRouteWithLimit(w http.ResponseWriter, r *http.Request, cfg config.PluginConfig, principal authz.Principal, requestID, upstreamPath string, maxBytes int64) error {
 	if err := p.ensureCompatible(r.Context(), cfg); err != nil {
 		return err
 	}
@@ -124,7 +136,7 @@ func (p *Proxy) proxyMetadataRoute(w http.ResponseWriter, r *http.Request, cfg c
 	var closeErr error
 	defer closeBody(resp.Body, &closeErr)
 
-	raw, err := readCappedBody(resp.Body, config.ProxyMetadataMaxBytes)
+	raw, err := readCappedBody(resp.Body, maxBytes)
 	if err != nil {
 		return apperr.UpstreamBadGateway("upstream_payload_too_large", "Plugin metadata response exceeded size limit.")
 	}

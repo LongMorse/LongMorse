@@ -1,7 +1,7 @@
 # LongMorse — In-App Help & Plugin Documentation Design
 
-*   **Status:** Proposed (Planned Before Open Registration; Gate Prior to Public Signups)
-*   **Date:** 2026-12-12
+*   **Status:** Implemented (Plugin Guide Authoring Deferred to Follow-up PRs)
+*   **Date:** 2026-12-21
 *   **Parent Design:** [LongMorse Technical Design Document](./longmorse.md)
 *   **Related Specs:** [Four-Part Plugin Contract](./plugin-contract.md), [Open Public Self-Registration Plan](../plans/open-self-registration.md), [Plugin Authoring Guide](../plugins/authoring-guide.md)
 
@@ -25,10 +25,12 @@ When implemented, `contracts/schemas/HelpDocument.schema.json` defines the share
 
 *   `schemaVersion`: `1`
 *   `language`: BCP-47 tag (e.g., `"en"`, `"es"`)
+*   `title` *(optional)*: non-empty document title string (`# Heading`)
+*   `intro` *(optional)*: array of `HelpBlock` items rendered before the first `##` section
 *   `sections`: ordered array of `{ id: string, title: string, blocks: HelpBlock[] }`
 *   `HelpBlock` discriminated union (intentionally small, flat, mobile-readable):
     *   `{ kind: "paragraph", runs: HelpRun[] }`
-    *   `{ kind: "list", ordered: boolean, items: HelpRun[][] }`
+    *   `{ kind: "list", ordered: boolean, items: HelpListItem[] }` *(where each `HelpListItem` has `{ runs: HelpRun[], children?: { ordered: boolean, items: HelpListItem[] } }` for nested lists)*
     *   `{ kind: "note", tone: "info" | "warning", runs: HelpRun[] }`
 *   `HelpRun` discriminated union:
     *   `{ kind: "text", text: string }`
@@ -44,7 +46,7 @@ When implemented, `contracts/schemas/HelpDocument.schema.json` defines the share
 
 ### Core Authoring
 *   Author one concise Markdown file per supported UI language (Initially only `docs/user/guide.md` for English, later `docs/user/guide.es.md` for Spanish, similar for other languages when added. If UI language is not available fall back to English. Revisit splitting into topic files only if a single file grows too large to navigate comfortably).
-*   `npm run build` invokes the compiler to emit `web/dist/help/en.json` (and later for other languages, such as `web/dist/help/es.json`) (embedded in `cmd/longmorse` via `web/embed.go` and listed in `SHELL_URLS` inside `web/sw.js`).
+*   `make build` (and Stage 2 of `deploy/Containerfile.core`) builds `longmorse-tck` and compiles `docs/user/guide.md` → `web/dist/help/en.json` before building `cmd/longmorse` (embedded via `web/embed.go` and listed in `SHELL_URLS` inside `web/sw.js`).
 
 ### Shared Tooling in `cmd/longmorse-tck`
 To avoid requiring Node.js in Go, Rust, Python, or other plugin repositories, the Markdown → `HelpDocument` compiler lives in `cmd/longmorse-tck` (exposed as subcommands alongside conformance testing):

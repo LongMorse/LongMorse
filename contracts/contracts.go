@@ -25,6 +25,7 @@ const (
 	SchemaSettingsSchema      = "SettingsSchema.schema.json"
 	SchemaLongMorseDocument   = "LongMorseDocument.schema.json"
 	SchemaWorkOutlineResponse = "WorkOutlineResponse.schema.json"
+	SchemaHelpDocument        = "HelpDocument.schema.json"
 )
 
 var allSchemaNames = []string{
@@ -33,6 +34,7 @@ var allSchemaNames = []string{
 	SchemaBrowseResponse,
 	SchemaLongMorseDocument,
 	SchemaWorkOutlineResponse,
+	SchemaHelpDocument,
 }
 
 // PluginManifest mirrors the /v1/manifest payload defined in plugin-contract.md.
@@ -57,6 +59,7 @@ type PluginCapabilities struct {
 	UserCleanup     bool     `json:"userCleanup"`
 	WorkOutline     bool     `json:"workOutline,omitempty"`
 	UpstreamOAuth   bool     `json:"upstreamOAuth,omitempty"`
+	Help            bool     `json:"help,omitempty"`
 }
 
 // ClientPluginBundle describes a Web Worker bundle served via /v1/client/*.
@@ -286,7 +289,56 @@ func (v *Validator) ValidateLongMorseDocument(raw []byte) error {
 	return v.ValidateJSON(SchemaLongMorseDocument, raw)
 }
 
+// HelpDocument mirrors HelpDocument v1 rendered in Menu -> Help & About.
+type HelpDocument struct {
+	SchemaVersion int           `json:"schemaVersion"`
+	Language      string        `json:"language"`
+	Title         string        `json:"title,omitempty"`
+	Intro         []HelpBlock   `json:"intro,omitempty"`
+	Sections      []HelpSection `json:"sections"`
+}
+
+// HelpSection represents one collapsible section inside HelpDocument.
+type HelpSection struct {
+	ID     string      `json:"id"`
+	Title  string      `json:"title"`
+	Blocks []HelpBlock `json:"blocks"`
+}
+
+// HelpBlock represents a paragraph, nested list, or note callout in a HelpDocument.
+type HelpBlock struct {
+	Kind    string         `json:"kind"`
+	Runs    []HelpRun      `json:"runs,omitempty"`
+	Ordered *bool          `json:"ordered,omitempty"`
+	Items   []HelpListItem `json:"items,omitempty"`
+	Tone    string         `json:"tone,omitempty"`
+}
+
+// HelpListItem represents a single list entry with optional nested sub-list.
+type HelpListItem struct {
+	Runs     []HelpRun    `json:"runs"`
+	Children *HelpSublist `json:"children,omitempty"`
+}
+
+// HelpSublist represents a nested ordered or unordered list under a HelpListItem.
+type HelpSublist struct {
+	Ordered bool           `json:"ordered"`
+	Items   []HelpListItem `json:"items"`
+}
+
+// HelpRun represents an inline run inside HelpDocument blocks and list items.
+type HelpRun struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+	Href string `json:"href,omitempty"`
+}
+
 // ValidateWorkOutlineResponse validates a WorkOutlineResponse JSON payload.
 func (v *Validator) ValidateWorkOutlineResponse(raw []byte) error {
 	return v.ValidateJSON(SchemaWorkOutlineResponse, raw)
+}
+
+// ValidateHelpDocument validates a HelpDocument JSON payload.
+func (v *Validator) ValidateHelpDocument(raw []byte) error {
+	return v.ValidateJSON(SchemaHelpDocument, raw)
 }

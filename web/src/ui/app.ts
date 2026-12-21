@@ -85,12 +85,15 @@ import type {
   BootstrapPlugin,
   BrowseNode,
   BrowseResponse,
+  CachedPluginHelp,
   CatalogNodeRecord,
   ContentOrigin,
   DeviceSettings,
+  HelpDocument,
   LibraryWorkRecord,
   ListeningThread,
   LongMorseDocument,
+  PluginMetadataRecord,
   ServerThreadPayload,
   SessionMeta,
   SettingScalar,
@@ -135,7 +138,10 @@ const EMPTY_TIMELINE: UnitTimeline = {
   totalSpaceDits: 0,
   totalWordSpaces: 0,
 };
-import { NavDrawerController } from "./drawer_nav.js";
+import {
+  NavDrawerController,
+  type PluginHelpEntry,
+} from "./drawer_nav.js";
 import { LocationPickerController } from "./location_picker.js";
 import { PlayerView } from "./player_view.js";
 import { SettingsDrawerController } from "./settings_drawer.js";
@@ -527,6 +533,9 @@ export class LongMorseApp {
   private syncedSettingsRec!: SyncedSettingsRecord;
   private sessionMeta: SessionMeta = { lastSignedInUser: null };
   private plugins: BootstrapPlugin[] = [];
+  private pluginMetaRecords: PluginMetadataRecord[] = [];
+  private coreHelpByLocale = new Map<string, HelpDocument>();
+  private coreHelpInFlight = new Map<string, Promise<void>>();
   private threads: ThreadRecord[] = [];
   private libraryWorks: LibraryWorkRecord[] = [];
   private catalogNodes: CatalogNodeRecord[] = [];
@@ -787,6 +796,9 @@ export class LongMorseApp {
     byId(this.doc, "empty-open-sources-btn").addEventListener("click", () => {
       void this.openNavDrawer("sources");
     });
+    byId(this.doc, "empty-open-help-btn").addEventListener("click", () => {
+      void this.openNavDrawer("about");
+    });
     byId(this.doc, "settings-btn").addEventListener("click", () => {
       this.openSettingsDrawer();
     });
@@ -1018,9 +1030,11 @@ export class LongMorseApp {
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     const metaList = await this.idb.listPluginMetadata();
+    this.pluginMetaRecords = metaList;
     this.plugins = metaList.map((m) => ({
       id: m.pluginId,
       displayName: m.displayName,
+      ...(m.version ? { version: m.version } : {}),
       status: m.status,
       ...(m.capabilities ? { capabilities: m.capabilities } : {}),
       ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
@@ -1137,20 +1151,140 @@ export class LongMorseApp {
     this.navDrawer.setLocale(locale);
     this.threadsModal.setLocale(locale);
     this.locationPicker.setLocale(locale);
+    if (this.http && (this.navDrawer.isOpen() || this.coreHelpByLocale.size > 0)) {
+      void this.loadCoreHelp(locale.langCode);
+    }
+    if (this.idb && this.pluginMetaRecords.length > 0) {
+      void this.prefetchPluginHelp(locale.langCode);
+    }
+  }
+
+  private getShortUiLanguage(rawLang = this.getUiLanguage()): string {
+    return (rawLang.split("-")[0] ?? "en").toLowerCase() || "en";
+  }
+
+  private getActiveCoreHelp(): HelpDocument | null {
+    const short = this.getShortUiLanguage();
+    return (
+      this.coreHelpByLocale.get(short) ??
+      this.coreHelpByLocale.get("en") ??
+      null
+    );
+  }
+
+  private getAuthorizedPluginHelp(): PluginHelpEntry[] {
+    const short = this.getShortUiLanguage();
+    const byIdMap = new Map<string, PluginMetadataRecord>();
+    for (const m of this.pluginMetaRecords) {
+      byIdMap.set(m.pluginId, m);
+    }
+    const entries: PluginHelpEntry[] = [];
+    for (const p of this.plugins) {
+      const meta = byIdMap.get(p.id);
+      const doc =
+        meta?.helpByLocale?.[short]?.doc ?? meta?.helpByLocale?.["en"]?.doc;
+      if (doc) {
+        entries.push({ pluginId: p.id, displayName: p.displayName, doc });
+      }
+    }
+    return entries;
+  }
+
+  private async loadCoreHelp(rawLang = this.getUiLanguage()): Promise<void> {
+    const short = this.getShortUiLanguage(rawLang);
+    if (this.coreHelpByLocale.has(short)) {
+      return;
+    }
+    const existing = this.coreHelpInFlight.get(short);
+    if (existing) {
+      return existing;
+    }
+    const pending = (async () => {
+      try {
+        const doc = await this.http.fetchCoreHelp(short);
+        if (!doc) {
+          return;
+        }
+        const docLang = this.getShortUiLanguage(doc.language);
+        this.coreHelpByLocale.set(short, doc);
+        this.coreHelpByLocale.set(docLang, doc);
+        this.refreshOpenDrawers();
+      } finally {
+        this.coreHelpInFlight.delete(short);
+      }
+    })();
+    this.coreHelpInFlight.set(short, pending);
+    return pending;
+  }
+
+  private async prefetchPluginHelp(
+    rawLang = this.getUiLanguage(),
+  ): Promise<void> {
+    if (!this.isOnline()) {
+      return;
+    }
+    const lang = this.getShortUiLanguage(rawLang);
+    const targets = this.pluginMetaRecords.filter((meta) => {
+      if (meta.status !== "ready" || !meta.capabilities?.help) {
+        return false;
+      }
+      const cached = meta.helpByLocale?.[lang];
+      const targetVer = meta.version ?? "";
+      return !cached || cached.pluginVersion !== targetVer;
+    });
+    if (targets.length === 0) {
+      return;
+    }
+
+    const queue = [...targets];
+    const workerCount = Math.min(2, queue.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const meta = queue.shift();
+        if (!meta) break;
+        const cached = meta.helpByLocale?.[lang];
+        try {
+          const res = await this.http.fetchPluginHelp(
+            meta.pluginId,
+            lang,
+            cached?.etag,
+          );
+          if (res.status === 200) {
+            const entry: CachedPluginHelp = {
+              pluginVersion: meta.version ?? "",
+              ...(res.etag ? { etag: res.etag } : {}),
+              doc: res.doc,
+            };
+            await this.idb.savePluginHelp(meta.pluginId, lang, entry);
+            meta.helpByLocale = {
+              ...(meta.helpByLocale ?? {}),
+              [lang]: entry,
+            };
+          }
+        } catch {
+          // Non-blocking background prefetch ignores transient failures.
+        }
+      }
+    });
+    await Promise.all(workers);
+    this.refreshOpenDrawers();
   }
 
   private async refreshBootstrapAndSync(): Promise<void> {
     try {
       const boot = await this.http.getBootstrap();
       const merged = await this.idb.mergePluginMetadata(boot.allowedPlugins);
+      this.pluginMetaRecords = merged;
       this.plugins = merged.map((m) => ({
         id: m.pluginId,
         displayName: m.displayName,
+        ...(m.version ? { version: m.version } : {}),
         status: m.status,
         ...(m.capabilities ? { capabilities: m.capabilities } : {}),
         ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
         ...(m.clientPlugin ? { clientPlugin: m.clientPlugin } : {}),
       }));
+      void this.prefetchPluginHelp();
 
       if (boot.authenticated && boot.principal) {
         this.principal = boot.principal;
@@ -2931,9 +3065,14 @@ export class LongMorseApp {
         principal: this.principal,
         online: this.isOnline(),
         pendingOutboxCount: outbox.length,
+        coreHelp: this.getActiveCoreHelp(),
+        pluginHelp: this.getAuthorizedPluginHelp(),
       },
       section,
     );
+    if (this.http) {
+      void this.loadCoreHelp();
+    }
   }
 
   private openSettingsDrawer(): void {
@@ -2981,6 +3120,8 @@ export class LongMorseApp {
       principal: this.principal,
       online: this.isOnline(),
       pendingOutboxCount: this.pendingOutboxCount,
+      coreHelp: this.getActiveCoreHelp(),
+      pluginHelp: this.getAuthorizedPluginHelp(),
     });
     const docLang = this.getActiveDocumentLanguage();
     this.settingsDrawer.update({

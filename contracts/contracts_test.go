@@ -457,4 +457,46 @@ func TestBrowseSearchAndFacetsValidation(t *testing.T) {
 			}
 		})
 	}
+
+	validHelp := []byte(`{
+		"schemaVersion": 1,
+		"language": "en",
+		"title": "User Guide",
+		"intro": [
+			{"kind": "paragraph", "runs": [{"kind": "text", "text": "Welcome."}]}
+		],
+		"sections": [
+			{
+				"id": "getting-started",
+				"title": "Getting Started",
+				"blocks": [
+					{
+						"kind": "list",
+						"ordered": false,
+						"items": [
+							{
+								"runs": [{"kind": "strong", "text": "Step"}, {"kind": "link", "text": "site", "href": "https://longmorse.net/"}],
+								"children": {
+									"ordered": true,
+									"items": [{"runs": [{"kind": "code", "text": "<AA>"}]}]
+								}
+							}
+						]
+					},
+					{"kind": "note", "tone": "info", "runs": [{"kind": "text", "text": "Offline ready."}]}
+				]
+			}
+		]
+	}`)
+	if err := v.ValidateHelpDocument(validHelp); err != nil {
+		t.Fatalf("expected valid HelpDocument, got %v", err)
+	}
+	for _, badHelp := range [][]byte{
+		[]byte(`{"schemaVersion":1,"language":"en","sections":[{"id":"bad","title":"Bad","blocks":[{"kind":"paragraph","runs":[{"kind":"link","text":"xss","href":"javascript:alert(1)"}]}]}]}`),
+		[]byte(`{"schemaVersion":1,"language":"en","sections":[{"id":"bad","title":"Bad","blocks":[{"kind":"html","runs":[{"kind":"text","text":"<p>nope</p>"}]}]}]}`),
+	} {
+		if err := v.ValidateHelpDocument(badHelp); err == nil {
+			t.Fatalf("expected invalid HelpDocument error for %s", string(badHelp))
+		}
+	}
 }

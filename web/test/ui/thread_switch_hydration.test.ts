@@ -1498,3 +1498,72 @@ test("Issue #27: removing the active local work from Library returns to Welcome 
     restoreOnline();
   }
 });
+
+test("Welcome screen Help & About button opens nav drawer to Help & About and loads help document", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/help/en.json")) {
+          return new Response(
+            JSON.stringify({
+              schemaVersion: 1,
+              language: "en",
+              title: "LongMorse User Guide",
+              sections: [
+                {
+                  id: "welcome",
+                  title: "Getting Started",
+                  blocks: [
+                    {
+                      kind: "paragraph",
+                      runs: [{ kind: "text", text: "Quick guide." }],
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const document = loadAppDom();
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    assert.equal(document.getElementById("empty-state")!.hidden, false);
+    const helpBtn = document.getElementById("empty-open-help-btn") as HTMLButtonElement;
+    assert.ok(helpBtn);
+    assert.equal(helpBtn.textContent?.trim(), "Help & About");
+
+    helpBtn.click();
+
+    await waitForCondition(
+      () =>
+        !document.getElementById("nav-drawer")!.hidden &&
+        !document.getElementById("nav-panel-about")!.hidden &&
+        (document.getElementById("nav-panel-about")!.textContent ?? "").includes("Quick guide."),
+    );
+    assert.ok(
+      document.getElementById("nav-panel-about")!.querySelector(".help-doc-container"),
+    );
+  } finally {
+    restoreOnline();
+  }
+});
