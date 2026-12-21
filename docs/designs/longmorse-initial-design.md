@@ -366,7 +366,8 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
 ## Future Improvements
 
 *   **Planned Before Open Registration:**
-    *   Google OAuth2/OIDC via `auth_identities`, opt-in open public self-registration, SMTP verification/recovery separation, and default plugin tiering per [Open Public Self-Registration Plan](../plans/open-self-registration.md).
+    *   Opt-in email-validated open public self-registration, SMTP verification/recovery separation, and default plugin tiering per [Open Public Self-Registration Plan](../plans/open-self-registration.md).
+    *   Optional Google OAuth2/OIDC via `auth_identities` per [Google OAuth2 / OIDC Sign-In](../plans/google-oauth.md) (separate from email-validated open self-registration).
     *   Optional `:ro` `alerts.json` webhook/SMTP alerting alongside the implemented Web Admin UI ([Admin Web UI](./admin-web-ui.md)) for operational alert response.
     *   Author plugin user guides for `GET /v1/help` (core compilation, proxy, caching, and **Help & About** UI are implemented per [In-App Help & Plugin Documentation](./help-and-documentation.md)).
     *   Stabilized `Plugin Contract v1` tag, automated WCAG CI checks, self-hosting/`systemd` guides, tag-triggered multi-architecture release binaries, and bumping `web/sw.js` `SHELL_CACHE` (`longmorse-shell-<tag>`) to match release tags whenever shell assets change.

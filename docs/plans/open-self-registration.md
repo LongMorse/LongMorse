@@ -16,19 +16,19 @@ Closed self-hosted deployments operate with admin-provisioned accounts (`longmor
 ## Critical User Journey: Unregistered Visitor Plays Public/Local Content and Self-Registers Later
 
 *   **Given:** An instance enables anonymous access for a public plugin and sets `registration.enabled = true`.
-*   **When:** An unregistered visitor tunes CW settings, listens to a public remote work, imports a local file, and later creates a new account via `POST /auth/register` (completing SMTP verification) or Google OAuth.
+*   **When:** An unregistered visitor tunes CW settings, listens to a public remote work, imports a local file, and later creates a new account via `POST /auth/register` (completing SMTP verification).
 *   **Then:**
     *   The shared post-authentication sync bootstrap keeps local-origin works and threads on `origin: "local"` works strictly local-only on the device while uploading anonymous `synced_settings` and remote-work threads automatically into the newly created empty account.
     *   The newly self-registered account receives access only to plugins configured `"public"` or `"authenticated"` in `plugins.json` (`"admin-gated"` plugins continue returning `404` and stay omitted from `/api/me/bootstrap`).
 
 --------------------------------------------------------------------------------
 
-## 1. Opt-In Configuration & Registration Pathways
+## 1. Opt-In Configuration & Registration Pathway
 
 *   **Strictly opt-in:** Disabled by default for private self-hosters (`registration.enabled = false`). Enabled explicitly on public instances via static server configuration.
-*   **Two verification pathways (no forced email capture under OAuth):**
-    1.  **Local registration (`POST /auth/register`):** Accepts `username`, `password`, and `email`; sends a time-limited single-use verification link over SMTP before flipping `users.status` from `"pending"` to `"active"`.
-    2.  **Third-party OAuth (for example, Google OAuth):** Provisions an `"active"` user via `auth_identities` (`(provider, subject)`) without requiring a separate email-capture form.
+*   **Local email-validated registration (`POST /auth/register`):** Accepts `username`, `password`, and `email`; sends a time-limited single-use verification link over SMTP before flipping `users.status` from `"pending"` to `"active"`.
+
+*(Optional third-party Google OAuth2/OIDC sign-in is tracked separately in [Google OAuth2 / OIDC Sign-In](./google-oauth.md) and is not required for open self-registration.)*
 
 --------------------------------------------------------------------------------
 
