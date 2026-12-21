@@ -4,7 +4,7 @@
 * **Status:** Implemented
 * **Date:** 2026-12-19
 * **Parent Design:** [Four-Part Plugin Contract](./plugin-contract.md)
-* **Related Specs:** [LongMorse Technical Design](./longmorse.md), [Generic OPDS 2.0 Feed Reader (`opds2-feeds.md` in `LongMorse-EPUB`)](https://github.com/LongMorse/LongMorse-EPUB/blob/main/docs/designs/opds2-feeds.md)
+* **Related Specs:** [LongMorse Initial Technical Design](./longmorse-initial-design.md), [Generic OPDS 2.0 Feed Reader (`opds2-feeds.md` in `LongMorse-EPUB`)](https://github.com/LongMorse/LongMorse-EPUB/blob/main/docs/designs/opds2-feeds.md)
 
 --------------------------------------------------------------------------------
 
@@ -220,7 +220,7 @@ Extend `longmorse-tck` conformance validation to validate `BrowseResponse.search
 ## Additional Resources
 
 * Four-Part Plugin Contract: [Four-Part Plugin Contract](./plugin-contract.md)
-* Core System Architecture: [LongMorse Technical Design](./longmorse.md)
+* Core System Architecture: [LongMorse Initial Technical Design](./longmorse-initial-design.md)
 * Consumer Plugin Spec: [Generic OPDS 2.0 Feed Reader (`opds2-feeds.md` in `LongMorse-EPUB`)](https://github.com/LongMorse/LongMorse-EPUB/blob/main/docs/designs/opds2-feeds.md)
 
 ## Future Improvements

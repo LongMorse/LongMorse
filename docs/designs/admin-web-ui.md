@@ -2,7 +2,7 @@
 
 *   **Status:** Implemented (Target: Closed Beta)
 *   **Date:** 2026-12-10
-*   **Parent Design:** [LongMorse Technical Design Document](./longmorse.md)
+*   **Parent Design:** [LongMorse Initial Technical Design Document](./longmorse-initial-design.md)
 
 --------------------------------------------------------------------------------
 

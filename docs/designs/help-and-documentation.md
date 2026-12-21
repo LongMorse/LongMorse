@@ -2,7 +2,7 @@
 
 *   **Status:** Implemented (Plugin Guide Authoring Deferred to Follow-up PRs)
 *   **Date:** 2026-12-21
-*   **Parent Design:** [LongMorse Technical Design Document](./longmorse.md)
+*   **Parent Design:** [LongMorse Initial Technical Design Document](./longmorse-initial-design.md)
 *   **Related Specs:** [Four-Part Plugin Contract](./plugin-contract.md), [Open Public Self-Registration Plan](../plans/open-self-registration.md), [Plugin Authoring Guide](../plugins/authoring-guide.md)
 
 --------------------------------------------------------------------------------

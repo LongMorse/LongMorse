@@ -2,7 +2,7 @@
 
 *   **Status:** Proposed (Shovel-Ready Companion Design — Adopt When First Needed)
 *   **Date:** 2026-12-10
-*   **Parent Design:** [LongMorse Technical Design Document](./longmorse.md)
+*   **Parent Design:** [LongMorse Initial Technical Design Document](./longmorse-initial-design.md)
 *   **Related Contract:** [Four-Part Plugin Contract](./plugin-contract.md)
 
 --------------------------------------------------------------------------------

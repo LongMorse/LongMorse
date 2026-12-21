@@ -19,7 +19,7 @@ If a Source already returns JSON `application/vnd.longmorse.doc+json` directly f
 
 ## Step 1: Implement `/v1/*` Endpoints
 
-`server core` strips inbound `X-LongMorse-*` headers (except forwarding sanitized `X-LongMorse-Plugin-Auth` strictly when `manifest.clientAuth` is declared, and forwarding whitelisted `Cache-Control: no-cache` on `/plugins/{id}/api/*`), authenticates/authorizes the caller via `CanAccessPlugin`, and injects:
+`server core` strips inbound `X-LongMorse-*` headers (except forwarding whitelisted `Cache-Control: no-cache` on `/plugins/{id}/api/*`), authenticates/authorizes the caller via `CanAccessPlugin`, and injects:
 *   `X-LongMorse-User-Id` *(omitted when anonymous on a `"public"` plugin)*
 *   `X-LongMorse-Role` (`"user" | "admin" | "anonymous"`)
 *   `X-LongMorse-Core-Doc-Schema` (currently `1`)
@@ -35,8 +35,8 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
     *   `minCoreDocumentSchemaVersion`: set to `1`.
     *   `capabilities`: `{ browse, search, localExtensions, userCleanup, workOutline?, upstreamOAuth? }` (set `workOutline: true` if any `/v1/browse` or `/v1/search` node declares `acquisition: "on-demand"`).
     *   `settingsSchema` *(optional, validated against `SettingsSchema.schema.json`)*.
-    *   `clientAuth` *(optional: `{ scheme: "basic", usernameOnly?: boolean, optional?: boolean, label, helpText? }` — enables device-local credential prompts in `client core` forwarded via `X-LongMorse-Plugin-Auth`; never log or persist this header to disk, and never serve cached authenticated data without verifying credentials)*.
     *   `clientPlugin` *(required if any `localExtensions` or streamed binary content is returned)*: `{ entry: "/v1/client/...", sha256: "<64-hex>", assets: ["/v1/client/..."] }`. No `..`, backslashes, or query strings are permitted.
+    *   *(Proposed, not yet implemented: optional `clientAuth` pass-through credentials are tracked in [Pass-Through Device-Local Plugin Credentials](../plans/pass-through-credentials.md).)*
     *   Support `ETag` and `304 Not Modified`.
 2.  **`GET /v1/browse`** *(when `capabilities.browse == true`, validated against `BrowseResponse.schema.json`)*:
     *   Accept optional `?node=...` and `?cursor=...` plus content-variant params (`?<pluginId>.<key>=<value>`); when `Cache-Control: no-cache` is present, revalidate cached upstream feeds if possible (falling back to cached data on upstream error or rate limiting).

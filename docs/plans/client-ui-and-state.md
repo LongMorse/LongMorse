@@ -1,8 +1,8 @@
 # Plan: Client Core UI Shape, Settings Buckets & IndexedDB Layout
 
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-12-11
-*   **Related Design Doc:** [LongMorse Technical Design Document](../designs/longmorse.md)
+*   **Related Design Doc:** [LongMorse Initial Technical Design Document](../designs/longmorse-initial-design.md)
 *   **Plugin Contract:** [Four-Part Plugin Contract](../designs/plugin-contract.md)
 *   **Core API Contract:** [Core HTTP API, Store & CLI Plan](./core-api-and-cli.md)
 *   **CW Engine & Porting Spec:** [CW Engine Generalization & Predecessor Porting Plan](./cw-engine-and-porting.md)
@@ -11,7 +11,7 @@
 
 ## Purpose
 
-This plan captures the concrete `client core` UI structure, responsive CSS breakpoints, three-bucket preference inventory, three-way sync conflict rules, Thread Management UI, single-profile IndexedDB stores, and local file import behavior so `longmorse.md` stays at architectural altitude.
+This plan captures the concrete `client core` UI structure, responsive CSS breakpoints, three-bucket preference inventory, three-way sync conflict rules, Thread Management UI, single-profile IndexedDB stores, and local file import behavior so `longmorse-initial-design.md` stays at architectural altitude.
 
 --------------------------------------------------------------------------------
 
@@ -28,7 +28,7 @@ Every user preference and reading state item lives in strictly one scope:
 *   `fontFamily`, `fontSizePx`: typography sizing suited to this device's screen and low-vision needs (defaults `"system-ui, sans-serif"`, `20`).
 *   `wakeLockEnabled`: Screen Wake Lock toggle (default `true`).
 *   `activeThreadId`: UUID of the listening thread currently open on this device (default `null`), allowing a phone and desktop to listen to different threads simultaneously.
-*   `pluginCredentials`: `Record<string, { scheme: "basic"; username: string; password?: string }>` (default `{}`) — optional device-local Source credentials for plugins declaring `manifest.clientAuth`, never synced to `server core`, never included in URL query parameters or diagnostics exports, individually clearable in **Settings → Source**, and wiped by **Reset all local data**.
+*   *(Proposed, not yet implemented: optional device-local `pluginCredentials` / `clientAuth` support is tracked in [Pass-Through Device-Local Plugin Credentials](./pass-through-credentials.md).)*
 
 ### B. `synced_settings` (`GET/PUT /api/sync/settings`, Single Latest-Wins Blob)
 *   **Sidetone & structural CW markers:** `pitchHz` (`600`), `toneShape` (`"sine" | "warm" | "rich"`, default `"sine"`), `toneRampMs` (`5`), `paragraphSeparator` (`"=="`, supporting `1`–`8` units up to `32` chars including compositional `<...>` prosigns of `2`–`8` chars and `~` 7-dit pauses), `poetryLineSeparator` (`"<AA>"` default, `0`–`8` units up to `32` chars).
@@ -104,7 +104,7 @@ One browser profile represents one local device user (people sharing physical ha
     *   `sw.js` caches core shell paths (`./`, `./index.html`, `./styles.css`, `./manifest.webmanifest`, `./icons/icon-192.png`, `./icons/icon-512.png`, `./icons/icon-maskable-512.png`, and compiled `./js/**/*.js` assets) in `longmorse-shell-v1`, bypasses `/auth/*`, `/api/*`, `/admin/*`, `/plugins/*/api/*`, `/plugins/*/auth/*`, `/healthz`, and rejects `response.redirected` or MIME-mismatched responses.
 *   **Identity & offline transitions (`lastSignedInUser` & `syncedOwnerUserId`):**
     *   Signing in and syncing always persist `lastSignedInUser` and `syncedOwnerUserId = principal.userId` on synced threads immediately (never deferring `syncedOwnerUserId` assignment until explicit Sign Out), so account switches after expired sessions cannot leak User A's threads to User B. All mutating `fetch` routes carry the stateless custom CSRF header (`X-LongMorse-CSRF: 1`) paired with `SameSite=Lax` cookies and strict `Sec-Fetch-Site`/`Origin` checks (no stateful CSRF tokens that break after offline travel).
-    *   Offline boots leave `lastSignedInUser` intact and boot immediately into full offline playback. Online requests show the non-blocking sign-in banner whenever **either** any authenticated route (`/api/sync/*`, non-public plugin) returns `401` (excluding `manifest.clientAuth` plugin `401` responses with `error.code` `"plugin_auth_required"` or `"plugin_auth_invalid"`, which prompt for device-local Source credentials without clearing `principal`) **or** an online `GET /api/me/bootstrap` returns `authenticated: false` while `lastSignedInUser !== null`.
+    *   Offline boots leave `lastSignedInUser` intact and boot immediately into full offline playback. Online requests show the non-blocking sign-in banner whenever **either** any authenticated route (`/api/sync/*`, non-public plugin) returns `401` **or** an online `GET /api/me/bootstrap` returns `authenticated: false` while `lastSignedInUser !== null`.
     *   **Anonymous -> signed-in continuity (post-authentication sync bootstrap):** Already-downloaded books (`catalog_nodes`, `documents`) and `device_settings` stay in place, and threads on `origin: "local"` works stay strictly local-only. Executed in the post-authentication sync bootstrap (reused by local login, future OAuth, and open self-registration): if the server account has empty settings/threads (new user), upload local `synced_settings` and anonymous (`syncedOwnerUserId == null`) remote-work `threads`; if the server account already has synced state (returning user), pull server state while preserving locally modified anonymous threads (skipping untouched default starter threads).
     *   **Explicit Sign Out & account switching (`syncedOwnerUserId`):** Explicit Sign Out calls `POST /auth/logout`, clears `lastSignedInUser` and pending `sync_outbox`, and refreshes `plugin_metadata` back to anonymous/public Sources—leaving local books, `device_settings`, and User A's threads readable locally (already tagged `syncedOwnerUserId = userA`). If a *different* account (`userB`) later signs into the same browser profile, `client core` replaces User A's foreign-owned synced threads with User B's server threads and never uploads foreign-owned (`syncedOwnerUserId != null && syncedOwnerUserId != userB`) threads into User B's account. Zero third-party/tracking cookies or cookie-consent click-through banners are used.
 *   **Crash-orphan cleanup:** `import_staging` rows left behind by a crashed tab are pruned at startup using `navigator.locks` keyed by `importId`.
@@ -144,7 +144,7 @@ User-facing text consistently uses **"Source"** (never `"plugin"` jargon).
 ### `☰` Top-Level Navigation Drawer (Modal Dialog)
 Reuses the same `role="dialog" aria-modal="true"` backdrop, `Escape` handling, and focus restoration as `#settings-drawer`:
 1.  **Library:** On-device tree with `Local` / `Remote` tags and manual per-book / per-Source delete actions.
-2.  **Sources:** Top-level list of remote Sources (showing `"temporarily unavailable"` when status != `"ready"`, never wiping cached books), a **Refresh** control sending `Cache-Control: no-cache` (also sent on initial browse after browser reload) to trigger plugin upstream revalidation, an inline notice/prompt at the top of the Source's browse panel when `manifest.clientAuth.optional === true` and no device credential is saved, plus **Import Local File**.
+2.  **Sources:** Top-level list of remote Sources (showing `"temporarily unavailable"` when status != `"ready"`, never wiping cached books), a **Refresh** control sending `Cache-Control: no-cache` (also sent on initial browse after browser reload) to trigger plugin upstream revalidation, plus **Import Local File**.
 3.  **Account & Sync:** Sign in / sign out, password self-service, sync status (silent offline).
 4.  **Admin:** *(Omitted in initial Phase 5 implementation; added alongside `/admin/` routes when implementing [Admin Web UI](../designs/admin-web-ui.md), rendered when `principal.role === "admin"`.)*
 5.  **Help & About:** Offline user documentation compiled from `docs/user/guide*.md` + eagerly cached plugin `GET /v1/help` in collapsible mobile-first `<details>` sections (pre-open-registration gate per [In-App Help & Plugin Documentation](../designs/help-and-documentation.md)), WCAG bug-report instructions, MIT license.
@@ -156,7 +156,7 @@ Uses pure CSS `<span class="drawer-tab-short">` / `<span class="drawer-tab-long"
 | :--- | :--- | :--- | :--- |
 | `cw` | `CW` / `CW` | `CW Audio` / `Audio CW` | **This thread:** WPM, training space, effective WPM, extra word space. **Synced:** pitch, tone shape, ramp. **This device:** volume. |
 | `text` | `Text` / `Texto` | `Text & Reading` / `Texto y lectura` | **This thread:** word-expose timing, auto-advance & max units. **Synced:** paragraph/poetry separators, CW abbreviations. |
-| `src` | `Src` / `Fuente` | `Source` / `Fuente` | **Core Edition Switcher** (when 2+ aligned editions are Added); echoes active Source's `displayName` and renders declarative `settingsSchema` fields under **This thread** and **Synced**, plus declarative `clientAuth` Save/Clear credential inputs under **This device** (or short empty state if none). |
+| `src` | `Src` / `Fuente` | `Source` / `Fuente` | **Core Edition Switcher** (when 2+ aligned editions are Added); echoes active Source's `displayName` and renders declarative `settingsSchema` fields under **This thread** and **Synced** (or short empty state if none). |
 | `style` | `Style` / `Estilo` | `Appearance` / `Apariencia` | **This device:** UI language, theme (`System`/`Dark`/`Light`), font family, font size. |
 | `sys` | `Sys` / `Sist` | `System` / `Sistema` | **This device:** audio engine override, Wake Lock, storage estimate (`navigator.storage.persist()` / `estimate()`), per-Source delete, explicit-confirmation **Clear remote content**, **Clear local imports**, **Reset all local data**, voluntary sanitized diagnostics export (core/SW versions, audio engine, error codes, and recent failed `X-Request-ID` values—zero text or identity), reload app. |
 

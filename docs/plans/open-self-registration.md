@@ -2,7 +2,7 @@
 
 *   **Status:** Proposed (Planned Before Open Registration; Deferred Past Initial Commits)
 *   **Date:** 2026-12-11
-*   **Related Design Doc:** [LongMorse Technical Design Document](../designs/longmorse.md)
+*   **Related Design Doc:** [LongMorse Initial Technical Design Document](../designs/longmorse-initial-design.md)
 *   **Related Bootstrap Plan:** [Repository Bootstrap & Deployment Plan](./repo-bootstrap.md)
 
 --------------------------------------------------------------------------------

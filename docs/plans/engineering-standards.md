@@ -1,8 +1,8 @@
 # Plan: Engineering Standards, Linting, Testing & Storage Discipline
 
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-12-10
-*   **Related Design Doc:** [LongMorse Technical Design Document](../designs/longmorse.md)
+*   **Related Design Doc:** [LongMorse Initial Technical Design Document](../designs/longmorse-initial-design.md)
 *   **Companion Bootstrap Plan:** [Repository Bootstrap & Deployment Plan](./repo-bootstrap.md)
 
 --------------------------------------------------------------------------------

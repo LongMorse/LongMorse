@@ -1,12 +1,15 @@
-# LongMorse — Technical Design Document
+# LongMorse — Initial Technical Design Document
 
 *   **Author:** Michael K Johnson
-*   **Status:** Proposed
+*   **Status:** Implemented (Initial Design Baseline — subsequent additions are tracked in their own design and plan documents)
 *   **Date:** 2026-12-11
 *   **Related Documents:**
     *   [Four-Part Plugin Contract](./plugin-contract.md) — HTTP `/v1/*`, `LongMorseDocument` v1, declarative `settingsSchema`, Web Worker streaming protocol, and standalone `cmd/longmorse-tck`.
-    *   [Admin Web UI & HTTP Admin API](./admin-web-ui.md) — Optional `/admin/` Web UI, HTTP/CLI parity testing, and nginx `location ^~ /admin` configuration.
+    *   [Plugin Contract v1: Scoped Search, Facets & Adaptive Sources UI](./plugin-scoped-search-and-facets.md) — Additive `BrowseResponse.search` scopes/fields, `BrowseResponse.facets`, `field_<name>` params, and `410 browse_token_expired`.
+    *   [Admin Web UI & HTTP Admin API](./admin-web-ui.md) — `/admin/` Web UI, HTTP/CLI parity testing, and nginx `location ^~ /admin` configuration.
+    *   [In-App Help & Plugin Documentation](./help-and-documentation.md) — Markdown-compiled core user guide, `HelpDocument` v1, `longmorse-tck help`, `GET /v1/help`, and **Help & About**.
     *   [Plugin Upstream OAuth & Keyring Encryption](./plugin-upstream-oauth.md) — Unimplemented reference design for future third-party plugin OAuth, at-rest keyrings, and TOTP 2FA secret storage (`mfa_factors`).
+    *   [Pass-Through Device-Local Plugin Credentials](../plans/pass-through-credentials.md) — Proposed `clientAuth` / `X-LongMorse-Plugin-Auth` device-local credential forwarding (requires design and use case validation).
     *   [Client UI Shape & State](../plans/client-ui-and-state.md) — Three-bucket preference inventory, three-way `412` diff, Thread UI, single-profile IndexedDB stores, and 5-tab Settings layout.
     *   [Engineering Standards & Testing Strategy](../plans/engineering-standards.md) — Error handling, linters, mocking policy, coverage targets, storage portability, and contributor policies.
     *   [Repository Bootstrap & Deployment Plan](../plans/repo-bootstrap.md) — Explicit `Create` file list, pinned Go/Node/TS toolchains with dependency rationales, CI/release workflows, Compose/nginx/Caddy/`systemd` templates, backup/restore runbooks, and verification commands.
@@ -24,7 +27,7 @@ LongMorse generalizes a prior single-source, local-only Morse web player into a 
 
 The **LongMorse core repository holds `server core`, `client core`, plugin `contracts/`, and the standalone `cmd/longmorse-tck` Plugin Conformance Test Kit (TCK) binary**, while **each plugin lives in its own repository holding both its `server plugin` and its `client plugin`**. Four runtime components divide responsibilities:
 
-*   **`server core`:** A single Go static binary (`cmd/longmorse`, packaged in container `longmorse-core` on `FROM scratch`/distroless) listening on `:8080`. It handles authentication, user self-service, SQLite persistence (users, sessions, per-user plugin grants, sync state, and durable user-cleanup outbox), static read-only `plugins.json` registration, online snapshots/backups, an internal `admin.Service` exposed via CLI administration (with Web UI planned before open registration in [Admin Web UI](./admin-web-ui.md)), static delivery of `client core` and authorized `client plugin` modules, and HTTP proxying to `server plugin` services over a private Compose network.
+*   **`server core`:** A single Go static binary (`cmd/longmorse`, packaged in container `longmorse-core` on `FROM scratch`/distroless) listening on `:8080`. It handles authentication, user self-service, SQLite persistence (users, sessions, per-user plugin grants, sync state, and durable user-cleanup outbox), static read-only `plugins.json` registration, online snapshots/backups, an internal `admin.Service` exposed via CLI administration and the `/admin/` Web UI ([Admin Web UI](./admin-web-ui.md)), static delivery of `client core` and authorized `client plugin` modules, and HTTP proxying to `server plugin` services over a private Compose network.
 *   **`server plugin`:** An external service maintained in its own repository and deployed alongside `server core` via `podman-compose` / `docker-compose` on an `internal: true` container network (never exposed directly to the internet). It provides catalog metadata, upstream fetching and caching, streaming content bytes or structured documents, its matching `client plugin` bundle (if any), and optional plugin-owned storage.
 *   **`client core`:** The zero-framework TypeScript PWA running in the browser. It owns the CW engine, timeline compilation and scrubbing, transcript rendering, navigation and 5-tab responsive Settings UI (using `"Source"` as the consistent user-facing term), a dynamic local file importer, a compressed single-profile IndexedDB database, offline Service Worker caching, and three-bucket persistence/sync (device-local, global-synced, and per-thread persistence).
 *   **`client plugin`:** An optional bundled JS/WASM module delivered through `server core` behind per-user authorization and executed strictly inside an isolated Web Worker (zero DOM access). It performs its own XML/HTML/archive parsing inside the worker and incrementally streams parsed `LongMorseDocument` units into `client core`'s on-device catalog.
@@ -208,7 +211,7 @@ flowchart LR
 #### Endpoints, Shared `admin.Service`, Manifest Caching, Outbox & Alerting
 
 *   **Public listener (`:8080`) & Threat Model:**
-    *   Serves static `client core` shell, unauthenticated `GET /healthz`, `/auth/*` (`POST /auth/login`, `POST /auth/logout`, authenticated `POST /auth/password` verifying current password and revoking other sessions, plus `/oauth/google/*` and `/auth/register` / `/auth/password-reset/*` before open registration), `/api/me/bootstrap`, `/api/sync/settings`, `/api/sync/threads/*`, and authorized `/plugins/{id}/api/*` + `/plugins/{id}/client/{hash}/*` (attaching `/admin/` and `/admin/api/*` per [Admin Web UI](./admin-web-ui.md) before open registration).
+    *   Serves static `client core` shell, unauthenticated `GET /healthz`, `/auth/*` (`POST /auth/login`, `POST /auth/logout`, authenticated `POST /auth/password` verifying current password and revoking other sessions, plus `/oauth/google/*` and `/auth/register` / `/auth/password-reset/*` before open registration), `/api/me/bootstrap`, `/api/sync/settings`, `/api/sync/threads/*`, authorized `/plugins/{id}/api/*` + `/plugins/{id}/client/{hash}/*`, and `/admin/` + `/admin/api/*` ([Admin Web UI](./admin-web-ui.md)).
     *   `server core` assumes clients may be compromised and enforces all quotas, `http.MaxBytesReader` payload caps (`<=64 KB` settings, `<=16 KB` threads/auth -> `413`), `SameSite=Lax` cookies paired with `Sec-Fetch-Site`/`Origin` and `X-LongMorse-CSRF: 1` on mutating routes, and per-IP/per-account rate limits on the server.
     *   Argon2id verification uses a bounded `2–4`-slot semaphore; saturated requests wait `<=500 ms` and fail fast with `503 Service Unavailable` + `Retry-After`.
 *   **Shared `internal/admin.Service` CLI (direct execution, no daemon IPC):**
@@ -324,7 +327,7 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
 
 *   **Pros:** Isolates admin UI in a stoppable container and keeps grants `:ro`.
 *   **Cons:** Breaks SQLite `FOREIGN KEY ... ON DELETE CASCADE` on `users`, forces duplicate binaries/bearer tokens/username-resolution shims, and complicates cleanup outbox enqueueing.
-*   **Reason for Rejection:** `internal/admin.Service` lives in `longmorse-core` with SQLite `plugin_grants`, exposed via CLI initially and attached to `:8080` per [Admin Web UI](./admin-web-ui.md) before open registration.
+*   **Reason for Rejection:** `internal/admin.Service` lives in `longmorse-core` with SQLite `plugin_grants`, exposed via CLI and attached to `:8080` per [Admin Web UI](./admin-web-ui.md).
 
 ### Alternative J: Custom Go SQLite Text Serializer or Bundling `sqlite3` in the Core Image
 
@@ -364,10 +367,11 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
 
 *   **Planned Before Open Registration:**
     *   Google OAuth2/OIDC via `auth_identities`, opt-in open public self-registration, SMTP verification/recovery separation, and default plugin tiering per [Open Public Self-Registration Plan](../plans/open-self-registration.md).
-    *   Optional `:ro` `alerts.json` webhook/SMTP alerting alongside Web Admin UI ([Admin Web UI](./admin-web-ui.md)) for operational alert response.
-    *   Complete user-level **Help & About** built from `docs/user/guide*.md` and plugin `GET /v1/help` via `longmorse-tck` with eager offline caching per [In-App Help & Plugin Documentation](./help-and-documentation.md).
+    *   Optional `:ro` `alerts.json` webhook/SMTP alerting alongside the implemented Web Admin UI ([Admin Web UI](./admin-web-ui.md)) for operational alert response.
+    *   Author plugin user guides for `GET /v1/help` (core compilation, proxy, caching, and **Help & About** UI are implemented per [In-App Help & Plugin Documentation](./help-and-documentation.md)).
     *   Stabilized `Plugin Contract v1` tag, automated WCAG CI checks, self-hosting/`systemd` guides, tag-triggered multi-architecture release binaries, and bumping `web/sw.js` `SHELL_CACHE` (`longmorse-shell-<tag>`) to match release tags whenever shell assets change.
 *   **Considered, Not Currently Scheduled:**
+    *   **Pass-Through Device-Local Plugin Credentials (`clientAuth`):** Requires design and use case validation per [Pass-Through Device-Local Plugin Credentials](../plans/pass-through-credentials.md).
     *   **Third-Party Plugin Upstream OAuth & Keyring Encryption:** Adopt [Plugin Upstream OAuth & Keyring Encryption](./plugin-upstream-oauth.md) when needed for plugin upstream credentials or `mfa_factors`.
     *   **Kubernetes & Multi-Replica Scaling (`internal/store/postgres/`):** When scaling onto Kubernetes or multi-replica deployments outgrowing single-node WAL SQLite, implement `internal/store/postgres/` behind `internal/store`, pairing PostgreSQL `FOR UPDATE SKIP LOCKED` on `plugin_cleanup_outbox` and shared/proxy rate limiting.
     *   **Additional Auth & Grants:** Additional OAuth/OIDC providers beyond Google, TOTP 2FA, and named user groups inside `CanAccessPlugin`.
@@ -413,7 +417,7 @@ Execute the phases sequentially so the repository stays buildable and testable a
 5.  **Phase 5 — `client core` PWA and Embedded Static Build (`web/`)**
     *   Build the zero-framework TypeScript PWA under `web/`: port and generalize the CW engine from gitignored `docs/ephemeral/predecessor-cw/` (`<=64 MB` WAV rolling-chunk window, `detectDefaultAudioBackend` for Mobile Firefox, `LongMorseDocument` timeline compilation; remove `docs/ephemeral/predecessor-cw/` after Phase 5 completes).
     *   Implement IndexedDB `longmorse` v1 (`library_works`, `import_staging` atomic promotion, `sync_outbox` coalescing, System clear-data actions) and three-bucket sync (`origin: "local"` threads kept local-only, `"Add"` / on-demand `/v1/outline/{workRef...}` hydration on uncached remote threads, `412` three-way diff including `serverThread.deleted`, `syncedOwnerUserId` persisted on every login/sync, post-authentication sync bootstrap).
-    *   Build the 5-tab, WCAG 2 Level A (AA desired) UI controls (omitting the deferred `Admin` drawer item until [Admin Web UI](./admin-web-ui.md) is implemented) and configure `sw.js` and `npm run build` (populating `web/dist/` for `web/embed.go`).
+    *   Build the 5-tab, WCAG 2 Level A (AA desired) UI controls (with the `Admin` drawer item implemented per [Admin Web UI](./admin-web-ui.md)) and configure `sw.js` and `npm run build` (populating `web/dist/` for `web/embed.go`).
     *   *Phase 5 verification:* Run Phase 5 `npm run typecheck && npm run build && npm run test:coverage` (`>=95%` on `web/src/core/`) and verify `CGO_ENABLED=0 go build ./cmd/longmorse` embeds `web/dist/**`.
 
 6.  **Phase 6 — Deployment Templates, Operator Documentation, and Integration/WCAG Suite**

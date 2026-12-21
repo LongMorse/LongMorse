@@ -1,8 +1,8 @@
 # Plan: Repository Bootstrap, Toolchain, CI/Release & Deployment Templates
 
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-12-11
-*   **Related Design Doc:** [LongMorse Technical Design Document](../designs/longmorse.md)
+*   **Related Design Doc:** [LongMorse Initial Technical Design Document](../designs/longmorse-initial-design.md)
 *   **Companion Standards:** [Engineering Standards & Testing Strategy](./engineering-standards.md)
 *   **Core API & Store Spec:** [Core HTTP API, Store & CLI Plan](./core-api-and-cli.md)
 *   **CW Engine Spec:** [CW Engine Generalization & Predecessor Porting Plan](./cw-engine-and-porting.md)
@@ -54,7 +54,7 @@ All deliverables below are repository-relative **`Create`** targets (the only gl
 *   `web/test/core/morse_timeline.test.ts`, `web/test/core/wav_budget.test.ts`, `web/test/core/sync_diff.test.ts`, `web/test/core/storage_i18n.test.ts`, `web/test/adapters/idb_staging.test.ts`, `web/test/adapters/worker_host.test.ts`, `web/test/ui/wcag_controls.test.ts`, `web/test/ui/source_settings_ui.test.ts`, `web/test/sw_safety.test.ts`.
 
 ### Phase 6: Deployment Templates, User/Operator Docs & Integration Suite
-*   `deploy/Containerfile.core`, `deploy/podman-compose.yml`, `deploy/systemd/longmorse.service`, `deploy/reverse-proxy/nginx.conf`, `deploy/reverse-proxy/Caddyfile`, `deploy/examples/plugins.json`. *(Note: `deploy/examples/alerts.json` is deferred until pre-open-registration alerting is added per `longmorse.md`.)*
+*   `deploy/Containerfile.core`, `deploy/podman-compose.yml`, `deploy/systemd/longmorse.service`, `deploy/reverse-proxy/nginx.conf`, `deploy/reverse-proxy/Caddyfile`, `deploy/examples/plugins.json`. *(Note: `deploy/examples/alerts.json` is deferred until pre-open-registration alerting is added per `longmorse-initial-design.md`.)*
 *   `docs/user/guide.md`, `docs/self-hosting/deployment.md`, `docs/plugins/authoring-guide.md`.
 *   `tests/integration/sqlite_compat_test.go`, `tests/integration/plugin_e2e_test.go`, `tests/integration/offline_sync_e2e.test.ts`.
 

@@ -1,8 +1,8 @@
 # Plan: CW Engine Generalization & Predecessor Porting Spec
 
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-12-11
-*   **Related Design Doc:** [LongMorse Technical Design Document](../designs/longmorse.md)
+*   **Related Design Doc:** [LongMorse Initial Technical Design Document](../designs/longmorse-initial-design.md)
 *   **Client State & UI Plan:** [Client UI Shape & State](./client-ui-and-state.md)
 *   **Plugin Contract:** [Four-Part Plugin Contract](../designs/plugin-contract.md)
 
