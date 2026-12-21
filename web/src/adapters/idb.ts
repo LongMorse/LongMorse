@@ -600,6 +600,24 @@ export class LongMorseIDB {
     await txDone(tx);
   }
 
+  async invalidatePluginHelpVersions(): Promise<void> {
+    const tx = this.db.transaction([STORE_PLUGIN_METADATA], "readwrite");
+    const store = tx.objectStore(STORE_PLUGIN_METADATA);
+    const rows = (await reqPromise(store.getAll())) as PluginMetadataRecord[];
+    for (const row of rows) {
+      if (!row.helpByLocale) continue;
+      const nextByLocale: Record<string, CachedPluginHelp> = {};
+      for (const [locale, entry] of Object.entries(row.helpByLocale)) {
+        nextByLocale[locale] = { ...entry, pluginVersion: "\u0000reload" };
+      }
+      store.put({
+        ...row,
+        helpByLocale: nextByLocale,
+      });
+    }
+    await txDone(tx);
+  }
+
   async getDeviceSettings(
     userAgent = "",
     navigatorLanguage = "",

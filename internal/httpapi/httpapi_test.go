@@ -60,9 +60,10 @@ func newTestHarness(t *testing.T, pluginSrv *httptest.Server, plugins []config.P
 	hasher := auth.NewPasswordHasherWithOptions(4, time.Second, 1024, 1, 1)
 
 	staticFS := fstest.MapFS{
-		"index.html": {Data: []byte("<!doctype html><html><body>LongMorse</body></html>")},
-		"sw.js":      {Data: []byte("const SHELL_CACHE = \"longmorse-shell-dev\";\n")},
-		".gitkeep":   {Data: []byte("")},
+		"index.html":   {Data: []byte("<!doctype html><html><body>LongMorse</body></html>")},
+		"sw.js":        {Data: []byte("const SHELL_CACHE = \"longmorse-shell-dev\";\n")},
+		"help/en.json": {Data: []byte(`{"schemaVersion":1,"language":"en","sections":[]}`)},
+		".gitkeep":     {Data: []byte("")},
 	}
 
 	if pluginSrv != nil && len(plugins) > 0 {
@@ -484,17 +485,42 @@ func (r *racyLoginUserStore) GetUserByUsername(ctx context.Context, username str
 	return r.UserStore.GetUserByUsername(ctx, username)
 }
 
-func TestServiceWorkerNoCache(t *testing.T) {
+func TestStaticAssetNoCacheAndETag(t *testing.T) {
 	h := newTestHarness(t, nil, nil)
-	rec := doReq(t, h.handler, http.MethodGet, "/sw.js", "", nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /sw.js = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
-		t.Fatalf("GET /sw.js Content-Type = %q, want javascript", ct)
-	}
-	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
-		t.Fatalf("GET /sw.js Cache-Control = %q, want %q", cc, "no-cache")
+	for _, tc := range []struct {
+		path   string
+		wantCT string
+	}{
+		{path: "/", wantCT: "text/html"},
+		{path: "/sw.js", wantCT: "javascript"},
+		{path: "/help/en.json", wantCT: "application/json"},
+	} {
+		rec := doReq(t, h.handler, http.MethodGet, tc.path, "", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", tc.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, tc.wantCT) {
+			t.Fatalf("GET %s Content-Type = %q, want %q", tc.path, ct, tc.wantCT)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("GET %s Cache-Control = %q, want %q", tc.path, cc, "no-cache")
+		}
+		etag := rec.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("GET %s missing ETag", tc.path)
+		}
+		rec304 := doReq(t, h.handler, http.MethodGet, tc.path, "", nil, map[string]string{
+			"If-None-Match": etag,
+		})
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("GET %s with If-None-Match = %d, want 304", tc.path, rec304.Code)
+		}
+		recMismatch := doReq(t, h.handler, http.MethodGet, tc.path, "", nil, map[string]string{
+			"If-None-Match": `"different-etag"`,
+		})
+		if recMismatch.Code != http.StatusOK {
+			t.Fatalf("GET %s with mismatched ETag = %d, want 200", tc.path, recMismatch.Code)
+		}
 	}
 }
 

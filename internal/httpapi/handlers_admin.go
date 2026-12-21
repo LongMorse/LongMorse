@@ -398,7 +398,7 @@ func (s *Server) handleAdminIndex(w http.ResponseWriter, r *http.Request) error 
 		return apperr.NotFound("not found")
 	}
 	setAdminHTMLSecurityHeaders(w)
-	return s.serveFSFile(w, "admin/index.html", adminDocCSP)
+	return s.serveFSFile(w, r, "admin/index.html", adminDocCSP)
 }
 
 func (s *Server) handleAdminAsset(w http.ResponseWriter, r *http.Request) error {
@@ -421,9 +421,9 @@ func (s *Server) handleAdminAsset(w http.ResponseWriter, r *http.Request) error 
 	}
 	if cleaned == "index.html" {
 		setAdminHTMLSecurityHeaders(w)
-		return s.serveFSFile(w, "admin/index.html", adminDocCSP)
+		return s.serveFSFile(w, r, "admin/index.html", adminDocCSP)
 	}
-	return s.serveFSFile(w, "admin/"+cleaned, "")
+	return s.serveFSFile(w, r, "admin/"+cleaned, "")
 }
 
 func isValidAdminRelPath(rawPath string) bool {

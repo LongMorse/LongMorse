@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -242,10 +243,24 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) error {
 	if cleaned == "admin" || strings.HasPrefix(cleaned, "admin/") {
 		return apperr.NotFound("not found")
 	}
-	return s.serveFSFile(w, cleaned, mainDocCSP)
+	return s.serveFSFile(w, r, cleaned, mainDocCSP)
 }
 
-func (s *Server) serveFSFile(w http.ResponseWriter, cleaned, htmlCSP string) error {
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(headerVal, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" || strings.TrimPrefix(cand, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) serveFSFile(w http.ResponseWriter, r *http.Request, cleaned, htmlCSP string) error {
 	raw, err := fs.ReadFile(s.staticFS, cleaned)
 	if err != nil {
 		return apperr.NotFound("not found")
@@ -265,8 +280,15 @@ func (s *Server) serveFSFile(w http.ResponseWriter, cleaned, htmlCSP string) err
 		}
 	}
 	w.Header().Set("Content-Type", ct)
-	if cleaned == "sw.js" && w.Header().Get("Cache-Control") == "" {
+	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "no-cache")
+		sum := sha256.Sum256(raw)
+		etag := fmt.Sprintf(`"%x"`, sum[:16])
+		w.Header().Set("ETag", etag)
+		if r != nil && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw) //nolint:errcheck // response write errors handled by http.Server

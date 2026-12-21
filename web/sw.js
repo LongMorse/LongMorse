@@ -185,7 +185,10 @@ self.addEventListener("fetch", (event) => {
         if (cached && isValidWorkerResponse(url.pathname, cached)) {
           return cached;
         }
-        const netResp = await fetch(req);
+        const netResp = await fetch(req.url, {
+          cache: "no-cache",
+          credentials: "same-origin",
+        });
         if (isValidWorkerResponse(url.pathname, netResp)) {
           await cache.put(req, netResp.clone());
         }
@@ -202,7 +205,13 @@ self.addEventListener("fetch", (event) => {
         return cached;
       }
       try {
-        const netResp = await fetch(req);
+        const netResp =
+          req.mode === "navigate"
+            ? await fetch(req)
+            : await fetch(req.url, {
+                cache: "no-cache",
+                credentials: "same-origin",
+              });
         if (isCacheableShellResponse(netResp)) {
           await cache.put(req, netResp.clone());
         }

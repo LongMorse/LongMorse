@@ -738,7 +738,7 @@ export class LongMorseApp {
         onClearRemoteContent: () => void this.handleClearRemoteContent(),
         onClearLocalImports: () => void this.handleClearLocalImports(),
         onResetAllLocalData: () => void this.handleResetAllLocalData(),
-        onReloadApp: () => this.handleReloadApp(),
+        onReloadApp: () => void this.handleReloadApp(),
         onExportDiagnostics: () => this.handleExportDiagnostics(),
         onResetDefaults: () => void this.handleResetDefaults(),
         onSwitchEdition: (pid, wid) =>
@@ -3989,7 +3989,7 @@ export class LongMorseApp {
     this.renderPlayer();
   }
 
-  private handleReloadApp(): void {
+  private async handleReloadApp(): Promise<void> {
     this.stopPlaybackAudio();
     let reloaded = false;
     const reloadNow = (): void => {
@@ -4000,26 +4000,47 @@ export class LongMorseApp {
       this.doc.defaultView?.location.reload();
     };
 
-    if (
-      typeof navigator === "undefined" ||
-      !("serviceWorker" in navigator) ||
-      typeof navigator.serviceWorker.getRegistration !== "function"
-    ) {
+    const fallbackTimer = globalThis.setTimeout(reloadNow, 3500);
+    try {
+      const reachable = await this.http.probeServerReachable(2000);
+      if (reachable) {
+        if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+          const keys = await caches.keys().catch(() => [] as string[]);
+          await Promise.all(
+            keys
+              .filter(
+                (k) =>
+                  k.startsWith("longmorse-shell-") || k === WORKERS_CACHE_NAME,
+              )
+              .map((k) => caches.delete(k).catch(() => false)),
+          );
+        }
+        if (
+          typeof navigator !== "undefined" &&
+          "serviceWorker" in navigator &&
+          navigator.serviceWorker
+        ) {
+          const sw = navigator.serviceWorker;
+          if (typeof sw.getRegistrations === "function") {
+            const regs = await sw.getRegistrations().catch(() => []);
+            await Promise.all(
+              regs.map((reg) => reg.unregister().catch(() => false)),
+            );
+          } else if (typeof sw.getRegistration === "function") {
+            const reg = await sw.getRegistration("./").catch(() => undefined);
+            if (reg) {
+              await reg.unregister().catch(() => false);
+            }
+          }
+        }
+        if (this.idb) {
+          await this.idb.invalidatePluginHelpVersions().catch(() => {});
+        }
+      }
+    } finally {
+      globalThis.clearTimeout(fallbackTimer);
       reloadNow();
-      return;
     }
-
-    const fallbackTimer = globalThis.setTimeout(reloadNow, 1500);
-    void navigator.serviceWorker
-      .getRegistration("./")
-      .then((registration) => registration?.update())
-      .catch(() => {
-        // Proceed with reload even if SW update check fails offline.
-      })
-      .finally(() => {
-        globalThis.clearTimeout(fallbackTimer);
-        reloadNow();
-      });
   }
 
   private handleExportDiagnostics(): void {

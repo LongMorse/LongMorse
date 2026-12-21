@@ -1567,3 +1567,181 @@ test("Welcome screen Help & About button opens nav drawer to Help & About and lo
     restoreOnline();
   }
 });
+
+async function runReloadAppScenario(serverReachable: boolean): Promise<{
+  remainingCaches: string[];
+  unregisteredCount: number;
+  reloadCount: number;
+  cachedHelpVersion: string | undefined;
+  cachedHelpEtag: string | undefined;
+  cachedHelpTitle: string | undefined;
+}> {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  const origCachesDesc = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  const cacheKeys = new Set([
+    "longmorse-shell-dev",
+    "longmorse-shell-v0.1.0",
+    "longmorse-workers",
+    "unrelated-cache",
+  ]);
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: {
+      keys: async () => [...cacheKeys],
+      delete: async (name: string) => cacheKeys.delete(name),
+    },
+  });
+
+  let unregisteredCount = 0;
+  const currentNav = globalThis.navigator;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      onLine: currentNav.onLine,
+      userAgent: currentNav.userAgent ?? "",
+      language: currentNav.language ?? "en-US",
+      serviceWorker: {
+        getRegistrations: async () => [
+          {
+            unregister: async () => {
+              unregisteredCount += 1;
+              return true;
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  const db = await openLongMorseDB();
+  const idb = new LongMorseIDB(db);
+  await idb.mergePluginMetadata([
+    {
+      id: "pub",
+      displayName: "Public Source",
+      version: "1.2.3",
+      status: "ready",
+      capabilities: makeCapabilities({ help: true }),
+    },
+  ]);
+  await idb.savePluginHelp("pub", "en", {
+    pluginVersion: "1.2.3",
+    etag: '"h1"',
+    doc: {
+      schemaVersion: 1,
+      language: "en",
+      title: "Plugin Guide",
+      sections: [{ id: "s1", title: "Usage", blocks: [] }],
+    },
+  });
+  idb.close();
+
+  const document = loadAppDom();
+  const view = document.defaultView as unknown as {
+    location?: { reload: () => void };
+  };
+  const origLocation = view.location;
+  let reloadCount = 0;
+  view.location = {
+    reload: () => {
+      reloadCount += 1;
+    },
+  };
+
+  try {
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/healthz") {
+          if (!serverReachable) {
+            throw new Error("network down");
+          }
+          return new Response(JSON.stringify({ status: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [
+                {
+                  id: "pub",
+                  displayName: "Public Source",
+                  version: "1.2.3",
+                  status: "ready",
+                  capabilities: makeCapabilities({ help: true }),
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    (document.getElementById("settings-btn") as HTMLButtonElement).click();
+    (document.getElementById("sys-reload-app-btn") as HTMLButtonElement).click();
+    await waitForCondition(() => reloadCount > 0);
+
+    const dbAfter = await openLongMorseDB();
+    const idbAfter = new LongMorseIDB(dbAfter);
+    const meta = (await idbAfter.listPluginMetadata()).find(
+      (m) => m.pluginId === "pub",
+    );
+    idbAfter.close();
+
+    return {
+      remainingCaches: [...cacheKeys].sort(),
+      unregisteredCount,
+      reloadCount,
+      cachedHelpVersion: meta?.helpByLocale?.["en"]?.pluginVersion,
+      cachedHelpEtag: meta?.helpByLocale?.["en"]?.etag,
+      cachedHelpTitle: meta?.helpByLocale?.["en"]?.doc.title,
+    };
+  } finally {
+    view.location = origLocation;
+    if (origCachesDesc) {
+      Object.defineProperty(globalThis, "caches", origCachesDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>)["caches"];
+    }
+    if (origNavDesc) {
+      Object.defineProperty(globalThis, "navigator", origNavDesc);
+    }
+    restoreOnline();
+  }
+}
+
+test("Issue #29: Reload App expires app caches, SW registration, and IDB plugin help versions when online", async () => {
+  const res = await runReloadAppScenario(true);
+  assert.deepEqual(res.remainingCaches, ["unrelated-cache"]);
+  assert.equal(res.unregisteredCount, 1);
+  assert.equal(res.reloadCount, 1);
+  assert.equal(res.cachedHelpVersion, "\u0000reload");
+  assert.equal(res.cachedHelpEtag, '"h1"');
+  assert.equal(res.cachedHelpTitle, "Plugin Guide");
+});
+
+test("Issue #29: Reload App preserves offline caches and SW registration when server is unreachable", async () => {
+  const res = await runReloadAppScenario(false);
+  assert.deepEqual(res.remainingCaches, [
+    "longmorse-shell-dev",
+    "longmorse-shell-v0.1.0",
+    "longmorse-workers",
+    "unrelated-cache",
+  ]);
+  assert.equal(res.unregisteredCount, 0);
+  assert.equal(res.reloadCount, 1);
+  assert.equal(res.cachedHelpVersion, "1.2.3");
+});

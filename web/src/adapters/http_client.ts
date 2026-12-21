@@ -433,12 +433,31 @@ export class LongMorseHttpClient {
     return { kind: "stream", contentType, buffer };
   }
 
+  async probeServerReachable(timeoutMs = 2000): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await this.fetchFn(`${this.baseUrl}/healthz`, {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async fetchCoreHelp(language: string): Promise<HelpDocument | null> {
     const normalized = (language.split("-")[0] ?? "en").toLowerCase() || "en";
     const candidates = normalized === "en" ? ["en"] : [normalized, "en"];
     for (const tag of candidates) {
       try {
         const resp = await this.fetchFn(`${this.baseUrl}/help/${tag}.json`, {
+          cache: "no-cache",
           credentials: "same-origin",
         });
         if (resp.ok) {
