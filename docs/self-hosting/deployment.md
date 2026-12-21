@@ -26,17 +26,21 @@ Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using e
     ```
     The starter [plugins.json](../../deploy/examples/plugins.json) and [podman-compose.yml](../../deploy/podman-compose.yml) wire the `text` sample and plain-text plugin (`http://longmorse-text:8081`); remove that plugin entry and service if you prefer running core with `"plugins": []`.
 
-2.  **Pin versioned image tags (or build with explicit version tags):**
+2.  **Pin versioned image tags (pull from `ghcr.io` or build locally with explicit version tags):**
     Set `LONGMORSE_IMAGE` and `LONGMORSE_TEXT_IMAGE` (for example in `$DEPLOY_DIR/.env` or directly in `$DEPLOY_DIR/podman-compose.yml`):
     ```sh
-    # Example using published versioned release tags:
-    export LONGMORSE_IMAGE="ghcr.io/<org>/longmorse-core:v1.0.0"
-    export LONGMORSE_TEXT_IMAGE="ghcr.io/<org>/longmorse-text:v1.0.0"
+    # Published images built from version tags (`v*`) on GitHub Container Registry:
+    export LONGMORSE_IMAGE="ghcr.io/longmorse/longmorse:v1.0.0"
+    export LONGMORSE_TEXT_IMAGE="ghcr.io/longmorse/longmorse-text:v1.0.0"
+
+    # Other official plugin images (when attached in plugins.json and podman-compose.yml):
+    # ghcr.io/longmorse/longmorse-epub:v1.0.0
 
     # Or, when building your own release images from checkouts:
     # podman build --build-arg LONGMORSE_VERSION=v1.0.0 -t localhost/longmorse-core:v1.0.0 -f deploy/Containerfile.core .
     # podman build -t localhost/longmorse-text:v1.0.0 -f ../LongMorse-Text/Containerfile ../LongMorse-Text
     ```
+    If a `ghcr.io` package is private, authenticate once before pulling (`podman login ghcr.io` or `docker login ghcr.io` with a token having `read:packages`).
 
 3.  **Verify volume permissions & proxy settings (`65532:65532`):**
     *   **Rootless Podman:** `podman-compose.yml` mounts `./data:/data:rw,U,Z` and `./config:/config:ro,Z`. `:U` automatically maps `./data` inside your runtime directory to UID/GID `65532:65532` (`USER 65532:65532` in `Containerfile.core`), and `:Z` sets SELinux labels cleanly.
@@ -52,7 +56,7 @@ Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using e
     *(Enter a password of `12`–`128` characters at the hidden TTY prompt; use `podman exec -i` without `-t` when piping a single line from a script.)*
 
 5.  **Upgrading to a new release:**
-    Update `LONGMORSE_IMAGE` (or `image:` in `podman-compose.yml`) to the new version tag, then run `podman compose up -d` so Compose detects the changed image tag and rolls `longmorse-core`.
+    Update `LONGMORSE_IMAGE` (and any plugin image tags, or `image:` fields in `podman-compose.yml`) to the new version tag, then run `podman compose pull && podman compose up -d` (or just `podman compose up -d` for locally built images) so Compose rolls the updated containers.
 
 ---
 
@@ -60,7 +64,7 @@ Deploy from a dedicated runtime directory (for example `/srv/longmorse`) using e
 
 When you are ready to run external server plugins alongside `longmorse-core`, every plugin container attaches **only** to `longmorse_internal` (`internal: true`, publishing zero host ports), and both `$DEPLOY_DIR/config/plugins.json` and `LONGMORSE_PLUGIN_URL_ALLOWLIST` must match the service names and ports in `$DEPLOY_DIR/podman-compose.yml`.
 
-For example, running three plugin services (`plugin-sample`, `plugin-library`, `plugin-private`) on port `8081`:
+For example, running three plugin services (`plugin-sample`, `plugin-library`, `plugin-private`) on port `8081` *(official published images are `ghcr.io/longmorse/longmorse-text:vX.Y.Z`, `ghcr.io/longmorse/longmorse-epub:vX.Y.Z`, and locally built `localhost/...` images work identically)*:
 
 **`$DEPLOY_DIR/config/plugins.json`:**
 ```json
