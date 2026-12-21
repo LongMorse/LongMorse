@@ -43,8 +43,8 @@ When implemented, `contracts/schemas/HelpDocument.schema.json` defines the share
 ## 2. Shared Markdown Authoring & `longmorse-tck` Compiler Happy Path
 
 ### Core Authoring
-*   Author one concise Markdown file per supported UI language (`docs/user/guide.md` for English, `docs/user/guide.es.md` for Spanish; revisit splitting into topic files only if a single file grows too large to navigate comfortably).
-*   `npm run build` invokes the compiler to emit `web/dist/help/en.json` and `web/dist/help/es.json` (embedded in `cmd/longmorse` via `web/embed.go` and listed in `SHELL_URLS` inside `web/sw.js`).
+*   Author one concise Markdown file per supported UI language (Initially only `docs/user/guide.md` for English, later `docs/user/guide.es.md` for Spanish, similar for other languages when added. If UI language is not available fall back to English. Revisit splitting into topic files only if a single file grows too large to navigate comfortably).
+*   `npm run build` invokes the compiler to emit `web/dist/help/en.json` (and later for other languages, such as `web/dist/help/es.json`) (embedded in `cmd/longmorse` via `web/embed.go` and listed in `SHELL_URLS` inside `web/sw.js`).
 
 ### Shared Tooling in `cmd/longmorse-tck`
 To avoid requiring Node.js in Go, Rust, Python, or other plugin repositories, the Markdown → `HelpDocument` compiler lives in `cmd/longmorse-tck` (exposed as subcommands alongside conformance testing):
@@ -84,16 +84,9 @@ Opening **Help & About** for the first time while disconnected must provide the 
 
 --------------------------------------------------------------------------------
 
-## 5. Mobile-First Collapsible UI & Pre-Open-Registration Content Gate
+## 5. Mobile-First Collapsible UI
 
 *   **Collapsible layout inside `#nav-panel-about`:**
     *   Render each `##` section of the active core `HelpDocument` as a native `<details class="help-section">` with `<summary>` (expanding the first section by default and collapsing the rest for quick scanning on mobile viewports).
     *   Follow with a **Sources** subheading rendering one collapsed `<details>` per authorized plugin that provides a cached/loaded `HelpDocument`, plus an **About / License** footer (app version, accessibility bug-report instructions, MIT license).
     *   Optionally surface a compact help button on **Settings → Source** that opens `#nav-drawer` directly to that Source's help `<details>` element.
-*   **Required user-guide topics before enabling open registration:**
-    1.  **Getting Started:** Browsing Sources, downloading offline Works, importing local files.
-    2.  **Player & Controls:** Transport buttons, lower-left Threads bookmark icon, location picker, clicking words / vertical scrub, keyboard focus & navigation.
-    3.  **Settings Reference:** Scopes (`This thread` / `Synced` / `This device`), WPM & Farnsworth training space, Word Expose Delay & Lead, CW Abbreviations & Configure modal, Paragraph/Poetry separators (including compositional `<AA>` prosigns and `~` pauses).
-    4.  **Reading Threads & Offline Sync:** Creating threads, offline playback past session expiry, resolving offline position conflicts.
-    5.  **Storage, Audio & Troubleshooting:** Audio Engine override, Wake Lock, Reload App, Clear-Data Matrix (Remote vs. Local vs. Reset All), Diagnostics export.
-    6.  **Accessibility & License:** Screen-reader design (zero `aria-live` collision over CW audio), how to report accessibility issues, MIT license.

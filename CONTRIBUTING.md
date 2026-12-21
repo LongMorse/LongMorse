@@ -42,4 +42,4 @@ make hygiene
 
 By offering a contribution, you are affirmatively declaring that you have all rights necessary, including but not limited to copyright, to make the contribution under the terms of the project [MIT license](LICENSE).
 
-No copyright statments are to be added within code files. If you disagree with this decisions, do not contribute to LongMorse.
+No copyright statements are to be added within code files. If you disagree with this decision, do not contribute to LongMorse.

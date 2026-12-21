@@ -129,3 +129,42 @@ In the **System** tab:
     *   **Clear Local Imports** removes all the **local imported works** from the internal LongMorse application storage on this device. It does not remove the files that you imported from their original location on your device, only the internal data. It is equivalent to using the **Remove** button on every local work in your **Library.**
     *   **Reset All Local Data:** removes all the application storage and is equivalent to starting over on a new device. It does not remove your synced settings or threads from the server.
     *   **Export Diagnostics:** Provides a file to use for filing bug reports. It is intended not to include private information, but still review it before attaching it to a bug report.
+
+## Bug reporting
+
+LongMorse has no warranty, but we would like to fix bugs anyway.
+
+[View existing issues](https://github.com/LongMorse/LongMorse/issues) or
+[report LongMorse issues](https://github.com/LongMorse/LongMorse/issues/new/choose), at GitHub, which requires
+a free GitHub account. If you see errors, you may attach or paste the output from **Export Diagnostics** to your issue.
+
+LongMorse is intended to support screen reader use for users with limited or no vision. However, it does not
+read the text of the document over the CW audio. Feedback from users with limited or no vision is requested.
+You may file issues describing accessibility problems just like any other issue in the software
+
+You may [self-host LongMorse](https://github.com/LongMorse/LongMorse/blob/main/docs/self-hosting/deployment.md)
+and contribute changes, including new features, bug fixes, and even new plugins that provide access to additional
+sources. In doing so, please respect the terms of the
+[CONTRIBUTING.md](https://github.com/LongMorse/LongMorse/blob/main/CONTRIBUTING.md) file.
+
+## License
+
+LongMorse is Open Source software, available to use under the terms of the MIT license.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
