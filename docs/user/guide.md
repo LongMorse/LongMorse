@@ -1,28 +1,16 @@
 # LongMorse User Guide
 
-LongMorse is an offline-capable, web-based International Morse Code reader and audio player for long-form texts,
-designed for mobile devices and desktop use. You can install it as an application on the home
-screen of your mobile device, or use it from within a browser. You can load your own files into it,
-and browse books and other content to play.
+### Introduction
 
-It is meant both for learning and for enjoying Morse Code. It has features both for experienced
-telegraphers (such as substituting common Morse Code abbreviations and using prosigns) and those
-just learning (such as "Farnsworth" spacing and extra spacing between words).
+LongMorse is an offline-capable, web-based Morse Code audio player for long-form texts,
+designed for mobile devices and desktops. Install it as an application on the home screen
+of your mobile device, or use it from within a browser. Play your own files and browse new ones.
 
-It is Open Source. You can use it freely hosted at [longmorse.net](https://longmorse.net/), and
-you can run it on your own systems if you prefer.
-
-It is intended to be accessible, usable if zoomed in a web browser, and the interface is intended
-to be usable using screen reader assistive technology. However, it does not speak the words as
-they are played in Morse.
-
-LongMorse can be used anonymously, without creating an account. It also has optional accounts that
-give you the ability to sync your listening state across devices, and may allow you to access
-additional plugins depending on whether the server you are using provides them.
+You do not need an account. Create an account to sync your listening across devices,
+and possibly to access additional sources, if the server you are using provides them.
 
 After your first online visit, LongMorse keeps a copy of all the parts of your application in the browser.
-It also holds downloaded Works in your browser so you can keep listening offline—even if your login
-session expires while disconnected. Once back online, a non-blocking banner prompts you to sign in again when ready to sync.
+It also lets you keep listening offline.
 
 ## Getting Content
 
@@ -37,7 +25,7 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
 *   **Sources:**
     *   **Available Sources:** Browse, filter, or search server-configured Sources, expand duplicate-edition groups to compare editions, and choose **Add** to add a Work to your Library (or **Open** if already added).
     *   **Import local document:** Pick a file from your device (for example `.txt`, `.md`, or `.epub`, depending on the installed Sources). Local imports stay strictly on your device and are never uploaded when syncing.
-*   **Account & Sync:** Sign in, update your password (`12` to `128` characters), or trigger **Sync now** for your remote threads and settings.
+*   **Account & Sync:** Sign in, update your password (12 to 128 characters), or trigger **Sync now** for your remote threads and settings.
 *   **Help & About:** View app and Source help information.
 *   **Admin:** Button at the bottom of the navigation menus is visible only to administrator accounts.
 
@@ -45,14 +33,14 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
 
 *   **Top bar:**
     *   **Menu:** (**&#9776;**)
-    *   **Location picker (`Choose reading`):** Switch Works or jump directly to any section. Some works have only one section, some have multiple sections, and some have two levels of sections. The location picker changes shape depending on the work you are listening to, and may use two lines on narrow devices like phones.
-    *   **`‹` / `›`:** Step to the previous or next section in the active Work.
-    *   **Settings (`Settings`):** Open the 5-tab configuration drawer.
+    *   **Location picker:** Switch Works or jump directly to any section. Some works have only one section, some have multiple sections, and some have two levels of sections. The location picker changes shape depending on the work you are listening to, and may use two lines on narrow devices like phones.
+    *   **‹** / **›:** Step to the previous or next section in the active Work.
+    *   **Settings:** Open the 5-tab configuration drawer.
 *   **Bottom transport bar:** Semantic button controls provide full non-gesture navigation alongside pointer/touch interactions:
     *   **Threads (bookmark icon, lower-left):** Manage multiple independent reading positions/speeds across Works. These are bookmarks that move as you listen. Each work you are listening to has at least one thread, but you can create more.
     *   **Start:** Jump directly to the beginning of the active section, with a temporary **Undo** banner.
-    *   **« Prev / Next »:** Step backward or forward sentence by sentence. Double-tapping **« Prev** near the beginning of a sentence steps to the previous sentence. At the start or end of a unit (for example, a book chapter), these can move to the previous or next unit. When navigating while playing, LongMorse inserts a word-separator pause before resuming.
-    *   **Play / Pause:** Start or pause synchronized Morse playback and progressive text reveal.
+    *   **« Prev** / **Next »:** Step backward or forward sentence by sentence. Double-tapping **« Prev** near the beginning of a sentence steps to the previous sentence. At the start or end of a unit (for example, a book chapter), these can move to the previous or next unit. When navigating while playing, LongMorse inserts a word-separator pause before resuming.
+    *   **Play** / **Pause:** Start or pause synchronized Morse playback and progressive text reveal.
 *   **Transcript interaction:** Click any word to move directly to that word, hiding all words past it. Drag vertically in the transcript viewport to "scrub" forward and backward word-by-word.
 *   **Keyboard shortcuts:** When no menu or dialog is open, use `Space` to play/pause, `←` / `→` to step word-by-word, `↑` / `↓` to step sentence-by-sentence, `Home` / `End` to jump to the start/end of the current section (or step to the adjacent section at boundaries), and `Esc` to close open drawers or dialogs.
 
@@ -60,11 +48,11 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
 
 Each Work has one or more **Reading Threads**, storing its own section, word position, WPM/Farnsworth settings, language, and Source preferences.
 
-*   Click `+ New thread` in the Threads modal to start a new, separate thread from your current position.
+*   Click **+ New thread** in the Threads modal to start a new, separate thread from your current position.
     *   Give it a memorable name.
     *   It will store your navigation location, as well as other settings like speed and UI language.
-*   When `7` or more threads exist, a filter box appears at the top of the Threads modal.
-*   If you listen offline on a synced thread while another device moves the same thread on the server, syncing detects the divergent position and creates an **`(offline copy)`** thread without discarding either device's progress. Expand the conflict row in **Threads** and choose:
+*   When 7 or more threads exist, a filter box appears at the top of the Threads modal.
+*   If you listen offline on a synced thread while another device moves the same thread on the server, syncing detects the divergent position and creates an **(offline copy)** thread without discarding either device's progress. Expand the conflict row in **Threads** and choose:
     *   **Keep offline copy** — replace the synced thread on the server with your local position and settings.
     *   **Use server version** — discard the offline copy and keep the server's position.
     *   **Keep both as separate thread** — promote the offline copy to its own independent thread, in which case you should rename it.
@@ -89,7 +77,7 @@ In the **CW Audio** tab:
     *   **Speed** sets the dit rate in words per minute of the standard "PARIS" form.
     *   **Add training space** allows you to add additional space between characters and words.
     *   **Effective WPM** (active only if Add training space is enabled) adds additional space between characters and words, commonly called "Farnsworth" spacing, such that the PARIS word now is heard at the specified slower rate. This is commonly used in training in order to hear the individual characters as a unit by sending at 20–40 WPM, but leaving additional time for recollection between characters. New operators often start with this at 5–8 WPM.
-    *   **Additional word space** (active only if Add training space is enabled), specified in `ms`, adds even more space between words than the space added by Effective WPM.
+    *   **Additional word space** (active only if Add training space is enabled), specified in ms, adds even more space between words than the space added by Effective WPM.
 *   **Synced:**
     *   **Pitch:** The base tone in Hz.
     *   **Tone Shape:** Although most Morse Code is sent as a pure sine wave, there are situations where this is not the best listening experience. For example, in a vehicle or small room with more than one speaker, the acoustics may create nodes and waves that change the perceived volume substantially as you move your head. Therefore, you can choose whatever tone works best for you.
@@ -107,8 +95,8 @@ In the **Text & Reading** tab:
     *   **Auto-Advance:** Toggle automatic playback across sequential units (e.g. chapters) within the same group, with **Max** units setting the maximum total units per **Play** press (`0` = no limit).
 *   **Synced:**
     *   **Paragraph Separator** (default `==`) and **Poetry Line Separator:** (default `<AA>`); supports `<...>` `2`–`8`-character prosigns keyed without inter-character spaces; and `~` to visually indicate a space-length 7-dit pause.
-    *   **CW Abbreviations:** Word replacements, specific to each supported language. Can be entirely enabled and disabled, and each individual replacement can be individually controlled. You can choose to practice hearing "FER" instead of "FOR", "B4" for "BEFORE", etc.
-    *   **Show abbreviated text:** If not set, then the original text is shown while the abbreviated text is sent; for example, "before" is shown but "B4" is sent. If set, then the abbreviations are shown in the text.
+    *   **CW Abbreviations:** Word replacements, specific to each supported language. Can be entirely enabled and disabled, and each individual replacement can be individually controlled. You can choose to practice hearing `FER` instead of `FOR`, `B4` for `BEFORE`, etc.
+    *   **Show abbreviated text:** If not set, then the original text is shown while the abbreviated text is sent; for example, `before` is shown but `B4` is sent. If set, then the abbreviations are shown in the text.
 
 In the **Source** tab, you may find an **Edition** switcher when a Work offers multiple aligned editions, along with settings specific to the source that provides the current work. Each work is provided by a plugin, so the options here may be different for different sources, and are not documented here.
 
@@ -130,12 +118,12 @@ In the **System** tab:
     *   **Reset All Local Data:** removes all the application storage and is equivalent to starting over on a new device. It does not remove your synced settings or threads from the server.
     *   **Export Diagnostics:** Provides a file to use for filing bug reports. It is intended not to include private information, but still review it before attaching it to a bug report.
 
-## Bug reporting
+## Bug reporting and development
 
 LongMorse has no warranty, but we would like to fix bugs anyway.
 
 [View existing issues](https://github.com/LongMorse/LongMorse/issues) or
-[report LongMorse issues](https://github.com/LongMorse/LongMorse/issues/new/choose), at GitHub, which requires
+[report LongMorse issues](https://github.com/LongMorse/LongMorse/issues/new/choose) at GitHub, which requires
 a free GitHub account. If you see errors, you may attach or paste the output from **Export Diagnostics** to your issue.
 
 LongMorse is intended to support screen reader use for users with limited or no vision. However, it does not
@@ -143,8 +131,8 @@ read the text of the document over the CW audio. Feedback from users with limite
 You may file issues describing accessibility problems just like any other issue in the software
 
 You may [self-host LongMorse](https://github.com/LongMorse/LongMorse/blob/main/docs/self-hosting/deployment.md)
-and contribute changes, including new features, bug fixes, and even new plugins that provide access to additional
-sources. In doing so, please respect the terms of the
+on your own computers. You may contribute changes, including new features, bug fixes, and even new plugins that
+provide access to additional sources. In doing so, please respect the terms of the
 [CONTRIBUTING.md](https://github.com/LongMorse/LongMorse/blob/main/CONTRIBUTING.md) file.
 
 ## License
