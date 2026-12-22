@@ -433,9 +433,9 @@ export async function mountAdminApp(
 
       const toggleBtn = doc.createElement("button");
       toggleBtn.type = "button";
-      const isDisabled = u.status === "disabled";
-      toggleBtn.textContent = isDisabled ? "Enable" : "Disable";
-      if (!isDisabled && isSelf) {
+      const isInactive = u.status !== "active";
+      toggleBtn.textContent = isInactive ? "Enable" : "Disable";
+      if (!isInactive && isSelf) {
         toggleBtn.disabled = true;
         toggleBtn.title = "Cannot disable current signed-in admin via Web UI";
       }
@@ -443,7 +443,7 @@ export async function mountAdminApp(
         void (async () => {
           setSectionError(usersErrEl, null);
           try {
-            const updated = isDisabled
+            const updated = isInactive
               ? await api.enableUser(u.username)
               : await api.disableUser(u.username);
             setStatus(
