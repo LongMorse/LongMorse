@@ -699,3 +699,47 @@ func (c *cancelOnSetStatusUserStore) SetUserStatus(ctx context.Context, userID, 
 	}
 	return err
 }
+
+func TestSetUserEmail(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "setemail.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }() //nolint:errcheck // test cleanup
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	hasher := auth.NewPasswordHasherWithOptions(2, time.Second, 1024, 1, 1)
+	svc := admin.NewService(admin.Dependencies{
+		Users:  st,
+		Hasher: hasher,
+	})
+	if _, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: "alice", Role: store.RoleUser, Password: "valid password 123"}); err != nil {
+		t.Fatalf("CreateUser alice: %v", err)
+	}
+	if _, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: "bob", Role: store.RoleUser, Password: "valid password 123"}); err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+
+	updated, err := svc.SetUserEmail(ctx, "alice", "  Alice@Example.COM ")
+	if err != nil {
+		t.Fatalf("SetUserEmail: %v", err)
+	}
+	if updated.Email != "alice@example.com" || updated.EmailVerifiedAt == nil {
+		t.Fatalf("unexpected updated user: %+v", updated)
+	}
+	if _, err := svc.SetUserEmail(ctx, "bob", "alice@example.com"); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("expected conflict assigning duplicate email, got %v", err)
+	}
+	if _, err := svc.SetUserEmail(ctx, "bob", "not-an-email"); !errors.Is(err, apperr.ErrInvalidInput) {
+		t.Fatalf("expected invalid input for bad email, got %v", err)
+	}
+	cleared, err := svc.SetUserEmail(ctx, "alice", "")
+	if err != nil {
+		t.Fatalf("clear email: %v", err)
+	}
+	if cleared.Email != "" || cleared.EmailVerifiedAt != nil {
+		t.Fatalf("expected email cleared, got %+v", cleared)
+	}
+}

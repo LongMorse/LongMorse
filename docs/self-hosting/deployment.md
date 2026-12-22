@@ -250,6 +250,7 @@ podman exec longmorse-core longmorse admin user list
 podman exec longmorse-core longmorse admin user disable alice
 podman exec longmorse-core longmorse admin user enable alice
 podman exec -it longmorse-core longmorse admin user reset-password alice
+podman exec longmorse-core longmorse admin user set-email alice alice@example.com
 podman exec longmorse-core longmorse admin user delete alice --yes
 
 podman exec longmorse-core longmorse admin grant add private-archive alice --note "Member access"
@@ -257,7 +258,7 @@ podman exec longmorse-core longmorse admin grant list --user alice
 podman exec longmorse-core longmorse admin grant revoke private-archive alice
 ```
 
-*   **Dependency-based `plugins.json` validation:** Commands requiring only SQLite (`admin user create|list|disable|enable|reset-password`, `admin grant list|revoke`, `admin cleanup list`) still operate during emergency lockouts even if `plugins.json` has a temporary syntax error. Commands that read plugin endpoints or definitions (`admin plugin *`, `admin grant add`, `admin user delete`, `admin cleanup flush`) validate `plugins.json` and fail fast before mutating SQLite.
+*   **Dependency-based `plugins.json` validation:** Commands requiring only SQLite (`admin user create|list|disable|enable|reset-password|set-email`, `admin grant list|revoke`, `admin cleanup list`) still operate during emergency lockouts even if `plugins.json` has a temporary syntax error. Commands that read plugin endpoints or definitions (`admin plugin *`, `admin grant add`, `admin user delete`, `admin cleanup flush`) validate `plugins.json` and fail fast before mutating SQLite.
 
 ### Plugin Reloads, Upgrades & Deprovisioning
 ```sh

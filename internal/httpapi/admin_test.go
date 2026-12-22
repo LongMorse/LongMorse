@@ -419,6 +419,18 @@ func TestHTTPAdminAuthCSRFRoutesAndGuardrails(t *testing.T) {
 		t.Fatalf("POST /admin/api/cleanup/flush = %d %s", recCF.Code, recCF.Body.String())
 	}
 
+	// Set and clear email address via admin API.
+	recEmail := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/set-email",
+		`{"email":"Root@Example.com"}`, adminCookies, adminCSRFHeaders(true))
+	if recEmail.Code != http.StatusOK || !strings.Contains(recEmail.Body.String(), `"email":"root@example.com"`) {
+		t.Fatalf("set-email = %d %s", recEmail.Code, recEmail.Body.String())
+	}
+	recClear := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/set-email",
+		`{"email":""}`, adminCookies, adminCSRFHeaders(true))
+	if recClear.Code != http.StatusOK || strings.Contains(recClear.Body.String(), `"email":`) {
+		t.Fatalf("clear email = %d %s", recClear.Code, recClear.Body.String())
+	}
+
 	// Self-ResetPassword clears slid Set-Cookie header so only one expired cookie is returned + sessionCleared=true.
 	*h.clockNow = h.clockNow.Add(48 * time.Hour)
 	recSelfReset := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/reset-password",

@@ -188,6 +188,41 @@ func (s *Store) SetUserStatus(ctx context.Context, userID, status string) error 
 	return nil
 }
 
+// SetUserEmail sets (or clears when empty) a user's email address. Setting a
+// non-empty email marks email_verified_at to now; clearing it resets both columns to NULL.
+func (s *Store) SetUserEmail(ctx context.Context, userID, email string) error {
+	nowTS := formatTS(s.now().UTC())
+	var (
+		res sql.Result
+		err error
+	)
+	if email == "" {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE users SET email = NULL, email_verified_at = NULL, updated_at = ? WHERE user_id = ?`,
+			nowTS, userID,
+		)
+	} else {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE users SET email = ?, email_verified_at = ?, updated_at = ? WHERE user_id = ?`,
+			email, nowTS, nowTS, userID,
+		)
+	}
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return apperr.Conflict("email_taken", "email address is already assigned to another user")
+		}
+		return fmt.Errorf("update user email: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("user email rows affected: %w", err)
+	}
+	if n == 0 {
+		return apperr.NotFound("user not found")
+	}
+	return nil
+}
+
 // UpdateLocalPassword replaces a user's local Argon2id password hash.
 func (s *Store) UpdateLocalPassword(ctx context.Context, userID string, passwordHash store.PasswordHash) (retErr error) {
 	if passwordHash.IsZero() {

@@ -181,15 +181,16 @@ test("admin_ui: loads via Promise.allSettled, enforces self-lockout UI, CSRF/Con
   assert.equal(bobCells[4], "2026-12-16 00:00:00");
   const aliceBtns = [...rows[0]!.querySelectorAll("button")];
   assert.equal(aliceBtns[0]?.disabled, true); // Disable
-  assert.equal(aliceBtns[1]?.disabled, false); // Reset Password
-  assert.equal(aliceBtns[2]?.disabled, true); // Delete
+  assert.equal(aliceBtns[1]?.disabled, false); // Set Email
+  assert.equal(aliceBtns[2]?.disabled, false); // Reset Password
+  assert.equal(aliceBtns[3]?.disabled, true); // Delete
 
   const bobBtns = [...rows[1]!.querySelectorAll("button")];
   assert.equal(bobBtns[0]?.disabled, false);
-  assert.equal(bobBtns[2]?.disabled, false);
+  assert.equal(bobBtns[3]?.disabled, false);
 
   // Inline Delete opens confirmation row, Escape dismisses, Confirm Delete submits CSRF without Content-Type.
-  bobBtns[2]!.click();
+  bobBtns[3]!.click();
   const inlineBoxes = doc.querySelectorAll(".admin-inline-box");
   assert.equal(inlineBoxes.length, 1);
   const escEv = new doc.defaultView!.Event("keydown", { bubbles: true });
@@ -198,7 +199,7 @@ test("admin_ui: loads via Promise.allSettled, enforces self-lockout UI, CSRF/Con
   assert.equal(doc.querySelectorAll(".admin-inline-box").length, 0);
 
   [...doc.querySelectorAll("#users-tbody tr")][1]!
-    .querySelectorAll("button")[2]!
+    .querySelectorAll("button")[3]!
     .click();
   const confirmDelBtn = [
     ...doc.querySelectorAll(".admin-inline-box button"),
@@ -228,7 +229,7 @@ test("admin_ui: loads via Promise.allSettled, enforces self-lockout UI, CSRF/Con
   // Self Reset Password enforces >=12 chars, then sends Content-Type: application/json and shows re-auth banner on sessionCleared.
   pluginsBroken = false;
   [...doc.querySelectorAll("#users-tbody tr")][0]!
-    .querySelectorAll("button")[1]!
+    .querySelectorAll("button")[2]!
     .click();
   const resetForm = doc.querySelector(
     "#users-tbody form.admin-inline-box",

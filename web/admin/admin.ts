@@ -24,6 +24,7 @@ interface AdminUiState {
   pluginStatus: AdminPluginStatusResult | null;
   cleanupJobs: AdminCleanupJob[];
   activeResetUser: string | null;
+  activeEmailUser: string | null;
   activeDeleteUser: string | null;
 }
 
@@ -279,6 +280,7 @@ export async function mountAdminApp(
     pluginStatus: null,
     cleanupJobs: [],
     activeResetUser: null,
+    activeEmailUser: null,
     activeDeleteUser: null,
   };
 
@@ -454,10 +456,23 @@ export async function mountAdminApp(
       });
       actions.appendChild(toggleBtn);
 
+      const emailBtn = doc.createElement("button");
+      emailBtn.type = "button";
+      emailBtn.textContent = "Set Email";
+      emailBtn.addEventListener("click", () => {
+        state.activeResetUser = null;
+        state.activeDeleteUser = null;
+        state.activeEmailUser =
+          state.activeEmailUser === u.username ? null : u.username;
+        renderUsers();
+      });
+      actions.appendChild(emailBtn);
+
       const resetBtn = doc.createElement("button");
       resetBtn.type = "button";
       resetBtn.textContent = "Reset Password";
       resetBtn.addEventListener("click", () => {
+        state.activeEmailUser = null;
         state.activeDeleteUser = null;
         state.activeResetUser =
           state.activeResetUser === u.username ? null : u.username;
@@ -474,6 +489,7 @@ export async function mountAdminApp(
         deleteBtn.title = "Cannot delete current signed-in admin via Web UI";
       }
       deleteBtn.addEventListener("click", () => {
+        state.activeEmailUser = null;
         state.activeResetUser = null;
         state.activeDeleteUser =
           state.activeDeleteUser === u.username ? null : u.username;
@@ -485,6 +501,9 @@ export async function mountAdminApp(
       tr.appendChild(actionTd);
       usersTbody.appendChild(tr);
 
+      if (state.activeEmailUser === u.username) {
+        usersTbody.appendChild(renderInlineEmailRow(u));
+      }
       if (state.activeResetUser === u.username) {
         usersTbody.appendChild(renderInlineResetRow(u));
       }
@@ -496,10 +515,75 @@ export async function mountAdminApp(
     addUserCombobox.sync();
   }
 
+  function renderInlineEmailRow(u: AdminUser): HTMLTableRowElement {
+    const tr = doc.createElement("tr");
+    const td = doc.createElement("td");
+    td.colSpan = 6;
+
+    const form = doc.createElement("form");
+    form.className = "admin-inline-box";
+
+    const lbl = doc.createElement("label");
+    const inputId = `set-email-${u.username}`;
+    lbl.htmlFor = inputId;
+    lbl.textContent = `Email for ${u.username} (leave blank to clear):`;
+
+    const input = doc.createElement("input");
+    input.id = inputId;
+    input.type = "email";
+    input.value = u.email ?? "";
+    input.autocomplete = "email";
+
+    const submitBtn = doc.createElement("button");
+    submitBtn.type = "submit";
+    submitBtn.className = "primary-btn";
+    submitBtn.textContent = "Save Email";
+
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      state.activeEmailUser = null;
+      renderUsers();
+    });
+
+    form.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        state.activeEmailUser = null;
+        renderUsers();
+      }
+    });
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void (async () => {
+        setSectionError(usersErrEl, null);
+        try {
+          const updated = await api.setUserEmail(u.username, input.value.trim());
+          state.activeEmailUser = null;
+          setStatus(
+            updated.email
+              ? `Email updated for "${updated.username}".`
+              : `Email cleared for "${updated.username}".`,
+          );
+          await refreshUsers();
+        } catch (err) {
+          setSectionError(usersErrEl, err);
+        }
+      })();
+    });
+
+    form.append(lbl, input, submitBtn, cancelBtn);
+    td.appendChild(form);
+    tr.appendChild(td);
+    return tr;
+  }
+
   function renderInlineResetRow(u: AdminUser): HTMLTableRowElement {
     const tr = doc.createElement("tr");
     const td = doc.createElement("td");
-    td.colSpan = 5;
+    td.colSpan = 6;
 
     const form = doc.createElement("form");
     form.className = "admin-inline-box";

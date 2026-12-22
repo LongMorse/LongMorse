@@ -11,6 +11,7 @@ const (
 	OpEnableUser         OperationName = "user.enable"
 	OpDeleteUser         OperationName = "user.delete"
 	OpResetPassword      OperationName = "user.reset_password"
+	OpSetUserEmail       OperationName = "user.set_email"
 	OpAddGrant           OperationName = "grant.add"
 	OpRevokeGrant        OperationName = "grant.revoke"
 	OpListGrants         OperationName = "grant.list"
@@ -35,6 +36,7 @@ var canonicalOperations = []OperationSpec{
 	{Name: OpEnableUser, MethodName: "EnableUser"},
 	{Name: OpDeleteUser, MethodName: "DeleteUser"},
 	{Name: OpResetPassword, MethodName: "ResetPassword"},
+	{Name: OpSetUserEmail, MethodName: "SetUserEmail"},
 	{Name: OpAddGrant, MethodName: "AddGrant"},
 	{Name: OpRevokeGrant, MethodName: "RevokeGrant"},
 	{Name: OpListGrants, MethodName: "ListGrants"},

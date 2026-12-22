@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -221,6 +222,35 @@ func (s *Service) ResetPassword(ctx context.Context, rawUsername, newPassword st
 	}
 	s.audit("admin_user_reset_password", "userId", ua.User.UserID, "username", ua.User.Username)
 	return ua.User, nil
+}
+
+// SetUserEmail sets (or clears when empty/whitespace) a user's email address (SQLite-only).
+func (s *Service) SetUserEmail(ctx context.Context, rawUsername, rawEmail string) (store.User, error) {
+	username, err := auth.NormalizeUsername(rawUsername)
+	if err != nil {
+		return store.User{}, err
+	}
+	trimmed := strings.TrimSpace(rawEmail)
+	var email string
+	if trimmed != "" {
+		email, err = auth.NormalizeEmail(trimmed)
+		if err != nil {
+			return store.User{}, err
+		}
+	}
+	ua, err := s.users.GetUserByUsername(ctx, username)
+	if err != nil {
+		return store.User{}, err
+	}
+	if err := s.users.SetUserEmail(ctx, ua.User.UserID, email); err != nil {
+		return store.User{}, err
+	}
+	updated, err := s.users.GetUserByID(ctx, ua.User.UserID)
+	if err != nil {
+		return store.User{}, err
+	}
+	s.audit("admin_user_set_email", "userId", updated.UserID, "username", updated.Username, "cleared", email == "")
+	return updated, nil
 }
 
 func (s *Service) revokeAllUserSessions(ctx context.Context, userID string) error {

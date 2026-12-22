@@ -42,6 +42,7 @@ var cliAdminOps = map[[2]string]admin.OperationName{
 	{"user", "enable"}:         admin.OpEnableUser,
 	{"user", "delete"}:         admin.OpDeleteUser,
 	{"user", "reset-password"}: admin.OpResetPassword,
+	{"user", "set-email"}:      admin.OpSetUserEmail,
 	{"grant", "add"}:           admin.OpAddGrant,
 	{"grant", "revoke"}:        admin.OpRevokeGrant,
 	{"grant", "list"}:          admin.OpListGrants,
@@ -84,7 +85,7 @@ func printUnknownAdminCommand(stderr io.Writer, group, sub string) {
 
 func dispatchAdminOp(op admin.OperationName, args []string, cfg config.ServerConfig, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch op {
-	case admin.OpCreateUser, admin.OpListUsers, admin.OpDisableUser, admin.OpEnableUser, admin.OpDeleteUser, admin.OpResetPassword:
+	case admin.OpCreateUser, admin.OpListUsers, admin.OpDisableUser, admin.OpEnableUser, admin.OpDeleteUser, admin.OpResetPassword, admin.OpSetUserEmail:
 		return runAdminUser(args, cfg, stdin, stdout, stderr)
 	case admin.OpAddGrant, admin.OpRevokeGrant, admin.OpListGrants:
 		return runAdminGrant(args, cfg, stdout, stderr)
@@ -183,6 +184,9 @@ func runAdminUser(args []string, base config.ServerConfig, stdin io.Reader, stdo
 		users, err := svc.ListUsers(ctx)
 		return printResultOrErr(stdout, stderr, users, err)
 
+	case "set-email":
+		return execAdminSetEmail(ctx, fsFlags.Args(), common, stdout, stderr)
+
 	case "disable", "enable", "reset-password", "delete":
 		if fsFlags.NArg() != 1 {
 			_, _ = fmt.Fprintf(stderr, "usage: longmorse admin user %s <username>\n", sub) //nolint:errcheck // CLI stderr
@@ -194,6 +198,20 @@ func runAdminUser(args []string, base config.ServerConfig, stdin io.Reader, stdo
 		_, _ = fmt.Fprintf(stderr, "unknown admin user subcommand %q\n", sub) //nolint:errcheck // CLI stderr
 		return exitUsage
 	}
+}
+
+func execAdminSetEmail(ctx context.Context, args []string, common *adminCommonFlags, stdout, stderr io.Writer) int {
+	if len(args) != 2 {
+		_, _ = fmt.Fprintln(stderr, "usage: longmorse admin user set-email <username> <email>") //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+	svc, cleanup, code := openAdminService(ctx, common, stderr)
+	if code != exitOK {
+		return code
+	}
+	defer cleanup()
+	u, err := svc.SetUserEmail(ctx, args[0], args[1])
+	return printResultOrErr(stdout, stderr, u, err)
 }
 
 func execAdminUserTarget(ctx context.Context, sub, username string, yes bool, common *adminCommonFlags, stdin io.Reader, stdout, stderr io.Writer) int {

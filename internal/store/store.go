@@ -132,6 +132,7 @@ type UserStore interface {
 	GetUserByID(ctx context.Context, userID string) (User, error)
 	ListUsers(ctx context.Context) ([]User, error)
 	SetUserStatus(ctx context.Context, userID, status string) error
+	SetUserEmail(ctx context.Context, userID, email string) error
 	UpdateLocalPassword(ctx context.Context, userID string, passwordHash PasswordHash) error
 	DeleteUserAndEnqueueCleanup(ctx context.Context, userID string, cleanupPluginIDs []string, now time.Time) ([]CleanupJob, error)
 }

@@ -34,6 +34,7 @@ func (s *Server) adminAPIRoutes() []adminRoute {
 		{pattern: "POST /admin/api/users/{username}/enable", op: admin.OpEnableUser, handler: s.handleAdminEnableUser},
 		{pattern: "DELETE /admin/api/users/{username}", op: admin.OpDeleteUser, handler: s.handleAdminDeleteUser},
 		{pattern: "POST /admin/api/users/{username}/reset-password", op: admin.OpResetPassword, handler: s.handleAdminResetPassword},
+		{pattern: "POST /admin/api/users/{username}/set-email", op: admin.OpSetUserEmail, handler: s.handleAdminSetUserEmail},
 		{pattern: "GET /admin/api/grants", op: admin.OpListGrants, handler: s.handleAdminListGrants},
 		{pattern: "POST /admin/api/grants", op: admin.OpAddGrant, handler: s.handleAdminAddGrant},
 		{pattern: "DELETE /admin/api/grants/{pluginId}/{username}", op: admin.OpRevokeGrant, handler: s.handleAdminRevokeGrant},
@@ -141,6 +142,10 @@ type adminCreateUserRequest struct {
 
 type adminResetPasswordRequest struct {
 	Password string `json:"password"`
+}
+
+type adminSetEmailRequest struct {
+	Email string `json:"email"`
 }
 
 type adminAddGrantRequest struct {
@@ -255,6 +260,25 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 	return writeJSON(w, http.StatusOK, map[string]any{
 		"user":           user,
 		"sessionCleared": selfCleared,
+	})
+}
+
+func (s *Server) handleAdminSetUserEmail(w http.ResponseWriter, r *http.Request) error {
+	principal, err := s.prepareAdminMutate(w, r, true, true)
+	if err != nil {
+		return err
+	}
+	var req adminSetEmailRequest
+	if err := decodeJSONBody(w, r, config.MaxAdminBodyBytes, &req); err != nil {
+		return err
+	}
+	user, err := s.admin.SetUserEmail(r.Context(), r.PathValue("username"), req.Email)
+	if err != nil {
+		return err
+	}
+	s.auditAdminAction(r, admin.OpSetUserEmail, principal, "targetUserId", user.UserID, "targetUsername", user.Username, "cleared", user.Email == "")
+	return writeJSON(w, http.StatusOK, map[string]any{
+		"user": user,
 	})
 }
 

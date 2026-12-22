@@ -224,6 +224,15 @@ export class AdminApiClient {
     );
   }
 
+  async setUserEmail(username: string, email: string): Promise<AdminUser> {
+    const res = await this.request<{ user: AdminUser }>(
+      "POST",
+      `/admin/api/users/${encodeURIComponent(username)}/set-email`,
+      { email },
+    );
+    return res.user;
+  }
+
   async listGrants(user?: string, plugin?: string): Promise<AdminPluginGrant[]> {
     const params = new URLSearchParams();
     if (user?.trim()) params.set("user", user.trim());
