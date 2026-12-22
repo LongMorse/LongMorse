@@ -390,7 +390,9 @@ All changes follow [Engineering Standards & Testing Strategy](./engineering-stan
 #### 9. `docs/self-hosting/deployment.md` (Modify) & `docs/user/guide.md` (Modify)
 *   **Type / Scope:** Operator & User Documentation
 *   **Proposed Changes:**
-    *   `docs/self-hosting/deployment.md`: document `LONGMORSE_REGISTRATION_ENABLED`, `LONGMORSE_PUBLIC_ORIGIN`, `LONGMORSE_SMTP_FROM`, `LONGMORSE_SMTP_HOST`, `LONGMORSE_SMTP_PORT`, `LONGMORSE_SMTP_USER`, and `LONGMORSE_SMTP_PASSWORD` in the configuration table and note that registration stays disabled by default.
+    *   `docs/self-hosting/deployment.md`:
+        *   Add `LONGMORSE_REGISTRATION_ENABLED`, `LONGMORSE_PUBLIC_ORIGIN`, `LONGMORSE_SMTP_FROM`, `LONGMORSE_SMTP_HOST`, `LONGMORSE_SMTP_PORT`, `LONGMORSE_SMTP_USER`, and `LONGMORSE_SMTP_PASSWORD` to the **Configuration Flags & Environment Variables** table and note that registration stays disabled by default (requiring no SMTP setup when off).
+        *   Add an **Open Self-Registration & SMTP Setup** section with step-by-step instructions covering: enabling `LONGMORSE_REGISTRATION_ENABLED=true`, setting `LONGMORSE_PUBLIC_ORIGIN` (no trailing `/` or path) and `LONGMORSE_SMTP_FROM`, configuring SMTP delivery (opportunistic STARTTLS on port `587`, implicit TLS on port `465`, and loopback relay on `localhost`), providing optional `LONGMORSE_SMTP_USER`/`LONGMORSE_SMTP_PASSWORD` via environment/env-file rather than CLI flags, startup validation behavior (`exitUsage` = `2` on missing/invalid settings), confirming registration endpoints and Account & Sync UI appear after restart, and rolling back cleanly by setting `LONGMORSE_REGISTRATION_ENABLED=false`.
     *   `docs/user/guide.md`: document creating an account (clicking the link or pasting the verification token) and recovering a forgotten password under **Account & Sync**.
 
 ### Verification Plan
