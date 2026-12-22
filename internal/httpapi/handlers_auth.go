@@ -166,7 +166,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	if s.logger != nil {
-		s.logger.Audit("auth_password_change", "userId", principal.UserID)
+		s.logger.Audit("auth_password_change", "userId", principal.UserID, "username", principal.Username)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil

@@ -99,7 +99,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if s.logger != nil {
-		s.logger.Audit("auth_register_pending", "userId", user.UserID, "resend", isResend, "ip", ip)
+		s.logger.Audit("auth_register_pending", "userId", user.UserID, "username", user.Username, "resend", isResend, "ip", ip)
 	}
 	return writeJSON(w, http.StatusAccepted, map[string]string{"status": "verification_sent"})
 }
