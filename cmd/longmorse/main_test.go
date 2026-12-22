@@ -120,3 +120,13 @@ func TestCLIMainAdminAndBackup(t *testing.T) {
 		t.Fatalf("db backup stdout code=%d len=%d err=%s", code, out.Len(), errBuf.String())
 	}
 }
+
+func TestServeRegistrationValidation(t *testing.T) {
+	t.Setenv("LONGMORSE_REGISTRATION_ENABLED", "true")
+	t.Setenv("LONGMORSE_PUBLIC_ORIGIN", "")
+	t.Setenv("LONGMORSE_SMTP_FROM", "")
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"serve"}, strings.NewReader(""), &out, &errBuf); code != exitUsage {
+		t.Fatalf("expected exitUsage (%d) when registration enabled without origin/from, got %d (%s)", exitUsage, code, errBuf.String())
+	}
+}

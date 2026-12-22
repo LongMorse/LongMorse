@@ -558,6 +558,9 @@ export class LongMorseApp {
   private pendingOutboxCount = 0;
   private principal: { userId: string; username: string; role: string } | null =
     null;
+  private registrationEnabled = false;
+  private pendingAuthToken: { mode: "verify" | "reset"; token: string } | null =
+    null;
 
   private readonly playerView: PlayerView;
   private readonly navDrawer: NavDrawerController;
@@ -697,6 +700,14 @@ export class LongMorseApp {
         onLogin: (u, p) => this.handleLogin(u, p),
         onLogout: () => this.handleLogout(),
         onChangePassword: (c, n) => this.handleChangePassword(c, n),
+        onRegister: (u, p, e) => this.handleRegister(u, p, e),
+        onVerifyEmail: (tok) => this.handleVerifyEmail(tok),
+        onRequestPasswordReset: (id) => this.handleRequestPasswordReset(id),
+        onConfirmPasswordReset: (tok, pw) => this.handleConfirmPasswordReset(tok, pw),
+        onClearPendingAuthToken: () => {
+          this.pendingAuthToken = null;
+          this.refreshOpenDrawers();
+        },
         onSyncNow: () => this.syncNow(true),
       },
     );
@@ -997,11 +1008,35 @@ export class LongMorseApp {
       }
     });
 
+    this.captureAuthLinkToken();
     await this.refreshBootstrapAndSync();
     await this.loadActiveThreadDocument(null, undefined, {
       allowRemoteFetch: true,
       requireInLibrary: true,
     });
+    if (this.pendingAuthToken) {
+      await this.openNavDrawer("account");
+    }
+  }
+
+  private captureAuthLinkToken(): void {
+    if (typeof window === "undefined" || !window.location?.search) return;
+    const params = new URLSearchParams(window.location.search);
+    const verifyTok = params.get("verify")?.trim();
+    const resetTok = params.get("reset")?.trim();
+    if (!verifyTok && !resetTok) return;
+    this.pendingAuthToken = verifyTok
+      ? { mode: "verify", token: verifyTok }
+      : { mode: "reset", token: resetTok! };
+    try {
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.hash,
+      );
+    } catch {
+      // Ignore history restriction errors.
+    }
   }
 
   setServiceWorkerStatus(label: string): void {
@@ -1273,6 +1308,7 @@ export class LongMorseApp {
   private async refreshBootstrapAndSync(): Promise<void> {
     try {
       const boot = await this.http.getBootstrap();
+      this.registrationEnabled = Boolean(boot.registrationEnabled);
       const merged = await this.idb.mergePluginMetadata(boot.allowedPlugins);
       this.pluginMetaRecords = merged;
       this.plugins = merged.map((m) => ({
@@ -3065,6 +3101,8 @@ export class LongMorseApp {
         principal: this.principal,
         online: this.isOnline(),
         pendingOutboxCount: outbox.length,
+        registrationEnabled: this.registrationEnabled,
+        pendingAuthToken: this.pendingAuthToken,
         coreHelp: this.getActiveCoreHelp(),
         pluginHelp: this.getAuthorizedPluginHelp(),
       },
@@ -3120,6 +3158,8 @@ export class LongMorseApp {
       principal: this.principal,
       online: this.isOnline(),
       pendingOutboxCount: this.pendingOutboxCount,
+      registrationEnabled: this.registrationEnabled,
+      pendingAuthToken: this.pendingAuthToken,
       coreHelp: this.getActiveCoreHelp(),
       pluginHelp: this.getAuthorizedPluginHelp(),
     });
@@ -3745,16 +3785,51 @@ export class LongMorseApp {
     this.refreshOpenDrawers();
   }
 
-  private async handleLogin(
-    username: string,
-    password: string,
-  ): Promise<void> {
-    this.principal = await this.http.login(username, password);
-    this.sessionMeta = { lastSignedInUser: this.principal };
+  private async completeSignIn(principal: {
+    userId: string;
+    username: string;
+    role: string;
+  }): Promise<void> {
+    this.principal = principal;
+    this.sessionMeta = { lastSignedInUser: principal };
     await this.idb.saveSessionMeta(this.sessionMeta);
     this.playerView.showAuthBanner(null);
     await this.syncNow();
     await this.openNavDrawer("account");
+  }
+
+  private async handleLogin(
+    username: string,
+    password: string,
+  ): Promise<void> {
+    const principal = await this.http.login(username, password);
+    await this.completeSignIn(principal);
+  }
+
+  private async handleRegister(
+    username: string,
+    password: string,
+    email: string,
+  ): Promise<void> {
+    await this.http.registerAccount(username, password, email);
+  }
+
+  private async handleVerifyEmail(token: string): Promise<void> {
+    const principal = await this.http.verifyEmail(token);
+    this.pendingAuthToken = null;
+    await this.completeSignIn(principal);
+  }
+
+  private async handleRequestPasswordReset(identifier: string): Promise<void> {
+    await this.http.requestPasswordReset(identifier);
+  }
+
+  private async handleConfirmPasswordReset(
+    token: string,
+    newPassword: string,
+  ): Promise<void> {
+    await this.http.confirmPasswordReset(token, newPassword);
+    this.pendingAuthToken = null;
   }
 
   private async handleLogout(): Promise<void> {

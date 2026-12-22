@@ -25,7 +25,7 @@ Open the navigation menu (**&#9776;** button in the top bar) to access:
 *   **Sources:**
     *   **Available Sources:** Browse, filter, or search server-configured Sources, expand duplicate-edition groups to compare editions, and choose **Add** to add a Work to your Library (or **Open** if already added).
     *   **Import local document:** Pick a file from your device (for example `.txt`, `.md`, or `.epub`, depending on the installed Sources). Local imports stay strictly on your device and are never uploaded when syncing.
-*   **Account & Sync:** Sign in, update your password (12 to 128 characters), or trigger **Sync now** for your remote threads and settings.
+*   **Account & Sync:** Sign in, create an account (when enabled on the server), recover a forgotten password, update your password (12 to 128 characters), or trigger **Sync now** for your remote threads and settings. When creating an account or resetting a password, click the link in the email or paste the verification token directly into **Account & Sync** (especially helpful when using an installed app).
 *   **Help & About:** View app and Source help information.
 *   **Admin:** Button at the bottom of the navigation menus is visible only to administrator accounts.
 

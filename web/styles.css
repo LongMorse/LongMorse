@@ -1281,3 +1281,39 @@ input[type="checkbox"] {
   margin-bottom: 0.4rem;
 }
 
+.auth-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+}
+
+.auth-mode-tabs button {
+  min-height: 44px;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.auth-mode-tabs button[aria-selected="true"] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.auth-status-msg {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--accent);
+  background: rgba(128, 128, 128, 0.08);
+  margin-bottom: 0.75rem;
+}
+
+.auth-error-msg {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--danger);
+  background: rgba(128, 128, 128, 0.08);
+  margin-bottom: 0.75rem;
+}
+

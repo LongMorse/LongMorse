@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"net/mail"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +26,23 @@ func NormalizeUsername(raw string) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	if !usernameRe.MatchString(norm) {
 		return "", apperr.InvalidInput("invalid_username", "username must be 3-64 characters matching [a-z0-9._-]")
+	}
+	return norm, nil
+}
+
+// NormalizeEmail trims, lowercases, and validates a bare email address.
+func NormalizeEmail(raw string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "" || len(norm) > config.MaxEmailBytes || strings.ContainsAny(norm, "\r\n") {
+		return "", apperr.InvalidInput("invalid_email", "please enter a valid email address")
+	}
+	addr, err := mail.ParseAddress(norm)
+	if err != nil || addr.Name != "" || addr.Address != norm {
+		return "", apperr.InvalidInput("invalid_email", "please enter a valid email address")
+	}
+	at := strings.LastIndexByte(norm, '@')
+	if at <= 0 || at == len(norm)-1 || !strings.Contains(norm[at+1:], ".") {
+		return "", apperr.InvalidInput("invalid_email", "please enter a valid email address")
 	}
 	return norm, nil
 }

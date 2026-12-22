@@ -1,3 +1,4 @@
+import { HttpStatusError } from "../adapters/http_client.js";
 import {
   getSupportedLocalExtensions,
   resolvePluginsForFile,
@@ -263,6 +264,18 @@ export interface NavDrawerCallbacks {
     currentPassword: string,
     newPassword: string,
   ) => Promise<void>;
+  onRegister?: (
+    username: string,
+    password: string,
+    email: string,
+  ) => Promise<void>;
+  onVerifyEmail?: (token: string) => Promise<void>;
+  onRequestPasswordReset?: (identifier: string) => Promise<void>;
+  onConfirmPasswordReset?: (
+    token: string,
+    newPassword: string,
+  ) => Promise<void>;
+  onClearPendingAuthToken?: () => void;
   onSyncNow: () => Promise<void>;
 }
 
@@ -272,6 +285,11 @@ export interface PluginHelpEntry {
   doc: HelpDocument;
 }
 
+export interface PendingAuthLinkToken {
+  mode: "verify" | "reset";
+  token: string;
+}
+
 export interface NavDrawerState {
   plugins: readonly BootstrapPlugin[];
   catalogNodes: readonly CatalogNodeRecord[];
@@ -279,8 +297,33 @@ export interface NavDrawerState {
   principal: { userId: string; username: string; role: string } | null;
   online: boolean;
   pendingOutboxCount: number;
+  registrationEnabled?: boolean;
+  pendingAuthToken?: PendingAuthLinkToken | null;
   coreHelp?: HelpDocument | null;
   pluginHelp?: readonly PluginHelpEntry[];
+}
+
+type AuthFormMode =
+  | "signin"
+  | "register"
+  | "verify_paste"
+  | "forgot"
+  | "reset_paste";
+
+export function extractAuthToken(raw: string, paramName: "verify" | "reset"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    if (trimmed.includes("://") || trimmed.startsWith("/?") || trimmed.startsWith("?")) {
+      const parsed = new URL(trimmed, "https://longmorse.local");
+      const fromParam = parsed.searchParams.get(paramName);
+      if (fromParam) return fromParam.trim();
+    }
+  } catch {
+    // Fall back to treating input as a raw token.
+  }
+  const match = new RegExp(`[?&]${paramName}=([^&#\\s]+)`).exec(trimmed);
+  return match?.[1] ? decodeURIComponent(match[1]).trim() : trimmed;
 }
 
 export class NavDrawerController {
@@ -299,6 +342,9 @@ export class NavDrawerController {
   private readonly browseControls: SourceBrowseControls;
   private collisionFile: { file: File; candidates: BootstrapPlugin[] } | null = null;
   private locale: AppLocale = getLocale("en");
+  private authMode: AuthFormMode = "signin";
+  private authStatusMsg: string | null = null;
+  private authErrorMsg: string | null = null;
 
   constructor(
     private readonly el: NavDrawerElements,
@@ -1253,6 +1299,11 @@ export class NavDrawerController {
       : `Status: ${st.online ? "Online" : "Offline"} · Pending sync operations: ${st.pendingOutboxCount}`;
     panel.appendChild(syncInfo);
 
+    if (st.pendingAuthToken) {
+      this.renderPendingAuthLink(doc, panel, st, st.pendingAuthToken, isEs);
+      return;
+    }
+
     if (st.principal) {
       const who = doc.createElement("p");
       who.textContent = isEs
@@ -1317,6 +1368,81 @@ export class NavDrawerController {
       return;
     }
 
+    const regEnabled = Boolean(st.registrationEnabled);
+    if (!regEnabled) {
+      this.authMode = "signin";
+    }
+
+    if (regEnabled) {
+      const tabs = doc.createElement("div");
+      tabs.className = "auth-mode-tabs";
+      tabs.setAttribute("role", "tablist");
+      const defs: Array<{ mode: AuthFormMode; label: string; active: boolean }> = [
+        {
+          mode: "signin",
+          label: this.locale.staticText["auth-signin-btn"] ?? "Sign in",
+          active: this.authMode === "signin",
+        },
+        {
+          mode: "register",
+          label: isEs ? "Crear cuenta" : "Create account",
+          active: this.authMode === "register" || this.authMode === "verify_paste",
+        },
+        {
+          mode: "forgot",
+          label: isEs ? "Olvidé mi contraseña" : "Forgot password",
+          active: this.authMode === "forgot" || this.authMode === "reset_paste",
+        },
+      ];
+      for (const d of defs) {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-selected", String(d.active));
+        b.textContent = d.label;
+        b.addEventListener("click", () => {
+          this.authMode = d.mode;
+          this.authStatusMsg = null;
+          this.authErrorMsg = null;
+          this.renderActiveSection();
+        });
+        tabs.appendChild(b);
+      }
+      panel.appendChild(tabs);
+    }
+
+    if (this.authStatusMsg) {
+      const msg = doc.createElement("p");
+      msg.className = "auth-status-msg";
+      msg.setAttribute("role", "status");
+      msg.textContent = this.authStatusMsg;
+      panel.appendChild(msg);
+    }
+    if (this.authErrorMsg) {
+      const errEl = doc.createElement("p");
+      errEl.className = "auth-error-msg";
+      errEl.setAttribute("role", "alert");
+      errEl.textContent = this.authErrorMsg;
+      panel.appendChild(errEl);
+    }
+
+    if (this.authMode === "register" && regEnabled) {
+      this.renderRegisterForm(doc, panel, isEs);
+      return;
+    }
+    if (this.authMode === "verify_paste" && regEnabled) {
+      this.renderVerifyPasteForm(doc, panel, isEs);
+      return;
+    }
+    if (this.authMode === "forgot" && regEnabled) {
+      this.renderForgotForm(doc, panel, isEs);
+      return;
+    }
+    if (this.authMode === "reset_paste" && regEnabled) {
+      this.renderResetPasteForm(doc, panel, isEs);
+      return;
+    }
+
     const form = doc.createElement("form");
     form.className = "card-list";
 
@@ -1352,9 +1478,342 @@ export class NavDrawerController {
     form.append(uRow, pRow, submit);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      void this.cb.onLogin(uInput.value.trim(), pInput.value);
+      this.authErrorMsg = null;
+      this.authStatusMsg = null;
+      void this.cb.onLogin(uInput.value.trim(), pInput.value).catch((err: unknown) => {
+        if (err instanceof HttpStatusError && err.status === 403 && err.code === "email_not_verified") {
+          this.authErrorMsg = isEs
+            ? "Verifica tu correo antes de iniciar sesión. Pega tu token o vuelve a enviar Crear cuenta con el mismo usuario y correo para reenviarlo (se conserva tu contraseña original)."
+            : "Please verify your email before signing in. Paste your token or re-submit Create account with the same username and email to resend (your original password is kept).";
+        } else {
+          this.authErrorMsg = err instanceof Error ? err.message : String(err);
+        }
+        this.renderActiveSection();
+      });
     });
     panel.appendChild(form);
+  }
+
+  private renderPendingAuthLink(
+    doc: Document,
+    panel: HTMLElement,
+    st: NavDrawerState,
+    pending: PendingAuthLinkToken,
+    isEs: boolean,
+  ): void {
+    if (this.authErrorMsg) {
+      const errEl = doc.createElement("p");
+      errEl.className = "auth-error-msg";
+      errEl.setAttribute("role", "alert");
+      errEl.textContent = this.authErrorMsg;
+      panel.appendChild(errEl);
+    }
+
+    if (pending.mode === "verify") {
+      const p = doc.createElement("p");
+      p.textContent = isEs
+        ? "Confirma tu dirección de correo electrónico para activar tu cuenta."
+        : "Confirm your email address to activate your account.";
+      panel.appendChild(p);
+      if (st.principal) {
+        const notice = doc.createElement("p");
+        notice.className = "auth-status-msg";
+        notice.textContent = isEs
+          ? `Sesión activa como ${st.principal.username}. Confirmar cambiará la cuenta activa.`
+          : `Currently signed in as ${st.principal.username}. Confirming will switch the active account.`;
+        panel.appendChild(notice);
+      }
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "primary-btn";
+      btn.textContent = isEs ? "Confirmar correo" : "Confirm email";
+      btn.addEventListener("click", () => {
+        if (!this.cb.onVerifyEmail) return;
+        this.authErrorMsg = null;
+        void this.cb.onVerifyEmail(pending.token).then(
+          () => {
+            this.authStatusMsg = null;
+            this.authMode = "signin";
+            this.cb.onClearPendingAuthToken?.();
+          },
+          (err: unknown) => {
+            this.authErrorMsg = this.formatTokenError(err, isEs);
+            this.renderActiveSection();
+          },
+        );
+      });
+      const cancel = doc.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = isEs ? "Cancelar" : "Cancel";
+      cancel.addEventListener("click", () => {
+        this.authErrorMsg = null;
+        this.cb.onClearPendingAuthToken?.();
+        this.renderActiveSection();
+      });
+      const row = doc.createElement("div");
+      row.className = "banner-actions";
+      row.append(btn, cancel);
+      panel.appendChild(row);
+      return;
+    }
+
+    const p = doc.createElement("p");
+    p.textContent = isEs
+      ? "Elige una nueva contraseña para tu cuenta."
+      : "Choose a new password for your account.";
+    panel.appendChild(p);
+
+    const form = doc.createElement("form");
+    form.className = "card-list";
+    const pwRow = doc.createElement("div");
+    pwRow.className = "field-row";
+    const pwLbl = doc.createElement("label");
+    pwLbl.htmlFor = "reset-link-password";
+    pwLbl.textContent = isEs ? "Nueva contraseña" : "New password";
+    const pwInput = doc.createElement("input");
+    pwInput.id = "reset-link-password";
+    pwInput.type = "password";
+    pwInput.autocomplete = "new-password";
+    pwInput.minLength = 12;
+    pwInput.required = true;
+    pwRow.append(pwLbl, pwInput);
+
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "primary-btn";
+    submit.textContent = isEs ? "Restablecer contraseña" : "Reset password";
+    form.append(pwRow, submit);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!this.cb.onConfirmPasswordReset) return;
+      this.authErrorMsg = null;
+      void this.cb.onConfirmPasswordReset(pending.token, pwInput.value).then(
+        () => {
+          this.authMode = "signin";
+          this.authStatusMsg = isEs
+            ? "Contraseña actualizada. Inicia sesión con tu nueva contraseña."
+            : "Password updated. Sign in with your new password.";
+          this.cb.onClearPendingAuthToken?.();
+          this.renderActiveSection();
+        },
+        (err: unknown) => {
+          this.authErrorMsg = this.formatTokenError(err, isEs);
+          this.renderActiveSection();
+        },
+      );
+    });
+    panel.appendChild(form);
+  }
+
+  private renderRegisterForm(doc: Document, panel: HTMLElement, isEs: boolean): void {
+    const form = doc.createElement("form");
+    form.className = "card-list";
+
+    const uRow = doc.createElement("div");
+    uRow.className = "field-row";
+    const uLbl = doc.createElement("label");
+    uLbl.htmlFor = "reg-username";
+    uLbl.textContent = isEs ? "Usuario" : "Username";
+    const uInput = doc.createElement("input");
+    uInput.id = "reg-username";
+    uInput.type = "text";
+    uInput.autocomplete = "username";
+    uInput.required = true;
+    uRow.append(uLbl, uInput);
+
+    const eRow = doc.createElement("div");
+    eRow.className = "field-row";
+    const eLbl = doc.createElement("label");
+    eLbl.htmlFor = "reg-email";
+    eLbl.textContent = isEs ? "Correo electrónico" : "Email";
+    const eInput = doc.createElement("input");
+    eInput.id = "reg-email";
+    eInput.type = "email";
+    eInput.autocomplete = "email";
+    eInput.required = true;
+    eRow.append(eLbl, eInput);
+
+    const pRow = doc.createElement("div");
+    pRow.className = "field-row";
+    const pLbl = doc.createElement("label");
+    pLbl.htmlFor = "reg-password";
+    pLbl.textContent = isEs ? "Contraseña (mín. 12 caracteres)" : "Password (min 12 characters)";
+    const pInput = doc.createElement("input");
+    pInput.id = "reg-password";
+    pInput.type = "password";
+    pInput.autocomplete = "new-password";
+    pInput.minLength = 12;
+    pInput.required = true;
+    pRow.append(pLbl, pInput);
+
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "primary-btn";
+    submit.textContent = isEs ? "Crear cuenta" : "Create account";
+
+    form.append(uRow, eRow, pRow, submit);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!this.cb.onRegister) return;
+      this.authErrorMsg = null;
+      this.authStatusMsg = null;
+      void this.cb.onRegister(uInput.value.trim(), pInput.value, eInput.value.trim()).then(
+        () => {
+          this.authMode = "verify_paste";
+          this.authStatusMsg = isEs
+            ? "Revisa tu correo. Haz clic en el enlace o pega el token abajo para verificar tu cuenta."
+            : "Check your email. Click the link or paste your verification token below.";
+          this.renderActiveSection();
+        },
+        (err: unknown) => {
+          this.authErrorMsg = err instanceof Error ? err.message : String(err);
+          this.renderActiveSection();
+        },
+      );
+    });
+    panel.appendChild(form);
+  }
+
+  private renderVerifyPasteForm(doc: Document, panel: HTMLElement, isEs: boolean): void {
+    const form = doc.createElement("form");
+    form.className = "card-list";
+    const tRow = doc.createElement("div");
+    tRow.className = "field-row";
+    const tLbl = doc.createElement("label");
+    tLbl.htmlFor = "verify-token-input";
+    tLbl.textContent = isEs ? "Token de verificación" : "Verification token";
+    const tInput = doc.createElement("input");
+    tInput.id = "verify-token-input";
+    tInput.type = "text";
+    tInput.required = true;
+    tRow.append(tLbl, tInput);
+
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "primary-btn";
+    submit.textContent = isEs ? "Verificar correo" : "Verify email";
+    form.append(tRow, submit);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!this.cb.onVerifyEmail) return;
+      const token = extractAuthToken(tInput.value, "verify");
+      this.authErrorMsg = null;
+      void this.cb.onVerifyEmail(token).then(
+        () => {
+          this.authStatusMsg = null;
+          this.authMode = "signin";
+        },
+        (err: unknown) => {
+          this.authErrorMsg = this.formatTokenError(err, isEs);
+          this.renderActiveSection();
+        },
+      );
+    });
+    panel.appendChild(form);
+  }
+
+  private renderForgotForm(doc: Document, panel: HTMLElement, isEs: boolean): void {
+    const form = doc.createElement("form");
+    form.className = "card-list";
+    const iRow = doc.createElement("div");
+    iRow.className = "field-row";
+    const iLbl = doc.createElement("label");
+    iLbl.htmlFor = "forgot-identifier";
+    iLbl.textContent = isEs ? "Usuario o correo electrónico" : "Username or email";
+    const iInput = doc.createElement("input");
+    iInput.id = "forgot-identifier";
+    iInput.type = "text";
+    iInput.required = true;
+    iRow.append(iLbl, iInput);
+
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "primary-btn";
+    submit.textContent = isEs ? "Enviar enlace de restablecimiento" : "Send reset email";
+    form.append(iRow, submit);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!this.cb.onRequestPasswordReset) return;
+      this.authErrorMsg = null;
+      this.authStatusMsg = null;
+      void this.cb.onRequestPasswordReset(iInput.value.trim()).then(
+        () => {
+          this.authMode = "reset_paste";
+          this.authStatusMsg = isEs
+            ? "Revisa tu correo. Haz clic en el enlace o pega el token abajo para elegir una nueva contraseña."
+            : "Check your email. Click the link or paste the token below to set a new password.";
+          this.renderActiveSection();
+        },
+        (err: unknown) => {
+          this.authErrorMsg = err instanceof Error ? err.message : String(err);
+          this.renderActiveSection();
+        },
+      );
+    });
+    panel.appendChild(form);
+  }
+
+  private renderResetPasteForm(doc: Document, panel: HTMLElement, isEs: boolean): void {
+    const form = doc.createElement("form");
+    form.className = "card-list";
+    const tRow = doc.createElement("div");
+    tRow.className = "field-row";
+    const tLbl = doc.createElement("label");
+    tLbl.htmlFor = "reset-token-input";
+    tLbl.textContent = isEs ? "Token de restablecimiento" : "Reset token";
+    const tInput = doc.createElement("input");
+    tInput.id = "reset-token-input";
+    tInput.type = "text";
+    tInput.required = true;
+    tRow.append(tLbl, tInput);
+
+    const pRow = doc.createElement("div");
+    pRow.className = "field-row";
+    const pLbl = doc.createElement("label");
+    pLbl.htmlFor = "reset-new-password";
+    pLbl.textContent = isEs ? "Nueva contraseña (mín. 12 caracteres)" : "New password (min 12 characters)";
+    const pInput = doc.createElement("input");
+    pInput.id = "reset-new-password";
+    pInput.type = "password";
+    pInput.autocomplete = "new-password";
+    pInput.minLength = 12;
+    pInput.required = true;
+    pRow.append(pLbl, pInput);
+
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "primary-btn";
+    submit.textContent = isEs ? "Restablecer contraseña" : "Reset password";
+    form.append(tRow, pRow, submit);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!this.cb.onConfirmPasswordReset) return;
+      const token = extractAuthToken(tInput.value, "reset");
+      this.authErrorMsg = null;
+      void this.cb.onConfirmPasswordReset(token, pInput.value).then(
+        () => {
+          this.authMode = "signin";
+          this.authStatusMsg = isEs
+            ? "Contraseña actualizada. Inicia sesión con tu nueva contraseña."
+            : "Password updated. Sign in with your new password.";
+          this.renderActiveSection();
+        },
+        (err: unknown) => {
+          this.authErrorMsg = this.formatTokenError(err, isEs);
+          this.renderActiveSection();
+        },
+      );
+    });
+    panel.appendChild(form);
+  }
+
+  private formatTokenError(err: unknown, isEs: boolean): string {
+    if (err instanceof HttpStatusError && err.code === "invalid_or_expired_token") {
+      return isEs
+        ? "Token inválido o caducado. Si ya verificaste mediante el enlace del correo, inicia sesión con tu usuario y contraseña."
+        : "Invalid or expired token. If you already verified via the email link, sign in with your username and password.";
+    }
+    return err instanceof Error ? err.message : String(err);
   }
 
   private renderAbout(

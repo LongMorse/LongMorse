@@ -24,6 +24,7 @@ type bootstrapResponseDTO struct {
 	Authenticated        bool                 `json:"authenticated"`
 	Principal            *authz.Principal     `json:"principal"`
 	CoreDocSchemaVersion int                  `json:"coreDocSchemaVersion"`
+	RegistrationEnabled  bool                 `json:"registrationEnabled"`
 	AllowedPlugins       []bootstrapPluginDTO `json:"allowedPlugins"`
 }
 
@@ -66,6 +67,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) error {
 		Authenticated:        authenticated,
 		Principal:            principalPtr,
 		CoreDocSchemaVersion: config.CoreDocSchemaVersion,
+		RegistrationEnabled:  s.registrationEnabled,
 		AllowedPlugins:       allowed,
 	})
 }

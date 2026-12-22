@@ -18,6 +18,7 @@ export interface BootstrapPayload {
   authenticated: boolean;
   principal: { userId: string; username: string; role: string } | null;
   coreDocSchemaVersion: number;
+  registrationEnabled?: boolean;
   allowedPlugins: BootstrapPlugin[];
 }
 
@@ -250,6 +251,45 @@ export class LongMorseHttpClient {
   ): Promise<void> {
     await this.request("POST", "/auth/password", {
       body: { currentPassword, newPassword },
+    });
+  }
+
+  async registerAccount(
+    username: string,
+    password: string,
+    email: string,
+  ): Promise<{ status: string }> {
+    const resp = await this.request("POST", "/auth/register", {
+      body: { username, password, email },
+    });
+    return (await resp.json()) as { status: string };
+  }
+
+  async verifyEmail(
+    token: string,
+  ): Promise<{ userId: string; username: string; role: string }> {
+    const resp = await this.request("POST", "/auth/verify-email", {
+      body: { token },
+    });
+    const data = (await resp.json()) as {
+      principal: { userId: string; username: string; role: string };
+    };
+    return data.principal;
+  }
+
+  async requestPasswordReset(identifier: string): Promise<{ status: string }> {
+    const resp = await this.request("POST", "/auth/password-reset/request", {
+      body: { identifier },
+    });
+    return (await resp.json()) as { status: string };
+  }
+
+  async confirmPasswordReset(
+    token: string,
+    newPassword: string,
+  ): Promise<void> {
+    await this.request("POST", "/auth/password-reset/confirm", {
+      body: { token, newPassword },
     });
   }
 

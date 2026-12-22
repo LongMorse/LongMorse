@@ -1,7 +1,7 @@
 # Plan: Open Public Self-Registration & Abuse Controls
 
 *   **Author:** Michael K Johnson
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-12-21
 *   **Related Design Docs:** [LongMorse Initial Technical Design Document](../designs/longmorse-initial-design.md), [In-App Help & Plugin Documentation](../designs/help-and-documentation.md), [Self-Service Email Address Updates](../designs/self-service-email-update.md)
 *   **Related Plans:** [Repository Bootstrap & Deployment Plan](./repo-bootstrap.md), [Engineering Standards & Testing Strategy](./engineering-standards.md), [Google OAuth2 / OIDC Sign-In](./google-oauth.md)

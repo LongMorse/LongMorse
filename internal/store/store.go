@@ -5,28 +5,42 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
-// User roles, account statuses, and auth identity providers.
+// Sentinel errors returned by RegistrationStore operations.
+var (
+	ErrEmailTaken             = errors.New("email address is already registered")
+	ErrPendingResent          = errors.New("pending registration verification email resent")
+	ErrPendingResendThrottled = errors.New("pending registration resend throttled")
+)
+
+// User roles, account statuses, auth identity providers, and email token purposes.
 const (
 	RoleUser  = "user"
 	RoleAdmin = "admin"
 
 	StatusActive   = "active"
 	StatusDisabled = "disabled"
+	StatusPending  = "pending"
 
 	ProviderLocal = "local"
+
+	TokenPurposeVerifyEmail   = "verify_email"
+	TokenPurposePasswordReset = "password_reset"
 )
 
 // User represents a persisted LongMorse account.
 type User struct {
-	UserID    string    `json:"userId"`
-	Username  string    `json:"username"`
-	Role      string    `json:"role"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	UserID          string     `json:"userId"`
+	Username        string     `json:"username"`
+	Role            string     `json:"role"`
+	Status          string     `json:"status"`
+	Email           string     `json:"email,omitempty"`
+	EmailVerifiedAt *time.Time `json:"emailVerifiedAt,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
 // UserWithAuth bundles a User with its local PasswordHash for login verification.
@@ -160,4 +174,16 @@ type CleanupOutboxStore interface {
 	MarkRetry(ctx context.Context, cleanupID int64, nextAttemptAt time.Time, lastError string) error
 	HasActiveLease(ctx context.Context, pluginID, userID string, now time.Time) (bool, error)
 	ListPending(ctx context.Context) ([]CleanupJob, error)
+}
+
+// RegistrationStore manages self-registration pending users, email verification
+// tokens, and password-reset tokens.
+type RegistrationStore interface {
+	CreatePendingLocalUser(ctx context.Context, username, email string, passwordHash PasswordHash, verifyTokenHash string, now, expiresAt time.Time, allowResend func() bool) (User, error)
+	DeletePendingUser(ctx context.Context, userID string) error
+	ConsumeVerifyEmailToken(ctx context.Context, tokenHash string, now time.Time) (User, error)
+	GetActiveUserByIdentifierWithEmail(ctx context.Context, identifier string) (User, error)
+	CreatePasswordResetToken(ctx context.Context, userID, tokenHash string, now, expiresAt time.Time) error
+	ConsumePasswordResetToken(ctx context.Context, tokenHash string, newHash PasswordHash, now time.Time) (User, error)
+	SweepPendingAndTokens(ctx context.Context, now, usedTokenCutoff time.Time) (usersDeleted, tokensDeleted int64, err error)
 }

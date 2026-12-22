@@ -88,6 +88,32 @@ CREATE INDEX idx_cleanup_outbox_due ON plugin_cleanup_outbox(next_attempt_at, lo
 CREATE INDEX idx_cleanup_outbox_plugin_user ON plugin_cleanup_outbox(plugin_id, user_id);
 `,
 	},
+	{
+		Version: 2,
+		Name:    "email_self_registration",
+		SQL: `
+ALTER TABLE users ADD COLUMN email TEXT;
+ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+
+CREATE UNIQUE INDEX idx_users_email_unique
+    ON users(email) WHERE email IS NOT NULL;
+CREATE INDEX idx_users_pending
+    ON users(user_id) WHERE status = 'pending';
+
+CREATE TABLE email_verification_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+);
+
+CREATE INDEX idx_email_tokens_user_purpose
+    ON email_verification_tokens(user_id, purpose);
+CREATE INDEX idx_email_tokens_expires
+    ON email_verification_tokens(expires_at);
+`,
+	},
 }
 
 // Migrations returns a defensive copy of all registered SQLite migrations.

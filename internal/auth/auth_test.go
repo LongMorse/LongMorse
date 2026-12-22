@@ -386,8 +386,8 @@ func TestAuthErrorAndEdgeBranches(t *testing.T) {
 
 	// SessionManager edge cases: no cookie, empty cookie, expired/invalid, disabled user.
 	fs := &fakeSessionStore{sessions: map[string]store.SessionPrincipal{
-		auth.HashSessionToken("disabled-tok"): {
-			SessionHash: auth.HashSessionToken("disabled-tok"),
+		auth.HashOpaqueToken("disabled-tok"): {
+			SessionHash: auth.HashOpaqueToken("disabled-tok"),
 			UserID:      "u-dis",
 			Status:      store.StatusDisabled,
 			ExpiresAt:   time.Now().Add(time.Hour),
@@ -416,7 +416,7 @@ func TestAuthErrorAndEdgeBranches(t *testing.T) {
 
 	// Concurrent session revocation between GetSession and ExtendSession yields unauthenticated, not ErrNotFound.
 	oldTok := "revoked-mid-extend"
-	oldHash := auth.HashSessionToken(oldTok)
+	oldHash := auth.HashOpaqueToken(oldTok)
 	fsErr := &revokeOnExtendStore{
 		fakeSessionStore: fakeSessionStore{
 			sessions: map[string]store.SessionPrincipal{
@@ -462,4 +462,31 @@ type revokeOnExtendStore struct {
 
 func (r *revokeOnExtendStore) ExtendSession(context.Context, string, time.Time) error {
 	return apperr.NotFound("session revoked")
+}
+
+func TestNormalizeEmail(t *testing.T) {
+	valid := map[string]string{
+		"  Alice@Example.COM  ": "alice@example.com",
+		"user+tag@sub.dom.org":  "user+tag@sub.dom.org",
+	}
+	for in, want := range valid {
+		got, err := auth.NormalizeEmail(in)
+		if err != nil || got != want {
+			t.Errorf("NormalizeEmail(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	invalid := []string{
+		"",
+		"   ",
+		"not-an-email",
+		"Alice <alice@example.com>",
+		"alice@localhost",
+		"alice@example.com\r\nBcc: evil@example.com",
+		string(make([]byte, 250)) + "@a.co",
+	}
+	for _, in := range invalid {
+		if _, err := auth.NormalizeEmail(in); err == nil {
+			t.Errorf("NormalizeEmail(%q) succeeded, expected error", in)
+		}
+	}
 }

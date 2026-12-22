@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LongMorse/LongMorse/internal/store"
 	"github.com/LongMorse/LongMorse/internal/store/sqlite"
 )
 
@@ -133,6 +134,7 @@ func TestMigrationsTablesIndexesAndPragmas(t *testing.T) {
 		"user_settings",
 		"listening_threads",
 		"plugin_cleanup_outbox",
+		"email_verification_tokens",
 	}
 	for _, tbl := range expectedTables {
 		if !sqliteMasterExists(t, st, "table", tbl) {
@@ -145,11 +147,124 @@ func TestMigrationsTablesIndexesAndPragmas(t *testing.T) {
 		"idx_listening_threads_user_deleted_updated",
 		"idx_cleanup_outbox_due",
 		"idx_cleanup_outbox_plugin_user",
+		"idx_users_email_unique",
+		"idx_users_pending",
+		"idx_email_tokens_user_purpose",
+		"idx_email_tokens_expires",
 	}
 	for _, idx := range expectedIndexes {
 		if !sqliteMasterExists(t, st, "index", idx) {
 			t.Fatalf("expected index %s to exist", idx)
 		}
+	}
+}
+
+// migrateToVersion applies only registered migrations with Version <= maxVersion.
+// Use this pattern for future v(N) -> v(N+1) upgrade tests.
+func migrateToVersion(t *testing.T, st *sqlite.Store, maxVersion int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.DB().ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version INTEGER PRIMARY KEY,
+	applied_at TEXT NOT NULL
+);`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, m := range sqlite.Migrations() {
+		if m.Version > maxVersion {
+			continue
+		}
+		if _, err := st.DB().ExecContext(ctx, m.SQL); err != nil {
+			t.Fatalf("apply migration %d (%s): %v", m.Version, m.Name, err)
+		}
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+			m.Version, "2026-12-01T00:00:00.000000000Z",
+		); err != nil {
+			t.Fatalf("record migration %d: %v", m.Version, err)
+		}
+	}
+}
+
+func TestMigrateV1ToV2PreservesExistingUsersAndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "upgrade.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	})
+
+	// 1. Seed a real v1 database with two pre-existing users (no email columns yet).
+	migrateToVersion(t, st, 1)
+	const ts = "2026-12-01T00:00:00.000000000Z"
+	for _, u := range []struct{ id, name, role string }{
+		{"u-admin", "admin", store.RoleAdmin},
+		{"u-alice", "alice", store.RoleUser},
+	} {
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO users (user_id, username, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			u.id, u.name, u.role, store.StatusActive, ts, ts,
+		); err != nil {
+			t.Fatalf("seed v1 user %s: %v", u.name, err)
+		}
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO auth_identities (id, user_id, provider, subject, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			"id-"+u.id, u.id, store.ProviderLocal, u.name, "legacy-hash-"+u.name, ts,
+		); err != nil {
+			t.Fatalf("seed v1 identity %s: %v", u.name, err)
+		}
+	}
+
+	// 2. Run Migrate to exercise the v1 -> v2 upgrade path, then confirm idempotency.
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate v1->v2: %v", err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate idempotent rerun: %v", err)
+	}
+
+	var maxVer, count int
+	if err := st.DB().QueryRowContext(ctx, `SELECT MAX(version), COUNT(1) FROM schema_migrations`).Scan(&maxVer, &count); err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	if maxVer != 2 || count != 2 {
+		t.Fatalf("schema_migrations max=%d count=%d, want 2/2", maxVer, count)
+	}
+
+	// 3. Pre-existing users remain readable with empty Email, nil EmailVerifiedAt, and preserved password hash.
+	ua, err := st.GetUserByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatalf("GetUserByUsername(admin): %v", err)
+	}
+	if ua.User.Email != "" || ua.User.EmailVerifiedAt != nil || ua.PasswordHash.Raw() != "legacy-hash-admin" {
+		t.Fatalf("unexpected migrated admin user: %+v hash=%q", ua.User, ua.PasswordHash.Raw())
+	}
+	users, err := st.ListUsers(ctx)
+	if err != nil || len(users) != 2 {
+		t.Fatalf("ListUsers after upgrade = (%d, %v), want (2, nil)", len(users), err)
+	}
+
+	// 4. Deleting a user cascades to email_verification_tokens.
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO email_verification_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)`,
+		"tok-cascade", "u-alice", store.TokenPurposeVerifyEmail, "2026-12-30T00:00:00.000000000Z",
+	); err != nil {
+		t.Fatalf("insert token: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `DELETE FROM users WHERE user_id = ?`, "u-alice"); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	var remaining int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(1) FROM email_verification_tokens WHERE token_hash = ?`, "tok-cascade").Scan(&remaining); err != nil {
+		t.Fatalf("count remaining tokens: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected ON DELETE CASCADE to remove token, found %d", remaining)
 	}
 }
 

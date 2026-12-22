@@ -175,6 +175,57 @@ Templates are provided at [nginx.conf](../../deploy/reverse-proxy/nginx.conf) an
 | `--trusted-proxies` | `LONGMORSE_TRUSTED_PROXIES` | `""` | Trusted reverse-proxy CIDRs |
 | `--insecure-dev-cookies` | `LONGMORSE_INSECURE_DEV_COOKIES` | `false` | Local HTTP development only |
 | `--max-active-threads` | `LONGMORSE_MAX_ACTIVE_THREADS` | `1000` | Active thread cap per user |
+| *(env only)* | `LONGMORSE_REGISTRATION_ENABLED` | `false` | Enables email-validated self-registration and password recovery |
+| *(env only)* | `LONGMORSE_PUBLIC_ORIGIN` | `""` | Public `http://` or `https://` origin (optional port, no path or trailing `/`); required when registration is enabled |
+| *(env only)* | `LONGMORSE_SMTP_FROM` | `""` | Sender RFC 5322 email address; required when registration is enabled |
+| *(env only)* | `LONGMORSE_SMTP_HOST` | `localhost` | Outbound SMTP hostname or IP |
+| *(env only)* | `LONGMORSE_SMTP_PORT` | `587` | Outbound SMTP port (`1..65535`; `465` uses implicit TLS) |
+| *(env only)* | `LONGMORSE_SMTP_USER` | `""` | Optional SMTP auth username (must be paired with password) |
+| *(env only)* | `LONGMORSE_SMTP_PASSWORD` | `""` | Optional SMTP auth password (redacted in logs; env-only, never a CLI flag) |
+
+When `LONGMORSE_REGISTRATION_ENABLED=false` (the default), no SMTP or public-origin configuration is required, `/auth/register`, `/auth/verify-email`, and `/auth/password-reset/*` return `404`, and the client hides registration and password-recovery controls.
+
+---
+
+## Open Self-Registration & SMTP Setup
+
+All registration and SMTP settings are **environment-variable only** (keeping `LONGMORSE_SMTP_PASSWORD` out of process listings such as `ps` and `/proc/<pid>/cmdline`). Put them in your container env-file or `systemd` `EnvironmentFile=` rather than passing secrets on the command line.
+
+1. **Enable registration and set required identity values:**
+   ```sh
+   LONGMORSE_REGISTRATION_ENABLED=true
+   LONGMORSE_PUBLIC_ORIGIN=https://longmorse.example.com
+   LONGMORSE_SMTP_FROM="LongMorse <noreply@longmorse.example.com>"
+   ```
+   `LONGMORSE_PUBLIC_ORIGIN` must use `http://` or `https://`, may include an optional port (e.g., `http://localhost:8080`), and must not include a path, query string, fragment, or trailing `/`.
+
+2. **Configure outbound SMTP delivery** (pick the mode matching your relay):
+   * **Submission with opportunistic STARTTLS (port `587`, default):** Attempts `STARTTLS` and aborts if an advertised TLS handshake fails. `smtp.PlainAuth` is only used after TLS succeeds or on loopback hosts.
+     ```sh
+     LONGMORSE_SMTP_HOST=smtp.example.com
+     LONGMORSE_SMTP_PORT=587
+     LONGMORSE_SMTP_USER=your-smtp-user
+     LONGMORSE_SMTP_PASSWORD=your-smtp-password
+     ```
+   * **Implicit TLS (port `465`):** Connects directly with TLS before the SMTP greeting.
+     ```sh
+     LONGMORSE_SMTP_HOST=smtp.example.com
+     LONGMORSE_SMTP_PORT=465
+     LONGMORSE_SMTP_USER=your-smtp-user
+     LONGMORSE_SMTP_PASSWORD=your-smtp-password
+     ```
+   * **Local loopback relay (`localhost`):** Proceeds without TLS if `STARTTLS` is not advertised (credentials optional).
+     ```sh
+     LONGMORSE_SMTP_HOST=localhost
+     LONGMORSE_SMTP_PORT=25
+     ```
+
+3. **Restart and verify:**
+   * On startup with `LONGMORSE_REGISTRATION_ENABLED=true`, `longmorse serve` fails fast with exit code `2` (`exitUsage`) if `LONGMORSE_PUBLIC_ORIGIN` or `LONGMORSE_SMTP_FROM` is missing/invalid, or if only one of `LONGMORSE_SMTP_USER` / `LONGMORSE_SMTP_PASSWORD` is set.
+   * After restart, verify `GET /api/me/bootstrap` includes `"registrationEnabled": true` and **Menu → Account & Sync** shows **Create account** and **Forgot password**.
+
+4. **Rollback:**
+   * To disable self-registration at any time, set `LONGMORSE_REGISTRATION_ENABLED=false` and restart `longmorse serve`. Existing verified users continue signing in normally.
 
 ---
 

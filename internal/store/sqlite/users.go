@@ -65,18 +65,19 @@ func (s *Store) CreateLocalUser(ctx context.Context, username, role string, pass
 // GetUserByUsername fetches a user and its local PasswordHash by normalized username.
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (store.UserWithAuth, error) {
 	const q = `
-SELECT u.user_id, u.username, u.role, u.status, u.created_at, u.updated_at, COALESCE(a.password_hash, '')
+SELECT u.user_id, u.username, u.role, u.status, COALESCE(u.email, ''), u.email_verified_at, u.created_at, u.updated_at, COALESCE(a.password_hash, '')
 FROM users u
 LEFT JOIN auth_identities a ON a.user_id = u.user_id AND a.provider = ?
 WHERE u.username = ?`
 
 	var (
 		u                   store.User
+		verifiedTS          sql.NullString
 		createdTS, updateTS string
 		rawHash             string
 	)
 	err := s.db.QueryRowContext(ctx, q, store.ProviderLocal, username).Scan(
-		&u.UserID, &u.Username, &u.Role, &u.Status, &createdTS, &updateTS, &rawHash,
+		&u.UserID, &u.Username, &u.Role, &u.Status, &u.Email, &verifiedTS, &createdTS, &updateTS, &rawHash,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.UserWithAuth{}, apperr.NotFound("user not found")
@@ -84,10 +85,7 @@ WHERE u.username = ?`
 	if err != nil {
 		return store.UserWithAuth{}, fmt.Errorf("query user by username: %w", err)
 	}
-	if u.CreatedAt, err = parseTS(createdTS); err != nil {
-		return store.UserWithAuth{}, err
-	}
-	if u.UpdatedAt, err = parseTS(updateTS); err != nil {
+	if err := applyUserTimestamps(&u, verifiedTS, createdTS, updateTS); err != nil {
 		return store.UserWithAuth{}, err
 	}
 
@@ -102,13 +100,14 @@ WHERE u.username = ?`
 
 // GetUserByID fetches a user by immutable userID.
 func (s *Store) GetUserByID(ctx context.Context, userID string) (store.User, error) {
-	const q = `SELECT user_id, username, role, status, created_at, updated_at FROM users WHERE user_id = ?`
+	const q = `SELECT user_id, username, role, status, COALESCE(email, ''), email_verified_at, created_at, updated_at FROM users WHERE user_id = ?`
 	var (
 		u                   store.User
+		verifiedTS          sql.NullString
 		createdTS, updateTS string
 	)
 	err := s.db.QueryRowContext(ctx, q, userID).Scan(
-		&u.UserID, &u.Username, &u.Role, &u.Status, &createdTS, &updateTS,
+		&u.UserID, &u.Username, &u.Role, &u.Status, &u.Email, &verifiedTS, &createdTS, &updateTS,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.User{}, apperr.NotFound("user not found")
@@ -116,10 +115,7 @@ func (s *Store) GetUserByID(ctx context.Context, userID string) (store.User, err
 	if err != nil {
 		return store.User{}, fmt.Errorf("query user by id: %w", err)
 	}
-	if u.CreatedAt, err = parseTS(createdTS); err != nil {
-		return store.User{}, err
-	}
-	if u.UpdatedAt, err = parseTS(updateTS); err != nil {
+	if err := applyUserTimestamps(&u, verifiedTS, createdTS, updateTS); err != nil {
 		return store.User{}, err
 	}
 	return u, nil
@@ -127,7 +123,7 @@ func (s *Store) GetUserByID(ctx context.Context, userID string) (store.User, err
 
 // ListUsers returns all users ordered by username.
 func (s *Store) ListUsers(ctx context.Context) (_ []store.User, retErr error) {
-	const q = `SELECT user_id, username, role, status, created_at, updated_at FROM users ORDER BY username ASC`
+	const q = `SELECT user_id, username, role, status, COALESCE(email, ''), email_verified_at, created_at, updated_at FROM users ORDER BY username ASC`
 	rows, err := s.db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
@@ -138,15 +134,13 @@ func (s *Store) ListUsers(ctx context.Context) (_ []store.User, retErr error) {
 	for rows.Next() {
 		var (
 			u                   store.User
+			verifiedTS          sql.NullString
 			createdTS, updateTS string
 		)
-		if err := rows.Scan(&u.UserID, &u.Username, &u.Role, &u.Status, &createdTS, &updateTS); err != nil {
+		if err := rows.Scan(&u.UserID, &u.Username, &u.Role, &u.Status, &u.Email, &verifiedTS, &createdTS, &updateTS); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
 		}
-		if u.CreatedAt, err = parseTS(createdTS); err != nil {
-			return nil, err
-		}
-		if u.UpdatedAt, err = parseTS(updateTS); err != nil {
+		if err := applyUserTimestamps(&u, verifiedTS, createdTS, updateTS); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -155,6 +149,24 @@ func (s *Store) ListUsers(ctx context.Context) (_ []store.User, retErr error) {
 		return nil, fmt.Errorf("iterate users: %w", err)
 	}
 	return users, nil
+}
+
+func applyUserTimestamps(u *store.User, verifiedTS sql.NullString, createdTS, updateTS string) error {
+	var err error
+	if verifiedTS.Valid && verifiedTS.String != "" {
+		t, err := parseTS(verifiedTS.String)
+		if err != nil {
+			return err
+		}
+		u.EmailVerifiedAt = &t
+	}
+	if u.CreatedAt, err = parseTS(createdTS); err != nil {
+		return err
+	}
+	if u.UpdatedAt, err = parseTS(updateTS); err != nil {
+		return err
+	}
+	return nil
 }
 
 // SetUserStatus updates a user's active/disabled status.

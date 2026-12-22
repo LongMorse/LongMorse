@@ -22,6 +22,7 @@ import (
 	"github.com/LongMorse/LongMorse/internal/auth"
 	"github.com/LongMorse/LongMorse/internal/config"
 	"github.com/LongMorse/LongMorse/internal/httpapi"
+	"github.com/LongMorse/LongMorse/internal/mail"
 	"github.com/LongMorse/LongMorse/internal/obs"
 	"github.com/LongMorse/LongMorse/internal/pluginproxy"
 	"github.com/LongMorse/LongMorse/internal/store/sqlite"
@@ -34,6 +35,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	cfg, code := parseServeConfig(args, stderr)
 	if code != exitOK {
 		return code
+	}
+
+	if err := config.ValidateRegistrationConfig(cfg); err != nil {
+		_, _ = fmt.Fprintf(stderr, "invalid registration config: %v\n", err) //nolint:errcheck // CLI stderr
+		return exitUsage
 	}
 
 	allowlist, err := config.ParseURLAllowlist(cfg.PluginURLAllowlist)
@@ -100,26 +106,49 @@ func serveLoop(
 	cleanup := admin.NewCleanupRunner(st, logger)
 	hasher := auth.NewPasswordHasher()
 
+	var mailer mail.Sender
+	if cfg.RegistrationEnabled {
+		smtpSender, mailErr := mail.NewSMTPSender(mail.SMTPConfig{
+			Host:               cfg.SMTPHost,
+			Port:               cfg.SMTPPort,
+			From:               cfg.SMTPFrom,
+			Username:           cfg.SMTPUser,
+			Password:           cfg.SMTPPassword,
+			MaxConcurrent:      config.SMTPMaxConcurrent,
+			DialTimeout:        config.SMTPDialTimeout,
+			TransactionTimeout: config.SMTPTransactionTimeout,
+		})
+		if mailErr != nil {
+			_, _ = fmt.Fprintf(stderr, "init smtp mailer: %v\n", mailErr) //nolint:errcheck // CLI stderr
+			return exitUsage
+		}
+		mailer = smtpSender
+	}
+
 	var (
 		reloadMu sync.Mutex
 		apiSrv   *httpapi.Server
 	)
 	adminSvc := buildInProcessAdminService(st, hasher, manifests, logger, cfg, allowlist, &reloadMu, &apiSrv)
 	apiSrv = httpapi.NewServer(httpapi.Options{
-		Users:              st,
-		Sessions:           st,
-		Grants:             st,
-		Sync:               st,
-		Hasher:             hasher,
-		Manifests:          manifests,
-		Proxy:              proxy,
-		Admin:              adminSvc,
-		Logger:             logger,
-		Plugins:            pluginsCfg,
-		TrustedProxies:     cfg.TrustedProxies,
-		MaxActiveThreads:   cfg.MaxActiveThreads,
-		InsecureDevCookies: cfg.InsecureDevCookies,
-		StaticFS:           staticFS,
+		Users:               st,
+		Sessions:            st,
+		Grants:              st,
+		Sync:                st,
+		Registration:        st,
+		Mailer:              mailer,
+		RegistrationEnabled: cfg.RegistrationEnabled,
+		PublicOrigin:        cfg.PublicOrigin,
+		Hasher:              hasher,
+		Manifests:           manifests,
+		Proxy:               proxy,
+		Admin:               adminSvc,
+		Logger:              logger,
+		Plugins:             pluginsCfg,
+		TrustedProxies:      cfg.TrustedProxies,
+		MaxActiveThreads:    cfg.MaxActiveThreads,
+		InsecureDevCookies:  cfg.InsecureDevCookies,
+		StaticFS:            staticFS,
 	})
 
 	httpSrv := &http.Server{
@@ -230,6 +259,9 @@ func runMaintenanceTick(ctx context.Context, st *sqlite.Store, cleanup *admin.Cl
 	}
 	if _, err := st.SweepTombstones(ctx, now.Add(-config.TombstoneRetention)); err != nil {
 		logger.Warn("maintenance_sweep_tombstones_failed", "error", err.Error())
+	}
+	if _, _, err := st.SweepPendingAndTokens(ctx, now, now.Add(-config.UsedTokenRetention)); err != nil {
+		logger.Warn("maintenance_sweep_pending_failed", "error", err.Error())
 	}
 	if _, err := cleanup.ProcessDueOutbox(ctx, pluginsCfg); err != nil {
 		logger.Warn("maintenance_outbox_failed", "error", err.Error())

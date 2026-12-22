@@ -187,3 +187,58 @@ func TestPluginsConfigParsing(t *testing.T) {
 		t.Fatal("expected error for nonexistent plugins.json")
 	}
 }
+
+func TestRegistrationConfigAndSecretRedaction(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	if cfg.RegistrationEnabled || cfg.SMTPHost != config.DefaultSMTPHost || cfg.SMTPPort != config.DefaultSMTPPort {
+		t.Fatalf("unexpected registration defaults: %+v", cfg)
+	}
+	if err := config.ValidateRegistrationConfig(cfg); err != nil {
+		t.Fatalf("disabled registration should bypass validation: %v", err)
+	}
+
+	env := map[string]string{
+		config.EnvRegistrationEnabled: "true",
+		config.EnvPublicOrigin:        "https://longmorse.example:8443",
+		config.EnvSMTPFrom:            "LongMorse <noreply@longmorse.example>",
+		config.EnvSMTPHost:            "smtp.longmorse.example",
+		config.EnvSMTPPort:            "587",
+		config.EnvSMTPUser:            "mailer",
+		config.EnvSMTPPassword:        "super-secret-smtp-password",
+	}
+	if err := config.ApplyEnv(&cfg, func(k string) (string, bool) { v, ok := env[k]; return v, ok }); err != nil {
+		t.Fatalf("ApplyEnv: %v", err)
+	}
+	if err := config.ValidateRegistrationConfig(cfg); err != nil {
+		t.Fatalf("ValidateRegistrationConfig valid: %v", err)
+	}
+	if cfg.SMTPPassword.String() != "[REDACTED]" || cfg.SMTPPassword.GoString() != "[REDACTED]" {
+		t.Fatalf("SMTPPassword was not redacted: %q / %q", cfg.SMTPPassword.String(), cfg.SMTPPassword.GoString())
+	}
+	if _, err := cfg.SMTPPassword.MarshalJSON(); err == nil {
+		t.Fatalf("expected MarshalJSON error on SMTPPassword")
+	}
+
+	invalid := []func(*config.ServerConfig){
+		func(c *config.ServerConfig) { c.PublicOrigin = "" },
+		func(c *config.ServerConfig) { c.PublicOrigin = "ftp://example.com" },
+		func(c *config.ServerConfig) { c.PublicOrigin = "https://example.com/" },
+		func(c *config.ServerConfig) { c.PublicOrigin = "https://example.com/sub" },
+		func(c *config.ServerConfig) { c.SMTPFrom = "" },
+		func(c *config.ServerConfig) { c.SMTPFrom = "a@b.com\r\nX: y" },
+		func(c *config.ServerConfig) { c.SMTPHost = "bad host" },
+		func(c *config.ServerConfig) { c.SMTPPort = 0 },
+		func(c *config.ServerConfig) {
+			c.SMTPUser = "only-user"
+			c.SMTPPassword = cfg.SMTPPassword
+			c.SMTPUser = ""
+		},
+	}
+	for i, mutate := range invalid {
+		bad := cfg
+		mutate(&bad)
+		if err := config.ValidateRegistrationConfig(bad); err == nil {
+			t.Errorf("case %d: expected validation error for %+v", i, bad)
+		}
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/LongMorse/LongMorse/internal/auth"
 	"github.com/LongMorse/LongMorse/internal/authz"
 	"github.com/LongMorse/LongMorse/internal/config"
+	"github.com/LongMorse/LongMorse/internal/mail"
 	"github.com/LongMorse/LongMorse/internal/obs"
 	"github.com/LongMorse/LongMorse/internal/pluginproxy"
 	"github.com/LongMorse/LongMorse/internal/store"
@@ -33,41 +34,51 @@ const mainDocCSP = "default-src 'self'; script-src 'self'; media-src 'self' blob
 
 // Options configures the HTTP server dependencies and policy limits.
 type Options struct {
-	Users              store.UserStore
-	Sessions           store.SessionStore
-	Grants             store.GrantStore
-	Sync               store.SyncStore
-	Hasher             *auth.PasswordHasher
-	Manifests          *pluginproxy.ManifestCache
-	Proxy              *pluginproxy.Proxy
-	Admin              *admin.Service
-	Logger             *obs.Logger
-	Plugins            config.PluginsConfig
-	TrustedProxies     []netip.Prefix
-	MaxActiveThreads   int
-	InsecureDevCookies bool
-	StaticFS           fs.FS
-	Clock              func() time.Time
+	Users               store.UserStore
+	Sessions            store.SessionStore
+	Grants              store.GrantStore
+	Sync                store.SyncStore
+	Registration        store.RegistrationStore
+	Mailer              mail.Sender
+	RegistrationEnabled bool
+	PublicOrigin        string
+	Hasher              *auth.PasswordHasher
+	UnauthHasher        *auth.PasswordHasher
+	Manifests           *pluginproxy.ManifestCache
+	Proxy               *pluginproxy.Proxy
+	Admin               *admin.Service
+	Logger              *obs.Logger
+	Plugins             config.PluginsConfig
+	TrustedProxies      []netip.Prefix
+	MaxActiveThreads    int
+	InsecureDevCookies  bool
+	StaticFS            fs.FS
+	Clock               func() time.Time
 }
 
 // Server serves LongMorse's public HTTP listener on :8080.
 type Server struct {
-	users              store.UserStore
-	sessions           store.SessionStore
-	grants             store.GrantStore
-	syncStore          store.SyncStore
-	hasher             *auth.PasswordHasher
-	sessionMgr         *auth.SessionManager
-	authorizer         *authz.Authorizer
-	manifests          *pluginproxy.ManifestCache
-	proxy              *pluginproxy.Proxy
-	admin              *admin.Service
-	logger             *obs.Logger
-	trustedProxies     []netip.Prefix
-	maxActiveThreads   int
-	insecureDevCookies bool
-	staticFS           fs.FS
-	now                func() time.Time
+	users               store.UserStore
+	sessions            store.SessionStore
+	grants              store.GrantStore
+	syncStore           store.SyncStore
+	registration        store.RegistrationStore
+	mailer              mail.Sender
+	registrationEnabled bool
+	publicOrigin        string
+	hasher              *auth.PasswordHasher
+	unauthHasher        *auth.PasswordHasher
+	sessionMgr          *auth.SessionManager
+	authorizer          *authz.Authorizer
+	manifests           *pluginproxy.ManifestCache
+	proxy               *pluginproxy.Proxy
+	admin               *admin.Service
+	logger              *obs.Logger
+	trustedProxies      []netip.Prefix
+	maxActiveThreads    int
+	insecureDevCookies  bool
+	staticFS            fs.FS
+	now                 func() time.Time
 
 	loginIPLimiter       *auth.Limiter
 	loginUserLimiter     *auth.Limiter
@@ -76,6 +87,11 @@ type Server struct {
 	adminReadLimiter     *auth.Limiter
 	adminMutateLimiter   *auth.Limiter
 	adminPasswordLimiter *auth.Limiter
+	registerIPLimiter    *auth.Limiter
+	verifyConfirmLimiter *auth.Limiter
+	passwordResetLimiter *auth.Limiter
+	recipientMailLimiter *auth.Limiter
+	globalMailLimiter    *auth.Limiter
 
 	pluginsMu sync.RWMutex
 	plugins   config.PluginsConfig
@@ -96,12 +112,28 @@ func NewServer(opts Options) *Server {
 		maxThreads = config.DefaultMaxActiveThreads
 	}
 
+	unauthHasher := opts.UnauthHasher
+	if unauthHasher == nil {
+		unauthHasher = auth.NewPasswordHasherWithOptions(
+			config.Argon2UnauthMaxConcurrent,
+			config.Argon2AcquireTimeout,
+			config.Argon2MemoryKiB,
+			config.Argon2Time,
+			config.Argon2Threads,
+		)
+	}
+
 	s := &Server{
 		users:                opts.Users,
 		sessions:             opts.Sessions,
 		grants:               opts.Grants,
 		syncStore:            opts.Sync,
+		registration:         opts.Registration,
+		mailer:               opts.Mailer,
+		registrationEnabled:  opts.RegistrationEnabled,
+		publicOrigin:         opts.PublicOrigin,
 		hasher:               opts.Hasher,
+		unauthHasher:         unauthHasher,
 		sessionMgr:           auth.NewSessionManager(opts.Sessions, opts.InsecureDevCookies).WithClock(clock),
 		authorizer:           authz.NewAuthorizer(opts.Grants),
 		manifests:            opts.Manifests,
@@ -120,6 +152,11 @@ func NewServer(opts Options) *Server {
 		adminReadLimiter:     auth.NewLimiter(config.AdminReadRatePerMinPerUser, config.AdminReadBurstPerUser).WithClock(clock),
 		adminMutateLimiter:   auth.NewLimiter(config.AdminMutateRatePerMinPerUser, config.AdminMutateBurstPerUser).WithClock(clock),
 		adminPasswordLimiter: auth.NewLimiter(config.AdminPasswordRatePerMinPerUser, config.AdminPasswordBurstPerUser).WithClock(clock),
+		registerIPLimiter:    auth.NewLimiter(config.RegisterRatePerMinPerIP, config.RegisterBurstPerIP).WithClock(clock),
+		verifyConfirmLimiter: auth.NewLimiter(config.VerifyConfirmRatePerMinPerIP, config.VerifyConfirmBurstPerIP).WithClock(clock),
+		passwordResetLimiter: auth.NewLimiter(config.PasswordResetRatePerMinPerIP, config.PasswordResetBurstPerIP).WithClock(clock),
+		recipientMailLimiter: auth.NewLimiter(config.RecipientMailRatePerMin, config.RecipientMailBurst).WithClock(clock),
+		globalMailLimiter:    auth.NewLimiter(config.GlobalMailRatePerMin, config.GlobalMailBurst).WithClock(clock),
 		plugins:              opts.Plugins,
 		mux:                  http.NewServeMux(),
 	}
@@ -186,6 +223,10 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /auth/login", s.adapt(s.handleLogin))
 	s.mux.Handle("POST /auth/logout", s.adapt(s.handleLogout))
 	s.mux.Handle("POST /auth/password", s.adapt(s.handleChangePassword))
+	s.mux.Handle("POST /auth/register", s.adapt(s.handleRegister))
+	s.mux.Handle("POST /auth/verify-email", s.adapt(s.handleVerifyEmail))
+	s.mux.Handle("POST /auth/password-reset/request", s.adapt(s.handlePasswordResetRequest))
+	s.mux.Handle("POST /auth/password-reset/confirm", s.adapt(s.handlePasswordResetConfirm))
 	s.mux.Handle("GET /api/me/bootstrap", s.adapt(s.handleBootstrap))
 
 	s.mux.Handle("GET /api/sync/settings", s.adapt(s.handleGetSettings))
@@ -275,6 +316,7 @@ func (s *Server) serveFSFile(w http.ResponseWriter, r *http.Request, cleaned, ht
 		if htmlCSP != "" {
 			w.Header().Set("Content-Security-Policy", htmlCSP)
 		}
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		if ct == "application/octet-stream" {
 			ct = "text/html; charset=utf-8"
 		}

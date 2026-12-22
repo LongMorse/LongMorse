@@ -4,10 +4,14 @@ package config
 
 import (
 	"fmt"
+	"net/mail"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/LongMorse/LongMorse/internal/secret"
 )
 
 // Core runtime defaults and environment variable names.
@@ -16,15 +20,24 @@ const (
 	DefaultDBPath           = "/data/longmorse.db"
 	DefaultPluginsFile      = "/config/plugins.json"
 	DefaultMaxActiveThreads = 1000
+	DefaultSMTPHost         = "localhost"
+	DefaultSMTPPort         = 587
 
-	EnvListenAddr         = "LONGMORSE_LISTEN_ADDR"
-	EnvDBPath             = "LONGMORSE_DB_PATH"
-	EnvPluginsFile        = "LONGMORSE_PLUGINS_FILE"
-	EnvPluginURLAllowlist = "LONGMORSE_PLUGIN_URL_ALLOWLIST"
-	EnvPIDFile            = "LONGMORSE_PIDFILE"
-	EnvTrustedProxies     = "LONGMORSE_TRUSTED_PROXIES"
-	EnvInsecureDevCookies = "LONGMORSE_INSECURE_DEV_COOKIES"
-	EnvMaxActiveThreads   = "LONGMORSE_MAX_ACTIVE_THREADS"
+	EnvListenAddr          = "LONGMORSE_LISTEN_ADDR"
+	EnvDBPath              = "LONGMORSE_DB_PATH"
+	EnvPluginsFile         = "LONGMORSE_PLUGINS_FILE"
+	EnvPluginURLAllowlist  = "LONGMORSE_PLUGIN_URL_ALLOWLIST"
+	EnvPIDFile             = "LONGMORSE_PIDFILE"
+	EnvTrustedProxies      = "LONGMORSE_TRUSTED_PROXIES"
+	EnvInsecureDevCookies  = "LONGMORSE_INSECURE_DEV_COOKIES"
+	EnvMaxActiveThreads    = "LONGMORSE_MAX_ACTIVE_THREADS"
+	EnvRegistrationEnabled = "LONGMORSE_REGISTRATION_ENABLED"
+	EnvPublicOrigin        = "LONGMORSE_PUBLIC_ORIGIN"
+	EnvSMTPFrom            = "LONGMORSE_SMTP_FROM"
+	EnvSMTPHost            = "LONGMORSE_SMTP_HOST"
+	EnvSMTPPort            = "LONGMORSE_SMTP_PORT"
+	EnvSMTPUser            = "LONGMORSE_SMTP_USER"
+	EnvSMTPPassword        = "LONGMORSE_SMTP_PASSWORD"
 )
 
 // Schema and identifier validation constants.
@@ -37,16 +50,29 @@ const (
 
 // Password and Argon2id parameters.
 const (
-	MinPasswordRunes        = 12
-	MaxPasswordBytes        = 128
-	Argon2Time              = 2
-	Argon2MemoryKiB         = 64 * 1024
-	Argon2Threads           = 1
-	Argon2KeyLen            = 32
-	Argon2SaltLen           = 16
-	Argon2MaxConcurrent     = 4
-	Argon2AcquireTimeout    = 500 * time.Millisecond
-	Argon2RetryAfterSeconds = 5
+	MinPasswordRunes          = 12
+	MaxPasswordBytes          = 128
+	Argon2Time                = 2
+	Argon2MemoryKiB           = 64 * 1024
+	Argon2Threads             = 1
+	Argon2KeyLen              = 32
+	Argon2SaltLen             = 16
+	Argon2MaxConcurrent       = 4
+	Argon2UnauthMaxConcurrent = 2
+	Argon2AcquireTimeout      = 500 * time.Millisecond
+	Argon2RetryAfterSeconds   = 5
+)
+
+// Email verification, password reset, and SMTP delivery constants.
+const (
+	EmailVerifyTokenTTL    = 24 * time.Hour
+	PasswordResetTokenTTL  = 1 * time.Hour
+	UsedTokenRetention     = 7 * 24 * time.Hour
+	SMTPMaxConcurrent      = 4
+	SMTPDialTimeout        = 10 * time.Second
+	SMTPTransactionTimeout = 10 * time.Second
+	SMTPImplicitTLSPort    = 465
+	MaxEmailBytes          = 254
 )
 
 // Sliding session cookie constants.
@@ -71,6 +97,16 @@ const (
 	AdminMutateBurstPerUser        = 10
 	AdminPasswordRatePerMinPerUser = 10
 	AdminPasswordBurstPerUser      = 5
+	RegisterRatePerMinPerIP        = 5
+	RegisterBurstPerIP             = 3
+	VerifyConfirmRatePerMinPerIP   = 10
+	VerifyConfirmBurstPerIP        = 5
+	PasswordResetRatePerMinPerIP   = 5
+	PasswordResetBurstPerIP        = 3
+	RecipientMailRatePerMin        = 2
+	RecipientMailBurst             = 2
+	GlobalMailRatePerMin           = 60
+	GlobalMailBurst                = 20
 )
 
 // HTTP payload caps, thread quotas, and tombstone retention constants.
@@ -116,14 +152,21 @@ const (
 
 // ServerConfig holds resolved process configuration for longmorse.
 type ServerConfig struct {
-	ListenAddr         string
-	DBPath             string
-	PluginsFile        string
-	PluginURLAllowlist string
-	PIDFile            string
-	TrustedProxies     []netip.Prefix
-	InsecureDevCookies bool
-	MaxActiveThreads   int
+	ListenAddr          string
+	DBPath              string
+	PluginsFile         string
+	PluginURLAllowlist  string
+	PIDFile             string
+	TrustedProxies      []netip.Prefix
+	InsecureDevCookies  bool
+	MaxActiveThreads    int
+	RegistrationEnabled bool
+	PublicOrigin        string
+	SMTPFrom            string
+	SMTPHost            string
+	SMTPPort            int
+	SMTPUser            string
+	SMTPPassword        secret.String
 }
 
 // DefaultServerConfig returns compiled-in default configuration values.
@@ -133,6 +176,8 @@ func DefaultServerConfig() ServerConfig {
 		DBPath:           DefaultDBPath,
 		PluginsFile:      DefaultPluginsFile,
 		MaxActiveThreads: DefaultMaxActiveThreads,
+		SMTPHost:         DefaultSMTPHost,
+		SMTPPort:         DefaultSMTPPort,
 	}
 }
 
@@ -143,6 +188,13 @@ func ApplyEnv(cfg *ServerConfig, lookup func(string) (string, bool)) error {
 	applyStringEnv(lookup, EnvPluginsFile, true, &cfg.PluginsFile)
 	applyStringEnv(lookup, EnvPluginURLAllowlist, false, &cfg.PluginURLAllowlist)
 	applyStringEnv(lookup, EnvPIDFile, false, &cfg.PIDFile)
+	applyStringEnv(lookup, EnvPublicOrigin, false, &cfg.PublicOrigin)
+	applyStringEnv(lookup, EnvSMTPFrom, false, &cfg.SMTPFrom)
+	applyStringEnv(lookup, EnvSMTPHost, true, &cfg.SMTPHost)
+	applyStringEnv(lookup, EnvSMTPUser, false, &cfg.SMTPUser)
+	if v, ok := lookup(EnvSMTPPassword); ok {
+		cfg.SMTPPassword = secret.New(v)
+	}
 	return applyParsedEnv(cfg, lookup)
 }
 
@@ -165,19 +217,103 @@ func applyParsedEnv(cfg *ServerConfig, lookup func(string) (string, bool)) error
 		}
 		cfg.TrustedProxies = prefixes
 	}
-	if v, ok := lookup(EnvInsecureDevCookies); ok && strings.TrimSpace(v) != "" {
-		b, err := strconv.ParseBool(strings.TrimSpace(v))
-		if err != nil {
-			return fmt.Errorf("%s: %w", EnvInsecureDevCookies, err)
-		}
-		cfg.InsecureDevCookies = b
+	if err := applyBoolEnv(lookup, EnvInsecureDevCookies, &cfg.InsecureDevCookies); err != nil {
+		return err
 	}
-	if v, ok := lookup(EnvMaxActiveThreads); ok && strings.TrimSpace(v) != "" {
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil || n <= 0 {
-			return fmt.Errorf("%s: must be a positive integer", EnvMaxActiveThreads)
-		}
-		cfg.MaxActiveThreads = n
+	if err := applyBoolEnv(lookup, EnvRegistrationEnabled, &cfg.RegistrationEnabled); err != nil {
+		return err
+	}
+	if err := applyIntRangeEnv(lookup, EnvMaxActiveThreads, 1, 0, "must be a positive integer", &cfg.MaxActiveThreads); err != nil {
+		return err
+	}
+	return applyIntRangeEnv(lookup, EnvSMTPPort, 1, 65535, "must be an integer between 1 and 65535", &cfg.SMTPPort)
+}
+
+func applyBoolEnv(lookup func(string) (string, bool), key string, dst *bool) error {
+	v, ok := lookup(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(strings.TrimSpace(v))
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = b
+	return nil
+}
+
+func applyIntRangeEnv(lookup func(string) (string, bool), key string, minVal, maxVal int, errMsg string, dst *int) error {
+	v, ok := lookup(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < minVal || (maxVal > 0 && n > maxVal) {
+		return fmt.Errorf("%s: %s", key, errMsg)
+	}
+	*dst = n
+	return nil
+}
+
+// ValidateRegistrationConfig validates public origin and SMTP settings when
+// self-registration is enabled. It returns nil immediately when disabled.
+func ValidateRegistrationConfig(cfg ServerConfig) error {
+	if !cfg.RegistrationEnabled {
+		return nil
+	}
+	if err := validatePublicOrigin(cfg.PublicOrigin); err != nil {
+		return fmt.Errorf("%s: %w", EnvPublicOrigin, err)
+	}
+	if err := validateSMTPFrom(cfg.SMTPFrom); err != nil {
+		return fmt.Errorf("%s: %w", EnvSMTPFrom, err)
+	}
+	host := strings.TrimSpace(cfg.SMTPHost)
+	if host == "" || strings.ContainsAny(host, " \t\r\n") {
+		return fmt.Errorf("%s: must be a valid hostname or IP without whitespace", EnvSMTPHost)
+	}
+	if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
+		return fmt.Errorf("%s: must be an integer between 1 and 65535", EnvSMTPPort)
+	}
+	hasUser := cfg.SMTPUser != ""
+	hasPass := !cfg.SMTPPassword.IsZero()
+	if hasUser != hasPass {
+		return fmt.Errorf("%s and %s must both be set when using SMTP authentication", EnvSMTPUser, EnvSMTPPassword)
+	}
+	return nil
+}
+
+func validatePublicOrigin(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("is required when %s=true", EnvRegistrationEnabled)
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return fmt.Errorf("must not contain whitespace")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("scheme must be http or https")
+	}
+	if u.Host == "" {
+		return fmt.Errorf("must include host")
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("must not include path, query, fragment, or trailing slash")
+	}
+	return nil
+}
+
+func validateSMTPFrom(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("is required when %s=true", EnvRegistrationEnabled)
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return fmt.Errorf("must not contain CR or LF characters")
+	}
+	if _, err := mail.ParseAddress(raw); err != nil {
+		return fmt.Errorf("invalid email address: %w", err)
 	}
 	return nil
 }

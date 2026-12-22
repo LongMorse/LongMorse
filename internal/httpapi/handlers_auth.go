@@ -97,6 +97,9 @@ func (s *Server) recheckLoginUser(ctx context.Context, username string, verified
 	if subtle.ConstantTimeCompare([]byte(freshUA.PasswordHash.Raw()), []byte(verifiedHash.Raw())) != 1 {
 		return store.User{}, apperr.Unauthorized("invalid_credentials", "invalid username or password")
 	}
+	if freshUA.User.Status == store.StatusPending {
+		return store.User{}, apperr.Forbidden("email_not_verified", "please verify your email address before signing in")
+	}
 	if freshUA.User.Status != store.StatusActive {
 		return store.User{}, apperr.Forbidden("account_disabled", "account is disabled")
 	}
@@ -108,7 +111,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if cookie, err := r.Cookie(config.SessionCookieName); err == nil && cookie.Value != "" {
-		if revErr := s.sessions.RevokeSession(r.Context(), auth.HashSessionToken(cookie.Value), s.now().UTC()); revErr != nil {
+		if revErr := s.sessions.RevokeSession(r.Context(), auth.HashOpaqueToken(cookie.Value), s.now().UTC()); revErr != nil {
 			return revErr
 		}
 	}

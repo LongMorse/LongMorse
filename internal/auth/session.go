@@ -18,20 +18,21 @@ import (
 	"github.com/LongMorse/LongMorse/internal/store"
 )
 
-const sessionTokenBytes = 32
+const opaqueTokenBytes = 32
 
-// GenerateSessionToken creates a random opaque cookie value and its SHA-256 hex digest.
-func GenerateSessionToken() (raw, hash string, err error) {
-	buf := make([]byte, sessionTokenBytes)
+// GenerateOpaqueToken creates a random 256-bit opaque token (unpadded base64url)
+// and its hex-encoded SHA-256 digest.
+func GenerateOpaqueToken() (raw, hash string, err error) {
+	buf := make([]byte, opaqueTokenBytes)
 	if _, err := rand.Read(buf); err != nil {
-		return "", "", fmt.Errorf("generate session token: %w", err)
+		return "", "", fmt.Errorf("generate opaque token: %w", err)
 	}
 	raw = base64.RawURLEncoding.EncodeToString(buf)
-	return raw, HashSessionToken(raw), nil
+	return raw, HashOpaqueToken(raw), nil
 }
 
-// HashSessionToken returns the hex-encoded SHA-256 hash of a raw session token.
-func HashSessionToken(raw string) string {
+// HashOpaqueToken returns the hex-encoded SHA-256 hash of a raw opaque token.
+func HashOpaqueToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -62,7 +63,7 @@ func (m *SessionManager) WithClock(fn func() time.Time) *SessionManager {
 
 // Issue creates a new session in store and writes the Set-Cookie header to w.
 func (m *SessionManager) Issue(ctx context.Context, w http.ResponseWriter, userID string) (string, error) {
-	raw, hash, err := GenerateSessionToken()
+	raw, hash, err := GenerateOpaqueToken()
 	if err != nil {
 		return "", err
 	}
@@ -95,7 +96,7 @@ func (m *SessionManager) AuthenticateRequest(ctx context.Context, w http.Respons
 	}
 
 	now := m.now().UTC()
-	hash := HashSessionToken(cookie.Value)
+	hash := HashOpaqueToken(cookie.Value)
 	principal, err = m.sessions.GetSession(ctx, hash, now)
 	if errors.Is(err, apperr.ErrUnauthorized) {
 		return store.SessionPrincipal{}, false, true, nil

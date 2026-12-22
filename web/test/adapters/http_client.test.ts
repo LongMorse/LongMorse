@@ -96,3 +96,31 @@ test("http_client: browsePlugin and searchPlugin send Cache-Control and cache=no
   );
   assert.equal(searchRefresh.init?.cache, "no-cache");
 });
+
+test("http_client: registration and password-reset endpoints send POST with CSRF header", async () => {
+  const { client, calls } = createCapturingHttpClient();
+  await client.registerAccount("alice", "long-enough-pw", "alice@example.com");
+  await client.verifyEmail("tok_verify");
+  await client.requestPasswordReset("alice");
+  await client.confirmPasswordReset("tok_reset", "new-long-enough-pw");
+
+  assert.equal(calls.length, 4);
+  const expected = [
+    ["/auth/register", { username: "alice", password: "long-enough-pw", email: "alice@example.com" }],
+    ["/auth/verify-email", { token: "tok_verify" }],
+    ["/auth/password-reset/request", { identifier: "alice" }],
+    ["/auth/password-reset/confirm", { token: "tok_reset", newPassword: "new-long-enough-pw" }],
+  ] as const;
+
+  for (let i = 0; i < expected.length; i++) {
+    const call = calls[i]!;
+    const [path, body] = expected[i]!;
+    assert.equal(call.url, path);
+    assert.equal(call.init?.method, "POST");
+    assert.equal(
+      (call.init?.headers as Record<string, string>)["X-LongMorse-CSRF"],
+      "1",
+    );
+    assert.deepEqual(JSON.parse(String(call.init?.body)), body);
+  }
+});
