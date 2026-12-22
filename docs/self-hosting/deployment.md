@@ -245,7 +245,7 @@ Signed-in `"admin"` accounts see an **Admin** link at the bottom of the `☰` na
 ### Users & Grants
 ```sh
 # Use `-it` for the hidden TTY prompt, or `-i` when piping a single trimmed line on stdin:
-podman exec -it longmorse-core longmorse admin user create --username alice --role user
+podman exec -it longmorse-core longmorse admin user create --username alice --role user [--email alice@example.com]
 podman exec longmorse-core longmorse admin user list
 podman exec longmorse-core longmorse admin user disable alice
 podman exec longmorse-core longmorse admin user enable alice

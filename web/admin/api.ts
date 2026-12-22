@@ -181,12 +181,18 @@ export class AdminApiClient {
     username: string,
     role: string,
     password: string,
+    email?: string,
   ): Promise<AdminUser> {
-    const res = await this.request<{ user: AdminUser }>("POST", "/admin/api/users", {
+    const body: { username: string; role: string; password: string; email?: string } = {
       username,
       role,
       password,
-    });
+    };
+    const trimmedEmail = email?.trim();
+    if (trimmedEmail) {
+      body.email = trimmedEmail;
+    }
+    const res = await this.request<{ user: AdminUser }>("POST", "/admin/api/users", body);
     return res.user;
   }
 

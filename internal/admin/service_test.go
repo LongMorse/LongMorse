@@ -742,4 +742,26 @@ func TestSetUserEmail(t *testing.T) {
 	if cleared.Email != "" || cleared.EmailVerifiedAt != nil {
 		t.Fatalf("expected email cleared, got %+v", cleared)
 	}
+
+	// CreateUser with optional email sets it, and rolls back if email is already taken.
+	carol, err := svc.CreateUser(ctx, admin.CreateUserInput{
+		Username: "carol",
+		Role:     store.RoleUser,
+		Password: "valid password 123",
+		Email:    "  Carol@Example.com ",
+	})
+	if err != nil || carol.Email != "carol@example.com" || carol.EmailVerifiedAt == nil {
+		t.Fatalf("CreateUser with email = (%+v, %v)", carol, err)
+	}
+	if _, err := svc.CreateUser(ctx, admin.CreateUserInput{
+		Username: "dave",
+		Role:     store.RoleUser,
+		Password: "valid password 123",
+		Email:    "carol@example.com",
+	}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("expected conflict on duplicate create email, got %v", err)
+	}
+	if _, err := st.GetUserByUsername(ctx, "dave"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("expected dave rolled back after duplicate email conflict, got %v", err)
+	}
 }

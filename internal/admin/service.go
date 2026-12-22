@@ -25,6 +25,7 @@ type CreateUserInput struct {
 	Username string `json:"username"`
 	Role     string `json:"role"`
 	Password string `json:"password"`
+	Email    string `json:"email,omitempty"`
 }
 
 // AddGrantInput holds parameters for AddGrant.
@@ -144,6 +145,13 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (store.Use
 	if role != store.RoleUser && role != store.RoleAdmin {
 		return store.User{}, apperr.InvalidInput("invalid_role", "role must be 'user' or 'admin'")
 	}
+	var email string
+	if trimmed := strings.TrimSpace(in.Email); trimmed != "" {
+		email, err = auth.NormalizeEmail(trimmed)
+		if err != nil {
+			return store.User{}, err
+		}
+	}
 	hash, err := s.hasher.Hash(ctx, in.Password)
 	if err != nil {
 		return store.User{}, err
@@ -152,7 +160,16 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (store.Use
 	if err != nil {
 		return store.User{}, err
 	}
-	s.audit("admin_user_create", "userId", user.UserID, "username", user.Username, "role", user.Role)
+	if email != "" {
+		if setErr := s.users.SetUserEmail(ctx, user.UserID, email); setErr != nil {
+			_, _ = s.users.DeleteUserAndEnqueueCleanup(ctx, user.UserID, nil, s.now().UTC()) //nolint:errcheck // best-effort rollback on duplicate email
+			return store.User{}, setErr
+		}
+		if refreshed, getErr := s.users.GetUserByID(ctx, user.UserID); getErr == nil {
+			user = refreshed
+		}
+	}
+	s.audit("admin_user_create", "userId", user.UserID, "username", user.Username, "role", user.Role, "hasEmail", email != "")
 	return user, nil
 }
 

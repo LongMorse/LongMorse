@@ -150,6 +150,7 @@ func runAdminUser(args []string, base config.ServerConfig, stdin io.Reader, stdo
 
 	usernameFlag := fsFlags.String("username", "", "Username")
 	roleFlag := fsFlags.String("role", store.RoleUser, "Role (user|admin)")
+	emailFlag := fsFlags.String("email", "", "Optional email address")
 	yesFlag := fsFlags.Bool("yes", false, "Skip interactive confirmation")
 	if err := fsFlags.Parse(args[1:]); err != nil {
 		return exitUsage
@@ -172,7 +173,7 @@ func runAdminUser(args []string, base config.ServerConfig, stdin io.Reader, stdo
 			return code
 		}
 		defer cleanup()
-		u, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: *usernameFlag, Role: *roleFlag, Password: pw})
+		u, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: *usernameFlag, Role: *roleFlag, Password: pw, Email: *emailFlag})
 		return printResultOrErr(stdout, stderr, u, err)
 
 	case "list":

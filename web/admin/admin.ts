@@ -301,6 +301,7 @@ export async function mountAdminApp(
     doc,
     "create-user-username",
   );
+  const createEmailInput = byId<HTMLInputElement>(doc, "create-user-email");
   const createRoleSelect = byId<HTMLSelectElement>(doc, "create-user-role");
   const createPasswordInput = byId<HTMLInputElement>(
     doc,
@@ -991,8 +992,10 @@ export async function mountAdminApp(
           createUsernameInput.value,
           createRoleSelect.value,
           pw,
+          createEmailInput.value.trim(),
         );
         createUsernameInput.value = "";
+        createEmailInput.value = "";
         createPasswordInput.value = "";
         setStatus(`Created user "${created.username}".`);
         await refreshUsers();
