@@ -387,6 +387,14 @@ export async function mountAdminApp(
     return `Claimed: ${stats.claimed}, Succeeded: ${stats.succeeded}, Failed: ${stats.failed}, Orphaned: ${stats.orphaned}`;
   }
 
+  function formatCreatedAt(raw: string): string {
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/.exec(raw);
+    if (m) {
+      return `${m[1]} ${m[2]}`;
+    }
+    return raw.replace("T", " ");
+  }
+
   function renderUsers(): void {
     currentUserEl.textContent = state.currentUsername
       ? `Signed in: ${state.currentUsername}`
@@ -396,7 +404,7 @@ export async function mountAdminApp(
     if (state.users.length === 0) {
       const tr = doc.createElement("tr");
       const td = doc.createElement("td");
-      td.colSpan = 5;
+      td.colSpan = 6;
       td.textContent = "No users found.";
       tr.appendChild(td);
       usersTbody.appendChild(tr);
@@ -411,9 +419,10 @@ export async function mountAdminApp(
         state.currentUsername !== "" && u.username === state.currentUsername;
 
       appendCell(tr, isSelf ? `${u.username} (current user)` : u.username);
+      appendCell(tr, u.email ?? "");
       appendCell(tr, u.role);
       appendCell(tr, u.status);
-      appendCell(tr, u.createdAt);
+      appendCell(tr, formatCreatedAt(u.createdAt));
 
       const actionTd = doc.createElement("td");
       const actions = doc.createElement("div");
@@ -693,7 +702,7 @@ export async function mountAdminApp(
     if (state.grants.length === 0) {
       const tr = doc.createElement("tr");
       const td = doc.createElement("td");
-      td.colSpan = 5;
+      td.colSpan = 6;
       td.textContent = "No plugin grants found.";
       tr.appendChild(td);
       grantsTbody.appendChild(tr);

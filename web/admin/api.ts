@@ -13,6 +13,8 @@ export class AdminApiError extends Error {
 export interface AdminUser {
   userId: string;
   username: string;
+  email?: string;
+  emailVerifiedAt?: string;
   role: string;
   status: string;
   createdAt: string;

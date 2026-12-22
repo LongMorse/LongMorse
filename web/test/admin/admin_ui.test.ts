@@ -89,10 +89,11 @@ test("admin_ui: loads via Promise.allSettled, enforces self-lockout UI, CSRF/Con
           {
             userId: "u-alice",
             username: "alice",
+            email: "alice@example.com",
             role: "admin",
             status: "active",
-            createdAt: "2026-12-16T00:00:00Z",
-            updatedAt: "2026-12-16T00:00:00Z",
+            createdAt: "2026-12-16T01:23:45.678901234Z",
+            updatedAt: "2026-12-16T01:23:45.678901234Z",
           },
           {
             userId: "u-bob",
@@ -172,6 +173,12 @@ test("admin_ui: loads via Promise.allSettled, enforces self-lockout UI, CSRF/Con
   // Self-Disable and Self-Delete buttons on alice row are disabled.
   const rows = [...doc.querySelectorAll("#users-tbody tr")];
   assert.equal(rows.length, 2);
+  const aliceCells = [...rows[0]!.querySelectorAll("td")].map((td) => td.textContent);
+  assert.equal(aliceCells[1], "alice@example.com");
+  assert.equal(aliceCells[4], "2026-12-16 01:23:45");
+  const bobCells = [...rows[1]!.querySelectorAll("td")].map((td) => td.textContent);
+  assert.equal(bobCells[1], "");
+  assert.equal(bobCells[4], "2026-12-16 00:00:00");
   const aliceBtns = [...rows[0]!.querySelectorAll("button")];
   assert.equal(aliceBtns[0]?.disabled, true); // Disable
   assert.equal(aliceBtns[1]?.disabled, false); // Reset Password
@@ -296,10 +303,11 @@ test("admin_ui: Grants plugin <select> filters to admin-gated plugins and userna
           {
             userId: "u-alice",
             username: "alice",
+            email: "alice@example.com",
             role: "admin",
             status: "active",
-            createdAt: "2026-12-16T00:00:00Z",
-            updatedAt: "2026-12-16T00:00:00Z",
+            createdAt: "2026-12-16T01:23:45.678901234Z",
+            updatedAt: "2026-12-16T01:23:45.678901234Z",
           },
           {
             userId: "u-bob",
