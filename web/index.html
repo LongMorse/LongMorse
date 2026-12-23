@@ -205,10 +205,9 @@
         type="button"
         aria-label="Previous sentence (inactive — no reading loaded)"
         data-i18n-aria-label="prev-sentence-btn"
-        data-i18n="prev-sentence-btn-text"
         disabled
       >
-        &laquo; Prev
+        <span aria-hidden="true">&laquo;</span><span class="nav-btn-label" data-i18n="prev-sentence-btn-text">Prev</span>
       </button>
       <button
         id="play-pause-btn"
@@ -245,10 +244,9 @@
         type="button"
         aria-label="Next sentence (inactive — no reading loaded)"
         data-i18n-aria-label="next-sentence-btn"
-        data-i18n="next-sentence-btn-text"
         disabled
       >
-        Next &raquo;
+        <span class="nav-btn-label" data-i18n="next-sentence-btn-text">Next</span><span aria-hidden="true">&raquo;</span>
       </button>
       <button
         id="scrub-hint-btn"

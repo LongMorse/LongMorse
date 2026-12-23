@@ -539,6 +539,46 @@ input[type="checkbox"] {
   margin-right: auto;
 }
 
+@media (max-width: 480px) {
+  #bottom-controls {
+    flex-wrap: nowrap;
+    gap: 0.3rem;
+    padding: 0.5rem 0.4rem;
+  }
+
+  #bottom-controls button {
+    min-width: 44px;
+    padding: 0 0.45rem;
+    font-size: 0.92rem;
+    white-space: nowrap;
+  }
+
+  #threads-btn {
+    min-width: 44px;
+    padding: 0 0.35rem;
+  }
+
+  #play-pause-btn {
+    min-width: 56px;
+    padding: 0 0.5rem;
+  }
+}
+
+#prev-sentence-btn,
+#next-sentence-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+}
+
+@media (max-width: 349px) {
+  #prev-sentence-btn .nav-btn-label,
+  #next-sentence-btn .nav-btn-label {
+    display: none;
+  }
+}
+
 /* Drawers & modals */
 .modal-backdrop {
   position: fixed;
