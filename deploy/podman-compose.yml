@@ -36,6 +36,8 @@ services:
     image: ${LONGMORSE_TEXT_IMAGE:-localhost/longmorse-text:local}
     container_name: longmorse-text
     restart: unless-stopped
+    environment:
+      LONGMORSE_TEXT_LISTEN_ADDR: ":8081"
     networks:
       - longmorse_internal
 
