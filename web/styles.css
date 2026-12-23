@@ -479,10 +479,10 @@ input[type="checkbox"] {
 /* Progress bar & footer controls */
 #progress-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem 1rem;
+  gap: 0.5rem 0.65rem;
   padding: 0.4rem 0.75rem;
   background: var(--bg-elevated);
   border-top: 1px solid var(--border);
@@ -490,8 +490,15 @@ input[type="checkbox"] {
   color: var(--fg-muted);
 }
 
+#time-progress,
+#sentence-progress,
+.mute-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .thread-progress {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
