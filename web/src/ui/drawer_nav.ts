@@ -345,6 +345,7 @@ export class NavDrawerController {
   private authMode: AuthFormMode = "signin";
   private authStatusMsg: string | null = null;
   private authErrorMsg: string | null = null;
+  private lastLoginUsername = "";
 
   constructor(
     private readonly el: NavDrawerElements,
@@ -1456,6 +1457,7 @@ export class NavDrawerController {
     uInput.type = "text";
     uInput.autocomplete = "username";
     uInput.required = true;
+    uInput.value = this.lastLoginUsername;
     uRow.append(uLbl, uInput);
 
     const pRow = doc.createElement("div");
@@ -1473,23 +1475,37 @@ export class NavDrawerController {
     const submit = doc.createElement("button");
     submit.type = "submit";
     submit.className = "primary-btn";
-    submit.textContent = this.locale.staticText["auth-signin-btn"] ?? "Sign in";
+    const idleLabel = this.locale.staticText["auth-signin-btn"] ?? "Sign in";
+    submit.textContent = idleLabel;
 
     form.append(uRow, pRow, submit);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
+      const username = uInput.value.trim();
+      this.lastLoginUsername = username;
       this.authErrorMsg = null;
       this.authStatusMsg = null;
-      void this.cb.onLogin(uInput.value.trim(), pInput.value).catch((err: unknown) => {
-        if (err instanceof HttpStatusError && err.status === 403 && err.code === "email_not_verified") {
-          this.authErrorMsg = isEs
-            ? "Verifica tu correo antes de iniciar sesión. Pega tu token o vuelve a enviar Crear cuenta con el mismo usuario y correo para reenviarlo (se conserva tu contraseña original)."
-            : "Please verify your email before signing in. Paste your token or re-submit Create account with the same username and email to resend (your original password is kept).";
-        } else {
-          this.authErrorMsg = err instanceof Error ? err.message : String(err);
-        }
-        this.renderActiveSection();
-      });
+      submit.disabled = true;
+      submit.textContent = isEs ? "Iniciando sesión…" : "Signing in…";
+      void this.cb.onLogin(username, pInput.value).then(
+        () => {
+          this.lastLoginUsername = "";
+        },
+        (err: unknown) => {
+          if (err instanceof HttpStatusError && err.status === 401 && err.code === "invalid_credentials") {
+            this.authErrorMsg = isEs
+              ? "Usuario o contraseña incorrectos."
+              : "Incorrect username or password.";
+          } else if (err instanceof HttpStatusError && err.status === 403 && err.code === "email_not_verified") {
+            this.authErrorMsg = isEs
+              ? "Verifica tu correo antes de iniciar sesión. Pega tu token o vuelve a enviar Crear cuenta con el mismo usuario y correo para reenviarlo (se conserva tu contraseña original)."
+              : "Please verify your email before signing in. Paste your token or re-submit Create account with the same username and email to resend (your original password is kept).";
+          } else {
+            this.authErrorMsg = err instanceof Error ? err.message : String(err);
+          }
+          this.renderActiveSection();
+        },
+      );
     });
     panel.appendChild(form);
   }

@@ -248,3 +248,23 @@ test("drawer_nav link-opened reset view hides token input and submits captured t
   assert.deepEqual(confirmed, [["tok_from_reset_link", "new-secure-password-1"]]);
   assert.equal(cleared, true);
 });
+
+test("Issue #32: drawer_nav displays localized error and preserves username on 401 invalid_credentials", async () => {
+  const { accountPanel, controller } = makeDrawer({
+    onLogin: async () => {
+      throw new HttpStatusError(401, "invalid_credentials", "invalid username or password", "req-3");
+    },
+  });
+  const EventCtor = accountPanel.ownerDocument.defaultView!.Event;
+  controller.open(baseState({ registrationEnabled: false }), "account");
+  (accountPanel.querySelector("#login-username") as HTMLInputElement).value = "alice";
+  (accountPanel.querySelector("#login-password") as HTMLInputElement).value = "wrong-password";
+  (accountPanel.querySelector("form") as HTMLFormElement).dispatchEvent(new EventCtor("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const alertEl = accountPanel.querySelector('[role="alert"]');
+  assert.ok(alertEl);
+  assert.match(alertEl.textContent ?? "", /Incorrect username or password/i);
+  assert.equal((accountPanel.querySelector("#login-username") as HTMLInputElement).value, "alice");
+  assert.equal((accountPanel.querySelector('button[type="submit"]') as HTMLButtonElement).disabled, false);
+});
