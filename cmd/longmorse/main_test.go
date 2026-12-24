@@ -130,3 +130,19 @@ func TestServeRegistrationValidation(t *testing.T) {
 		t.Fatalf("expected exitUsage (%d) when registration enabled without origin/from, got %d (%s)", exitUsage, code, errBuf.String())
 	}
 }
+
+func TestInitAlertsLoggerFailSafe(t *testing.T) {
+	badPath := filepath.Join(t.TempDir(), "alerts.json")
+	if err := os.WriteFile(badPath, []byte(`{invalid json`), 0o600); err != nil {
+		t.Fatalf("write bad alerts.json: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	logger, cleanup, code := initAlertsLogger(badPath, &out, &errBuf)
+	defer cleanup()
+	if code != exitOK || logger == nil {
+		t.Fatalf("expected fail-safe exitOK with usable logger, got code=%d logger=%v", code, logger)
+	}
+	if !strings.Contains(out.String(), `"alerts_config_invalid"`) {
+		t.Fatalf("expected alerts_config_invalid error log, got: %s", out.String())
+	}
+}

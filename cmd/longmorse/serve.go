@@ -202,8 +202,8 @@ func initAlertsLogger(alertsFile string, stdout, stderr io.Writer) (*obs.Logger,
 	}
 	alertsCfg, alertErr := obs.LoadAlertsConfig(alertsFile)
 	if alertErr != nil {
-		_, _ = fmt.Fprintf(stderr, "invalid alerts config: %v\n", alertErr) //nolint:errcheck // CLI stderr
-		return nil, nil, exitUsage
+		logger.Error("alerts_config_invalid", "path", alertsFile, "error", alertErr.Error())
+		return logger, func() {}, exitOK
 	}
 	if !alertsCfg.Enabled {
 		return logger, func() {}, exitOK
