@@ -37,10 +37,11 @@ type alertKey struct {
 
 // Logger wraps slog with structured audit helpers and edge-triggered alert cooldowns.
 type Logger struct {
-	slog       *slog.Logger
-	now        func() time.Time
-	mu         sync.Mutex
-	lastAlerts map[alertKey]time.Time
+	baseHandler slog.Handler
+	slog        *slog.Logger
+	now         func() time.Time
+	mu          sync.Mutex
+	lastAlerts  map[alertKey]time.Time
 }
 
 // NewLogger creates a JSON Logger writing to w (defaults to os.Stdout when nil).
@@ -52,10 +53,21 @@ func NewLogger(w io.Writer) *Logger {
 		Level: slog.LevelInfo,
 	})
 	return &Logger{
-		slog:       slog.New(handler),
-		now:        time.Now,
-		lastAlerts: make(map[alertKey]time.Time),
+		baseHandler: handler,
+		slog:        slog.New(handler),
+		now:         time.Now,
+		lastAlerts:  make(map[alertKey]time.Time),
 	}
+}
+
+// WithNotifier attaches an optional asynchronous push-alert Notifier.
+func (l *Logger) WithNotifier(n Notifier) *Logger {
+	if n == nil {
+		l.slog = slog.New(l.baseHandler)
+		return l
+	}
+	l.slog = slog.New(&alertingHandler{next: l.baseHandler, notifier: n})
+	return l
 }
 
 // WithClock overrides the clock used for alert cooldown evaluation (useful in tests).

@@ -100,7 +100,11 @@ func serveLoop(
 		return exitRuntime
 	}
 
-	logger := obs.NewLogger(stdout)
+	logger, closeAlerts, code := initAlertsLogger(cfg.AlertsFile, stdout, stderr)
+	if code != exitOK {
+		return code
+	}
+	defer closeAlerts()
 	manifests := pluginproxy.NewManifestCache(validator, logger)
 	proxy := pluginproxy.NewProxy(manifests)
 	cleanup := admin.NewCleanupRunner(st, logger)
@@ -189,6 +193,24 @@ func serveLoop(
 			runMaintenanceTick(ctx, st, cleanup, apiSrv.CurrentPlugins(), logger)
 		}
 	}
+}
+
+func initAlertsLogger(alertsFile string, stdout, stderr io.Writer) (*obs.Logger, func(), int) {
+	logger := obs.NewLogger(stdout)
+	if alertsFile == "" {
+		return logger, func() {}, exitOK
+	}
+	alertsCfg, alertErr := obs.LoadAlertsConfig(alertsFile)
+	if alertErr != nil {
+		_, _ = fmt.Fprintf(stderr, "invalid alerts config: %v\n", alertErr) //nolint:errcheck // CLI stderr
+		return nil, nil, exitUsage
+	}
+	if !alertsCfg.Enabled {
+		return logger, func() {}, exitOK
+	}
+	notifier := obs.NewPushoverNotifier(alertsCfg, stderr)
+	logger.WithNotifier(notifier)
+	return logger, notifier.Close, exitOK
 }
 
 func buildInProcessAdminService(

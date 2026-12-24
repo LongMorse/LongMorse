@@ -182,6 +182,7 @@ Templates are provided at [nginx.conf](../../deploy/reverse-proxy/nginx.conf) an
 | *(env only)* | `LONGMORSE_SMTP_PORT` | `587` | Outbound SMTP port (`1..65535`; `465` uses implicit TLS) |
 | *(env only)* | `LONGMORSE_SMTP_USER` | `""` | Optional SMTP auth username (must be paired with password) |
 | *(env only)* | `LONGMORSE_SMTP_PASSWORD` | `""` | Optional SMTP auth password (redacted in logs; env-only, never a CLI flag) |
+| *(env only)* | `LONGMORSE_ALERTS_FILE` | `""` | Optional path to JSON push-alert configuration (off by default) |
 
 When `LONGMORSE_REGISTRATION_ENABLED=false` (the default), no SMTP or public-origin configuration is required, `/auth/register`, `/auth/verify-email`, and `/auth/password-reset/*` return `404`, and the client hides registration and password-recovery controls.
 
@@ -226,6 +227,74 @@ All registration and SMTP settings are **environment-variable only** (keeping `L
 
 4. **Rollback:**
    * To disable self-registration at any time, set `LONGMORSE_REGISTRATION_ENABLED=false` and restart `longmorse serve`. Existing verified users continue signing in normally.
+
+---
+
+## Push Alerts (Pushover)
+
+Push alerting is **optional and off by default**. To enable Pushover notifications for server logs, point `LONGMORSE_ALERTS_FILE` at a read-only JSON file (for example `/config/alerts.json`).
+
+Minimal configuration (all other fields are optional and can be omitted to use the built-in defaults):
+
+```json
+{
+  "enabled": true,
+  "pushover": {
+    "appToken": "your-pushover-app-api-token",
+    "userKey": "your-pushover-user-key"
+  }
+}
+```
+
+Optional fields with their built-in defaults:
+
+```json
+{
+  "enabled": true,
+  "minLevel": "error",
+  "alertsOnly": false,
+  "titleTemplate": "LongMorse [{{.Level}}]",
+  "messageTemplate": "{{.Message}}{{if .AlertEvent}} ({{.AlertEvent}}: {{.AlertSubject}}){{end}}{{with index .Attrs \"error\"}}: {{.}}{{end}}{{with index .Attrs \"ip\"}} [ip={{.}}]{{end}}",
+  "pushover": {
+    "appToken": "your-pushover-app-api-token",
+    "userKey": "your-pushover-user-key",
+    "priority": 0,
+    "sound": ""
+  }
+}
+```
+
+*   `titleTemplate` and `messageTemplate` can be omitted (or left blank) to use the built-in defaults shown above. Specify them only if you want to override the alert formatting.
+
+*   `minLevel` sets the **minimum log severity** that triggers a push notification (default `"error"`). Logs strictly below `minLevel` are still written to `stdout`, but are not sent to Pushover:
+    *   `"info"`: sends `INFO`, `WARN`, and `ERROR` logs (very noisy on active servers).
+    *   `"warn"`: sends `WARN` and `ERROR` logs.
+    *   `"error"`: sends only `ERROR` logs (including cooldown-throttled `"alert": true` events, which are always logged at `ERROR` level).
+*   Set `"alertsOnly": true` to send pushes **only** for structured `"alert": true` events (ignoring ordinary `ERROR` / `WARN` / `INFO` logs even if they meet `minLevel`).
+*   There is a **single** `titleTemplate` and `messageTemplate` applied to every pushed log record (Go `text/template` syntax with fields defined on [`AlertEvent`](../../internal/obs/alerts.go#L32): `.Time`, `.Level`, `.Message`, `.Alert`, `.AlertEvent`, `.AlertSubject`, and `.Attrs`, a `map[string]any` of structured attributes). Use conditional expressions (`if` / `with`) so one template renders cleanly for all log types:
+    *   **Default `messageTemplate`** (concise for every log type, surfacing optional `error` and `ip` attributes when present):
+        ```text
+        {{.Message}}{{if .AlertEvent}} ({{.AlertEvent}}: {{.AlertSubject}}){{end}}{{with index .Attrs "error"}}: {{.}}{{end}}{{with index .Attrs "ip"}} [ip={{.}}]{{end}}
+        ```
+        *   Alert log: `auth rate limit exceeded (auth_rate_limit_hit: register) [ip=203.0.113.10]`
+        *   HTTP error: `unhandled_http_error: boom`
+        *   Startup/server error: `http_server_failed: listen tcp :8080: bind: address already in use`
+    *   **All-attributes `messageTemplate`** (useful when you want full context on every push regardless of event type):
+        ```text
+        {{.Message}}{{range $k, $v := .Attrs}} {{$k}}={{$v}}{{end}}
+        ```
+        *   Alert log: `auth rate limit exceeded alert=true alert_event=auth_rate_limit_hit alert_subject=register ip=203.0.113.10`
+        *   HTTP error: `unhandled_http_error error=boom method=POST path=/auth/register requestId=9b1c4e2f-8a71-4c22-9f0a-1234567890ab`
+        *   Startup/server error: `http_server_failed error=listen tcp :8080: bind: address already in use`
+    *   **Minimal `messageTemplate`** (message and alert metadata only, no attributes):
+        ```text
+        {{.Message}}{{if .AlertEvent}} ({{.AlertEvent}}: {{.AlertSubject}}){{end}}
+        ```
+        *   Alert log: `auth rate limit exceeded (auth_rate_limit_hit: register)`
+        *   HTTP error: `unhandled_http_error`
+        *   Startup/server error: `http_server_failed`
+*   `pushover.priority` accepts `-2..1` (default `0`). Deliveries run asynchronously on a bounded queue so slow network calls never block HTTP requests.
+*   To turn alerts off, unset `LONGMORSE_ALERTS_FILE` or set `"enabled": false` and restart `longmorse serve`.
 
 ---
 

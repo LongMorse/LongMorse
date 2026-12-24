@@ -38,6 +38,7 @@ const (
 	EnvSMTPPort            = "LONGMORSE_SMTP_PORT"
 	EnvSMTPUser            = "LONGMORSE_SMTP_USER"
 	EnvSMTPPassword        = "LONGMORSE_SMTP_PASSWORD"
+	EnvAlertsFile          = "LONGMORSE_ALERTS_FILE"
 )
 
 // Schema and identifier validation constants.
@@ -167,6 +168,7 @@ type ServerConfig struct {
 	SMTPPort            int
 	SMTPUser            string
 	SMTPPassword        secret.String
+	AlertsFile          string
 }
 
 // DefaultServerConfig returns compiled-in default configuration values.
@@ -192,6 +194,7 @@ func ApplyEnv(cfg *ServerConfig, lookup func(string) (string, bool)) error {
 	applyStringEnv(lookup, EnvSMTPFrom, false, &cfg.SMTPFrom)
 	applyStringEnv(lookup, EnvSMTPHost, true, &cfg.SMTPHost)
 	applyStringEnv(lookup, EnvSMTPUser, false, &cfg.SMTPUser)
+	applyStringEnv(lookup, EnvAlertsFile, false, &cfg.AlertsFile)
 	if v, ok := lookup(EnvSMTPPassword); ok {
 		cfg.SMTPPassword = secret.New(v)
 	}
