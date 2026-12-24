@@ -108,3 +108,28 @@ CGO_ENABLED=0 go build -o longmorse-tck ./cmd/longmorse-tck
 *   `/v1/help` schema validity, `<= 64 KB` cap, and `ETag` / `304` handling when `capabilities.help: true`.
 
 Once `./longmorse-tck` exits `0`, add the plugin entry to `plugins.json`, add its endpoint pattern to `LONGMORSE_PLUGIN_URL_ALLOWLIST`, and run `longmorse admin plugin status --refresh` (or grant access with `longmorse admin grant add`).
+
+---
+
+## Step 5: Set Up Repository Automation (CI, Releases & Containers)
+
+Every LongMorse plugin repository should include the standard `Makefile` targets and three GitHub Actions workflows so new plugins match core and existing plugins (`LongMorse-Text`, `LongMorse-EPUB`):
+
+*   **`Makefile` targets:**
+    *   `hygiene` — fails if tracked files contain workstation-specific user home directory paths.
+    *   `lint` — checks `gofmt -l .`, `go vet ./...`, and `golangci-lint run ./...` (if the plugin embeds a compiled client worker, depend on `web-build` first).
+    *   `test` — runs Go unit tests (`go test -race -count=1 -cover ./...`) plus TypeScript typecheck/tests when the plugin ships a client worker.
+    *   `build` — compiles static `CGO_ENABLED=0` binaries.
+    *   `container` — builds the local image via `podman build -f Containerfile .`.
+*   **`.github/workflows/ci.yml`** (runs on `push` and `pull_request` to `main`):
+    *   `lint-and-hygiene` job: `actions/checkout@v4` (`fetch-depth: 0`), `actions/setup-go@v5` (`go-version: "1.27"`), `make hygiene`, `gofmt -l .`, `go vet ./...`, `golangci/golangci-lint-action@v7` (`version: v2.16.0`), and per-commit checks for intermediate PR commits.
+    *   `unit-tests` job: runs Go unit tests (`go test -count=1 -cover ./...` or `-race` when appropriate) and `make build`.
+    *   If the plugin ships a TypeScript client worker (like `LongMorse-EPUB`), also add `actions/setup-node@v4` (`node-version: "26"`, `cache: "npm"`), run `npm ci && npm run build:worker` before linting/Go tests, and run `npm run typecheck && npm run test:coverage` in `unit-tests`.
+*   **`.github/workflows/release.yml`** (runs on `push` of `v*` tags, `permissions: contents: write`):
+    *   Builds static `CGO_ENABLED=0 GOOS=linux` binaries for both `amd64` and `arm64` into `dist-release/` (building the worker bundle first if embedded).
+    *   Generates `dist-release/SHA256SUMS` via `sha256sum * > SHA256SUMS`.
+    *   Publishes the GitHub Release via `gh release create "${GITHUB_REF_NAME}" dist-release/* --generate-notes`.
+*   **`.github/workflows/container.yml`** (runs on `push` of `v*` tags, `permissions: contents: read, packages: write`):
+    *   Builds and pushes multi-arch (`linux/amd64,linux/arm64`) images from `Containerfile` to `ghcr.io/${{ github.repository }}` tagged with `type=ref,event=tag`.
+
+Copy the matching workflow files from `LongMorse-Text` (pure Go) or `LongMorse-EPUB` (Go + TypeScript worker) and replace the binary name and `cmd/...` path.
