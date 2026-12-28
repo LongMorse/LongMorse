@@ -385,6 +385,66 @@ test("timeline: compiles header.announceInMorse, heading, divider, poetry, and a
   assert.equal(prosignTl.tokens.some((t) => t.text.includes("invalid")), false);
 });
 
+test("timeline: visual-only headings do not emit extra paragraph separators", () => {
+  const doc: LongMorseDocument = {
+    schemaVersion: CORE_DOC_SCHEMA_VERSION,
+    pluginId: "bible",
+    unitId: "eng_bsb/mat/5",
+    parserVersion: 1,
+    language: "en",
+    title: "Matthew 5",
+    role: "bodymatter",
+    header: { display: "Matthew 5", announceInMorse: "Matthew 5" },
+    blocks: [
+      {
+        blockId: "h1",
+        kind: "heading",
+        level: 2,
+        runs: [
+          {
+            kind: "annotation",
+            annotationType: "heading",
+            label: "The Sermon on the Mount",
+            playability: "visual-only",
+          },
+        ],
+      },
+      {
+        blockId: "h2",
+        kind: "heading",
+        level: 2,
+        runs: [
+          {
+            kind: "annotation",
+            annotationType: "heading",
+            label: "The Beatitudes",
+            playability: "visual-only",
+          },
+        ],
+      },
+      {
+        blockId: "p1",
+        kind: "prose",
+        runs: [{ kind: "text", text: "When Jesus saw the crowds" }],
+      },
+    ],
+    warnings: [],
+  };
+
+  const tl = compileUnitTimeline(doc, { paragraphSeparator: "==" });
+  const seps = tl.tokens.filter((t) => t.kind === "separator");
+  assert.equal(seps.length, 1);
+  const headings = tl.tokens.filter((t) => t.headingLevel === 2);
+  assert.deepEqual(
+    headings.map((h) => h.annotationLabel),
+    ["The Sermon on the Mount", "The Beatitudes"],
+  );
+  assert.deepEqual(
+    tl.tokens.map((t) => t.kind),
+    ["header", "word", "word", "separator", "word", "word", "word", "word", "word"],
+  );
+});
+
 test("playback: transitions, reveal modes, scrubbing, undo, rebuild, and transcript helpers", () => {
   const doc: LongMorseDocument = {
     schemaVersion: 1,

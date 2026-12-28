@@ -445,17 +445,23 @@ export function compileUnitTimeline(
 
     if (block.kind === "heading") {
       const tokenIdxBefore = rawTokens.length;
-      if (rawTokens.length > 0) {
-        applyParagraphSeparator(rawTokens, paragraphSpec);
-      }
       const emitted = emitRuns(block.runs, block.blockId, block.level);
       if (emitted === 0) {
-        rawTokens.length = tokenIdxBefore;
-      } else {
-        const last = rawTokens[rawTokens.length - 1];
-        if (last) {
+        continue;
+      }
+      const hasKeyed = rawTokens
+        .slice(tokenIdxBefore)
+        .some((t) => (t.encodeText ?? t.text).trim().length > 0);
+      if (hasKeyed && tokenIdxBefore > 0) {
+        const added = rawTokens.splice(tokenIdxBefore);
+        applyParagraphSeparator(rawTokens, paragraphSpec);
+        rawTokens.push(...added);
+      }
+      const last = rawTokens[rawTokens.length - 1];
+      if (last) {
+        last.blockBoundaryAfter = true;
+        if (hasKeyed) {
           last.standaloneSentence = true;
-          last.blockBoundaryAfter = true;
         }
       }
       continue;
