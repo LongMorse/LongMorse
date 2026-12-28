@@ -11,13 +11,14 @@ import (
 )
 
 type bootstrapPluginDTO struct {
-	ID             string                        `json:"id"`
-	DisplayName    string                        `json:"displayName"`
-	Version        string                        `json:"version,omitempty"`
-	Status         string                        `json:"status"`
-	Capabilities   *contracts.PluginCapabilities `json:"capabilities,omitempty"`
-	SettingsSchema json.RawMessage               `json:"settingsSchema,omitempty"`
-	ClientPlugin   *contracts.ClientPluginBundle `json:"clientPlugin,omitempty"`
+	ID                   string                        `json:"id"`
+	DisplayName          string                        `json:"displayName"`
+	Version              string                        `json:"version,omitempty"`
+	OutlineSchemaVersion int                           `json:"outlineSchemaVersion,omitempty"`
+	Status               string                        `json:"status"`
+	Capabilities         *contracts.PluginCapabilities `json:"capabilities,omitempty"`
+	SettingsSchema       json.RawMessage               `json:"settingsSchema,omitempty"`
+	ClientPlugin         *contracts.ClientPluginBundle `json:"clientPlugin,omitempty"`
 }
 
 type bootstrapResponseDTO struct {
@@ -92,11 +93,12 @@ func (s *Server) buildBootstrapPlugin(r *http.Request, cfg config.PluginConfig) 
 
 	caps := st.Manifest.Capabilities
 	dto := bootstrapPluginDTO{
-		ID:           cfg.ID,
-		DisplayName:  st.Manifest.DisplayName,
-		Version:      st.Manifest.Version,
-		Status:       st.Status,
-		Capabilities: &caps,
+		ID:                   cfg.ID,
+		DisplayName:          st.Manifest.DisplayName,
+		Version:              st.Manifest.Version,
+		OutlineSchemaVersion: st.Manifest.OutlineSchemaVersion,
+		Status:               st.Status,
+		Capabilities:         &caps,
 	}
 	if st.Status == pluginproxy.StatusReady {
 		if len(st.Manifest.SettingsSchema) > 0 {

@@ -53,6 +53,7 @@ import {
   resolveEffectiveTopBarNavDepth,
   selectCatalogNodesForWork,
   selectNextPrefetchUnit,
+  selectStaleOnDemandWorks,
 } from "../core/remote_catalog.js";
 import {
   buildPluginBrowseParams,
@@ -533,6 +534,8 @@ export class LongMorseApp {
   private syncedSettingsRec!: SyncedSettingsRecord;
   private sessionMeta: SessionMeta = { lastSignedInUser: null };
   private plugins: BootstrapPlugin[] = [];
+  private failedOutlineRefreshKeys = new Set<string>();
+  private outlineRefreshInFlight = false;
   private pluginMetaRecords: PluginMetadataRecord[] = [];
   private coreHelpByLocale = new Map<string, HelpDocument>();
   private coreHelpInFlight = new Map<string, Promise<void>>();
@@ -1070,6 +1073,9 @@ export class LongMorseApp {
       id: m.pluginId,
       displayName: m.displayName,
       ...(m.version ? { version: m.version } : {}),
+      ...(m.outlineSchemaVersion !== undefined
+        ? { outlineSchemaVersion: m.outlineSchemaVersion }
+        : {}),
       status: m.status,
       ...(m.capabilities ? { capabilities: m.capabilities } : {}),
       ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
@@ -1315,12 +1321,16 @@ export class LongMorseApp {
         id: m.pluginId,
         displayName: m.displayName,
         ...(m.version ? { version: m.version } : {}),
+        ...(m.outlineSchemaVersion !== undefined
+          ? { outlineSchemaVersion: m.outlineSchemaVersion }
+          : {}),
         status: m.status,
         ...(m.capabilities ? { capabilities: m.capabilities } : {}),
         ...(m.settingsSchema ? { settingsSchema: m.settingsSchema } : {}),
         ...(m.clientPlugin ? { clientPlugin: m.clientPlugin } : {}),
       }));
       void this.prefetchPluginHelp();
+      void this.refreshStaleOnDemandOutlines();
 
       if (boot.authenticated && boot.principal) {
         this.principal = boot.principal;
@@ -3309,12 +3319,110 @@ export class LongMorseApp {
         : nodeHint?.language
           ? { language: nodeHint.language }
           : {}),
+      ...(plugin.outlineSchemaVersion !== undefined
+        ? { outlineSchemaVersion: plugin.outlineSchemaVersion }
+        : {}),
       addedAt: new Date().toISOString(),
     };
     await this.idb.putWorkOutline(libWork, flatNodes);
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     return libWork;
+  }
+
+  private async fetchAndStoreRefreshedOutline(
+    work: LibraryWorkRecord,
+    plugin: BootstrapPlugin,
+    uiLang: string,
+    params: URLSearchParams,
+  ): Promise<void> {
+    const outline = await this.http.fetchPluginOutline(
+      work.pluginId,
+      work.workRef,
+      uiLang,
+      params,
+    );
+    const flatNodes = flattenWorkOutline(work.pluginId, outline, "remote");
+    const updatedWork: LibraryWorkRecord = {
+      ...work,
+      workTitle: outline.workTitle,
+      ...(outline.canonicalWorkId
+        ? { canonicalWorkId: outline.canonicalWorkId }
+        : {}),
+      ...(outline.editionLabel ? { editionLabel: outline.editionLabel } : {}),
+      ...(outline.language ? { language: outline.language } : {}),
+      topBarNavDepth: resolveEffectiveTopBarNavDepth(
+        outline.topBarNavDepth ?? work.topBarNavDepth,
+        flatNodes,
+      ),
+      outlineSchemaVersion: plugin.outlineSchemaVersion,
+    };
+    await this.idb.putWorkOutline(updatedWork, flatNodes);
+  }
+
+  private async refreshStaleOnDemandOutlines(): Promise<void> {
+    if (
+      this.outlineRefreshInFlight ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) {
+      return;
+    }
+    const active = this.getActiveThread()?.currentThread ?? null;
+    const stale = selectStaleOnDemandWorks(
+      this.libraryWorks,
+      this.plugins,
+      active ? { pluginId: active.pluginId, workId: active.workId } : null,
+      this.failedOutlineRefreshKeys,
+    );
+    if (stale.length === 0) {
+      return;
+    }
+    this.outlineRefreshInFlight = true;
+    let updatedAny = false;
+    try {
+      const uiLang = this.getUiLanguage();
+      for (const { work, plugin } of stale) {
+        const key = `${work.pluginId}:${work.workId}`;
+        const params = buildPluginBrowseParams(
+          work.pluginId,
+          plugin.settingsSchema,
+          this.syncedSettingsRec.settings,
+          active ?? { language: uiLang, pluginSettings: {} },
+        );
+        try {
+          await this.fetchAndStoreRefreshedOutline(work, plugin, uiLang, params);
+          updatedAny = true;
+        } catch (err) {
+          if (err instanceof HttpStatusError && err.status === 429) {
+            const waitSec = Math.min(Math.max(err.retryAfterSec ?? 1, 1), 60);
+            await new Promise<void>((resolve) =>
+              setTimeout(resolve, waitSec * 1000),
+            );
+            try {
+              await this.fetchAndStoreRefreshedOutline(work, plugin, uiLang, params);
+              updatedAny = true;
+              continue;
+            } catch {
+              this.failedOutlineRefreshKeys.add(key);
+              continue;
+            }
+          }
+          if (err instanceof HttpStatusError && err.status === 404) {
+            console.warn(
+              `outline refresh skipped (404) for ${work.pluginId}/${work.workRef}`,
+            );
+          }
+          this.failedOutlineRefreshKeys.add(key);
+        }
+      }
+      if (updatedAny) {
+        this.libraryWorks = await this.idb.listLibraryWorks();
+        this.catalogNodes = await this.idb.listCatalogNodes();
+        this.refreshOpenDrawers();
+      }
+    } finally {
+      this.outlineRefreshInFlight = false;
+    }
   }
 
   private async hydrateThreadWork(

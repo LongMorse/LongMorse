@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LongMorseHttpClient } from "../../src/adapters/http_client.js";
+import {
+  HttpStatusError,
+  LongMorseHttpClient,
+} from "../../src/adapters/http_client.js";
 
 interface CapturedFetchCall {
   url: string;
@@ -122,5 +125,33 @@ test("http_client: registration and password-reset endpoints send POST with CSRF
       "1",
     );
     assert.deepEqual(JSON.parse(String(call.init?.body)), body);
+  }
+});
+
+test("http_client: HttpStatusError parses numeric Retry-After header", async () => {
+  const cases: Array<{ header: string | null; want: number | undefined }> = [
+    { header: "5", want: 5 },
+    { header: "0", want: undefined },
+    { header: "-3", want: undefined },
+    { header: "Wed, 21 Oct 2026 07:28:00 GMT", want: undefined },
+    { header: null, want: undefined },
+  ];
+  for (const tc of cases) {
+    const client = new LongMorseHttpClient({
+      fetchFn: async () =>
+        new Response(JSON.stringify({ error: { code: "rate_limited", message: "Slow down" } }), {
+          status: 429,
+          headers: tc.header !== null ? { "Retry-After": tc.header } : undefined,
+        }),
+    });
+    let caught: unknown;
+    try {
+      await client.fetchPluginOutline("bible", "eng_webu", "en", new URLSearchParams());
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof HttpStatusError);
+    assert.equal(caught.status, 429);
+    assert.equal(caught.retryAfterSec, tc.want);
   }
 });

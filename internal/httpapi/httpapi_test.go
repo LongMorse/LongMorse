@@ -147,6 +147,7 @@ func TestAuthBootstrapAndStaticCSP(t *testing.T) {
 				"apiVersion":                   1,
 				"id":                           "sample-text",
 				"version":                      "0.1.0",
+				"outlineSchemaVersion":         2,
 				"displayName":                  "Sample",
 				"minCoreDocumentSchemaVersion": 1,
 				"maxCoreDocumentSchemaVersion": 1,
@@ -244,7 +245,7 @@ func TestAuthBootstrapAndStaticCSP(t *testing.T) {
 
 	// Bootstrap authenticated: sees sample-text (ready, rewritten worker URL), omits secret-src.
 	recBoot := doReq(t, h.handler, http.MethodGet, "/api/me/bootstrap", "", sessCookies, nil)
-	if recBoot.Code != http.StatusOK || strings.Contains(recBoot.Body.String(), "secret-src") || !strings.Contains(recBoot.Body.String(), "/plugins/sample-text/client/"+workerHash[:16]+"/worker.js") {
+	if recBoot.Code != http.StatusOK || strings.Contains(recBoot.Body.String(), "secret-src") || !strings.Contains(recBoot.Body.String(), "/plugins/sample-text/client/"+workerHash[:16]+"/worker.js") || !strings.Contains(recBoot.Body.String(), `"outlineSchemaVersion":2`) {
 		t.Fatalf("unexpected auth bootstrap: %d %s", recBoot.Code, recBoot.Body.String())
 	}
 

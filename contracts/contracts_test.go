@@ -500,3 +500,37 @@ func TestBrowseSearchAndFacetsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginManifestOutlineSchemaVersion(t *testing.T) {
+	v, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	base := func(extra string) []byte {
+		return []byte(`{
+			"apiVersion": 1,
+			"id": "sample",
+			"version": "1.0.0",
+			"displayName": "Sample",
+			"minCoreDocumentSchemaVersion": 1,
+			"maxCoreDocumentSchemaVersion": 1,
+			"requiresAuthenticatedUser": false,
+			"capabilities": {"browse": true, "search": false, "localExtensions": [], "userCleanup": false}` + extra + `
+		}`)
+	}
+	if err := v.ValidatePluginManifest(base("")); err != nil {
+		t.Fatalf("manifest without outlineSchemaVersion should be valid: %v", err)
+	}
+	if err := v.ValidatePluginManifest(base(`, "outlineSchemaVersion": 1`)); err != nil {
+		t.Fatalf("manifest with outlineSchemaVersion=1 should be valid: %v", err)
+	}
+	for _, extra := range []string{
+		`, "outlineSchemaVersion": 0`,
+		`, "outlineSchemaVersion": -1`,
+		`, "outlineSchemaVersion": "1"`,
+	} {
+		if err := v.ValidatePluginManifest(base(extra)); err == nil {
+			t.Fatalf("expected validation error for%s", extra)
+		}
+	}
+}

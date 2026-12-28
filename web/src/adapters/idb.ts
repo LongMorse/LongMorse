@@ -553,6 +553,9 @@ export class LongMorseIDB {
               pluginId: bp.id,
               displayName: bp.displayName,
               ...(bp.version ? { version: bp.version } : {}),
+              ...(bp.outlineSchemaVersion !== undefined
+                ? { outlineSchemaVersion: bp.outlineSchemaVersion }
+                : {}),
               status: bp.status,
               capabilities: bp.capabilities,
               settingsSchema: bp.settingsSchema,
@@ -564,6 +567,13 @@ export class LongMorseIDB {
               displayName: prev?.displayName ?? bp.displayName,
               ...(bp.version || prev?.version
                 ? { version: bp.version ?? prev?.version }
+                : {}),
+              ...(bp.outlineSchemaVersion !== undefined ||
+              prev?.outlineSchemaVersion !== undefined
+                ? {
+                    outlineSchemaVersion:
+                      bp.outlineSchemaVersion ?? prev?.outlineSchemaVersion,
+                  }
                 : {}),
               status: bp.status,
               capabilities: bp.capabilities ?? prev?.capabilities,

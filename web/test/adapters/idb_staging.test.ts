@@ -129,6 +129,7 @@ test("idb: mergePluginMetadata preserves cached settingsSchema when unavailable"
     {
       id: "src-1",
       displayName: "Source 1",
+      outlineSchemaVersion: 2,
       status: "ready",
       capabilities: {
         browse: true,
@@ -151,6 +152,7 @@ test("idb: mergePluginMetadata preserves cached settingsSchema when unavailable"
     },
   ]);
   assert.equal(initial.length, 1);
+  assert.equal(initial[0]?.outlineSchemaVersion, 2);
   assert.ok(initial[0]?.settingsSchema);
 
   const afterOutage = await idb.mergePluginMetadata([
@@ -161,6 +163,7 @@ test("idb: mergePluginMetadata preserves cached settingsSchema when unavailable"
     },
   ]);
   assert.equal(afterOutage[0]?.status, "unavailable");
+  assert.equal(afterOutage[0]?.outlineSchemaVersion, 2);
   assert.ok(afterOutage[0]?.settingsSchema);
   assert.deepEqual(afterOutage[0]?.capabilities?.localExtensions, [".txt"]);
 

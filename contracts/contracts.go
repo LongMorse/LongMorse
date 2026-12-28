@@ -42,6 +42,7 @@ type PluginManifest struct {
 	APIVersion                   int                 `json:"apiVersion"`
 	ID                           string              `json:"id"`
 	Version                      string              `json:"version"`
+	OutlineSchemaVersion         int                 `json:"outlineSchemaVersion,omitempty"`
 	DisplayName                  string              `json:"displayName"`
 	MinCoreDocumentSchemaVersion int                 `json:"minCoreDocumentSchemaVersion"`
 	MaxCoreDocumentSchemaVersion int                 `json:"maxCoreDocumentSchemaVersion"`

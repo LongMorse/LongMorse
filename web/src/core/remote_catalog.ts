@@ -2,6 +2,7 @@ import { selectDefaultUnitNode } from "./playback.js";
 import { encodeContentVariantQuery } from "./storage.js";
 import type {
   AcquisitionMode,
+  BootstrapPlugin,
   BrowseNode,
   CatalogNodeRecord,
   CatalogTreeNode,
@@ -504,4 +505,55 @@ export function findAlignedTargetUnit(
     }
   }
   return { unit: selectDefaultUnitNode(units), matchedCanonical: false };
+}
+
+/**
+ * Selects remote `on-demand` library works whose ready plugin declares an
+ * `outlineSchemaVersion` that differs from (or is missing on) the stored record.
+ * If `activeWork` is stale, it is placed first so the user's current work refreshes
+ * before background works.
+ */
+export function selectStaleOnDemandWorks(
+  libraryWorks: readonly LibraryWorkRecord[],
+  plugins: readonly BootstrapPlugin[],
+  activeWork?: { pluginId: string; workId: string } | null,
+  skippedKeys?: ReadonlySet<string>,
+): Array<{ work: LibraryWorkRecord; plugin: BootstrapPlugin }> {
+  const pluginById = new Map<string, BootstrapPlugin>();
+  for (const p of plugins) {
+    if (
+      p.status === "ready" &&
+      p.capabilities?.workOutline &&
+      p.outlineSchemaVersion !== undefined
+    ) {
+      pluginById.set(p.id, p);
+    }
+  }
+
+  const stale: Array<{ work: LibraryWorkRecord; plugin: BootstrapPlugin }> = [];
+  let activeEntry: { work: LibraryWorkRecord; plugin: BootstrapPlugin } | null = null;
+  for (const work of libraryWorks) {
+    if (work.acquisition !== "on-demand" || work.origin !== "remote") {
+      continue;
+    }
+    const key = `${work.pluginId}:${work.workId}`;
+    if (skippedKeys?.has(key)) {
+      continue;
+    }
+    const plugin = pluginById.get(work.pluginId);
+    if (!plugin || work.outlineSchemaVersion === plugin.outlineSchemaVersion) {
+      continue;
+    }
+    const entry = { work, plugin };
+    if (
+      activeWork &&
+      work.pluginId === activeWork.pluginId &&
+      work.workId === activeWork.workId
+    ) {
+      activeEntry = entry;
+    } else {
+      stale.push(entry);
+    }
+  }
+  return activeEntry ? [activeEntry, ...stale] : stale;
 }

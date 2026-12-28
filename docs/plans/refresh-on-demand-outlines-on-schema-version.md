@@ -1,6 +1,6 @@
 # Plan: Refresh On-Demand Work Outlines on `outlineSchemaVersion` Change
 
-**Status:** Draft (not started)
+**Status:** Implemented
 
 ## Goal
 

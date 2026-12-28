@@ -17,12 +17,14 @@ import {
   resolveEffectiveTopBarNavDepth,
   selectCatalogNodesForWork,
   selectNextPrefetchUnit,
+  selectStaleOnDemandWorks,
 } from "../../src/core/remote_catalog.js";
 import {
   createDefaultListeningThread,
   createDefaultSyncedSettings,
 } from "../../src/core/storage.js";
 import type {
+  BootstrapPlugin,
   BrowseNode,
   CatalogNodeRecord,
   LibraryWorkRecord,
@@ -645,4 +647,98 @@ test("mergeWorkUnitsForNavigation skips archive container BrowseNode when unpack
   assert.equal(mergedSingle.length, 1);
   assert.equal(mergedSingle[0]?.unitId, "samples/book/01-ch1");
   assert.equal(resolveEffectiveTopBarNavDepth(undefined, mergedSingle), 0);
+});
+
+test("selectStaleOnDemandWorks refreshes only declared outlineSchemaVersion changes and prioritizes active work", () => {
+  const mkWork = (overrides: Partial<LibraryWorkRecord>): LibraryWorkRecord => ({
+    pluginId: "plugin-a",
+    workId: "w1",
+    workTitle: "Work 1",
+    workRef: "w1",
+    origin: "remote",
+    acquisition: "on-demand",
+    topBarNavDepth: 2,
+    addedAt: "2026-12-28T00:00:00Z",
+    ...overrides,
+  });
+  const plugins: BootstrapPlugin[] = [
+    {
+      id: "plugin-a",
+      displayName: "Plugin A",
+      version: "2.0.0",
+      outlineSchemaVersion: 2,
+      status: "ready",
+      capabilities: {
+        browse: true,
+        search: true,
+        localExtensions: [],
+        userCleanup: false,
+        workOutline: true,
+      },
+    },
+    {
+      id: "plugin-no-schema-ver",
+      displayName: "Plugin No Schema Ver",
+      version: "9.9.9",
+      status: "ready",
+      capabilities: {
+        browse: true,
+        search: true,
+        localExtensions: [],
+        userCleanup: false,
+        workOutline: true,
+      },
+    },
+    {
+      id: "plugin-offline",
+      displayName: "Plugin Offline",
+      version: "1.0.0",
+      outlineSchemaVersion: 3,
+      status: "unavailable",
+      capabilities: {
+        browse: true,
+        search: true,
+        localExtensions: [],
+        userCleanup: false,
+        workOutline: true,
+      },
+    },
+    {
+      id: "plugin-no-outline",
+      displayName: "Plugin No Outline",
+      version: "1.0.0",
+      outlineSchemaVersion: 2,
+      status: "ready",
+      capabilities: {
+        browse: true,
+        search: true,
+        localExtensions: [],
+        userCleanup: false,
+        workOutline: false,
+      },
+    },
+  ];
+  const works: LibraryWorkRecord[] = [
+    mkWork({ workId: "legacy", workRef: "legacy" }), // missing outlineSchemaVersion -> stale
+    mkWork({ workId: "current-match", outlineSchemaVersion: 2 }), // matches (even after plugin.version bump) -> skip
+    mkWork({ workId: "old-ver", workRef: "old-ver", outlineSchemaVersion: 1 }), // mismatch -> stale
+    mkWork({ workId: "skipped", outlineSchemaVersion: 1 }), // in skippedKeys -> skip
+    mkWork({ workId: "dl-only", acquisition: "download", outlineSchemaVersion: 1 }), // not on-demand -> skip
+    mkWork({ workId: "local-only", origin: "local", outlineSchemaVersion: 1 }), // local -> skip
+    mkWork({ pluginId: "plugin-no-schema-ver", workId: "no-ver" }), // plugin omits field -> skip
+    mkWork({ pluginId: "plugin-offline", workId: "off", outlineSchemaVersion: 1 }), // plugin unavailable -> skip
+    mkWork({ pluginId: "plugin-no-outline", workId: "no-ol", outlineSchemaVersion: 1 }), // workOutline:false -> skip
+  ];
+
+  const stale = selectStaleOnDemandWorks(
+    works,
+    plugins,
+    { pluginId: "plugin-a", workId: "old-ver" },
+    new Set(["plugin-a:skipped"]),
+  );
+
+  assert.deepEqual(
+    stale.map((s) => `${s.work.pluginId}:${s.work.workId}`),
+    ["plugin-a:old-ver", "plugin-a:legacy"],
+  );
 });

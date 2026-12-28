@@ -38,6 +38,7 @@ export class HttpStatusError extends Error {
     message: string,
     public readonly requestId: string,
     public readonly bodyJson?: Record<string, unknown>,
+    public readonly retryAfterSec?: number,
   ) {
     super(message);
     this.name = "HttpStatusError";
@@ -143,8 +144,19 @@ export class LongMorseHttpClient {
       } catch {
         // Non-JSON error body.
       }
+      const raRaw = resp.headers.get("Retry-After");
+      const raParsed = raRaw ? Number.parseInt(raRaw.trim(), 10) : Number.NaN;
+      const retryAfterSec =
+        Number.isFinite(raParsed) && raParsed > 0 ? raParsed : undefined;
       this.recordFailure(method, path, resp.status, code, reqId);
-      throw new HttpStatusError(resp.status, code, msg, reqId, errJson);
+      throw new HttpStatusError(
+        resp.status,
+        code,
+        msg,
+        reqId,
+        errJson,
+        retryAfterSec,
+      );
     }
     return resp;
   }

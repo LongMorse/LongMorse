@@ -179,6 +179,7 @@ export interface BootstrapPlugin {
   id: string;
   displayName: string;
   version?: string;
+  outlineSchemaVersion?: number;
   status: PluginStatus;
   capabilities?: PluginCapabilities;
   settingsSchema?: SettingsSchema;
@@ -189,6 +190,7 @@ export interface PluginMetadataRecord {
   pluginId: string;
   displayName: string;
   version?: string;
+  outlineSchemaVersion?: number;
   status: PluginStatus;
   capabilities?: PluginCapabilities;
   settingsSchema?: SettingsSchema;
@@ -295,6 +297,7 @@ export interface LibraryWorkRecord {
   editionLabel?: string;
   topBarNavDepth: TopBarNavDepth;
   language?: string;
+  outlineSchemaVersion?: number;
   addedAt: string;
 }
 
