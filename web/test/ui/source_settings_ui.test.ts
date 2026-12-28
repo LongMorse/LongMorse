@@ -137,3 +137,86 @@ test("source_settings_ui: renders boolean, dependsOn enum, integer, string, visi
   ) as HTMLSelectElement;
   assert.equal(bcpSelect.value, "rv1909");
 });
+
+test("source_settings_ui: visibleForWork hides non-matching fields, transitive children, and empty scope headings", () => {
+  const { document } = parseHTML('<div id="container"></div>');
+  const container = document.getElementById("container") as HTMLElement;
+
+  const schema: SettingsSchema = {
+    type: "object",
+    properties: {
+      sharedOpt: {
+        type: "boolean",
+        scope: "thread",
+        label: "Shared Option",
+        default: true,
+      },
+      planOnlyGlobal: {
+        type: "boolean",
+        scope: "global",
+        label: "Plan Only Global",
+        default: false,
+        visibleForWork: { canonicalWorkIdPrefix: "reading-plan/" },
+      },
+      planChild: {
+        type: "boolean",
+        scope: "global",
+        label: "Plan Child",
+        default: true,
+        visibleWhen: { setting: "planOnlyGlobal", equals: false },
+      },
+    },
+  };
+
+  // Non-matching Work hides both global fields and omits the empty "Synced" heading.
+  renderSourceSettings({
+    container,
+    pluginId: "demo-src",
+    pluginDisplayName: "Demo Library",
+    schema,
+    coreLanguage: "en",
+    uiLanguage: "en",
+    canonicalWorkId: "bible-usx",
+    threadValues: {},
+    globalValues: {},
+    onThreadSettingChange: () => {},
+    onGlobalSettingChange: () => {},
+  });
+  const headingsNonMatch = [...container.querySelectorAll(".scope-heading")].map(
+    (h) => h.textContent,
+  );
+  assert.deepEqual(headingsNonMatch, ["This thread"]);
+  assert.equal(document.getElementById("src-demo-src-global-planOnlyGlobal"), null);
+  assert.equal(document.getElementById("src-demo-src-global-planChild"), null);
+
+  // Matching Work renders both global fields and shows the "Synced" heading.
+  renderSourceSettings({
+    container,
+    pluginId: "demo-src",
+    pluginDisplayName: "Demo Library",
+    schema,
+    coreLanguage: "en",
+    uiLanguage: "en",
+    canonicalWorkId: "reading-plan/five-day-2027",
+    threadValues: {},
+    globalValues: {},
+    onThreadSettingChange: () => {},
+    onGlobalSettingChange: () => {},
+  });
+  const headingsMatch = [...container.querySelectorAll(".scope-heading")].map(
+    (h) => h.textContent,
+  );
+  assert.deepEqual(headingsMatch, ["This thread", "Synced"]);
+  assert.ok(document.getElementById("src-demo-src-global-planOnlyGlobal"));
+  assert.ok(document.getElementById("src-demo-src-global-planChild"));
+
+  // Re-render triggered by toggling a control preserves canonicalWorkId filtering.
+  const sharedToggle = document.getElementById(
+    "src-demo-src-thread-sharedOpt",
+  ) as HTMLInputElement;
+  sharedToggle.checked = false;
+  sharedToggle.dispatchEvent(
+    new container.ownerDocument.defaultView!.Event("change"),
+  );
+  assert.ok(document.getElementById("src-demo-src-global-planOnlyGlobal"));
+});

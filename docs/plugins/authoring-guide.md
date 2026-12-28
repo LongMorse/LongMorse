@@ -74,6 +74,7 @@ Every configurable Source setting specifies `scope` (`"thread"` or `"global"`) a
 *   **Content-variant settings** (no `presentation` property): forwarded automatically by `client core` as sorted query parameters `?<pluginId>.<key>=<value>` on `/v1/browse`, `/v1/search`, `/v1/outline/{workRef...}`, and `/v1/content/*`.
 *   **Presentation toggles** (`presentation: { "annotationType": "<type>", "whenFalse": "hide" | "mute" }`): evaluated strictly offline in `client core` without re-downloading Works (`"hide"` suppresses visual render and keying while retaining underlying annotation anchors for edition place holding; `"mute"` displays the inline label visually while suppressing Morse keying).
 *   Use `"dependsOn": "core.language"` on `enum` fields to swap option sets and defaults when the listener switches reading language, and `"visibleWhen": { "setting": "<key>", "equals": <val> }` for conditional inputs.
+*   Use `"visibleForWork": { "canonicalWorkId": "<id>" }` or `{ "canonicalWorkIdPrefix": "<prefix>" }` (mutually exclusive) to scope a setting to matching Works in both the UI and outgoing query parameters, and `"affectsOutline": true` (default `false`) on non-presentation fields whose changes alter `/v1/outline/{workRef...}` structure for `on-demand` Works.
 
 ---
 

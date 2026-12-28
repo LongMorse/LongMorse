@@ -1,6 +1,6 @@
 # Plan: Per-Work Source Settings
 
-**Status:** Draft (ready for review)
+**Status:** Implemented
 
 ## Goal
 

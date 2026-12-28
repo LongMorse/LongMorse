@@ -812,3 +812,62 @@ test("topBarNavDepth=3 supports outerGroup -> group -> unit scoping and clamps d
   ];
   assert.equal(resolveEffectiveTopBarNavDepth(3, danglingNodes), 2);
 });
+
+test("remote_catalog: isContentVariantChange respects visibleForWork filtering", () => {
+  const schema: SettingsSchema = {
+    type: "object",
+    properties: {
+      planTrack: {
+        type: "enum",
+        scope: "thread",
+        label: "Track",
+        options: [
+          { value: "all", label: "All" },
+          { value: "nt", label: "NT" },
+        ],
+        default: "all",
+        visibleForWork: { canonicalWorkIdPrefix: "reading-plan/" },
+      },
+    },
+  };
+  const synced = createDefaultSyncedSettings();
+  const prevThread = { language: "en", pluginSettings: { planTrack: "all" } };
+  const nextThread = { language: "en", pluginSettings: { planTrack: "nt" } };
+
+  assert.equal(
+    isContentVariantChange(
+      "bible",
+      schema,
+      synced,
+      synced,
+      prevThread,
+      nextThread,
+      "reading-plan/five-day-2027",
+    ),
+    true,
+  );
+  assert.equal(
+    isContentVariantChange(
+      "bible",
+      schema,
+      synced,
+      synced,
+      prevThread,
+      nextThread,
+      "bible-usx",
+    ),
+    false,
+  );
+  assert.equal(
+    isContentVariantChange(
+      "bible",
+      schema,
+      synced,
+      synced,
+      prevThread,
+      nextThread,
+      undefined,
+    ),
+    false,
+  );
+});

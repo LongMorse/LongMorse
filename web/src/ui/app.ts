@@ -536,6 +536,7 @@ export class LongMorseApp {
   private plugins: BootstrapPlugin[] = [];
   private failedOutlineRefreshKeys = new Set<string>();
   private outlineRefreshInFlight = false;
+  private outlineSettingRefreshSeq = 0;
   private pluginMetaRecords: PluginMetadataRecord[] = [];
   private coreHelpByLocale = new Map<string, HelpDocument>();
   private coreHelpInFlight = new Map<string, Promise<void>>();
@@ -2910,6 +2911,7 @@ export class LongMorseApp {
     if (patch.language !== undefined) {
       this.applyLocale(patch.language);
       this.navDrawer.invalidateBrowseCache();
+      const activeWork = this.getActiveWork();
       if (
         isContentVariantChange(
           prevThread.pluginId,
@@ -2918,6 +2920,7 @@ export class LongMorseApp {
           this.syncedSettingsRec.settings,
           prevThread,
           nextThread,
+          activeWork?.canonicalWorkId,
         )
       ) {
         await this.reloadActiveUnitForVariantChange(prevThread, nextThread);
@@ -2944,7 +2947,24 @@ export class LongMorseApp {
     this.navDrawer.invalidateBrowseCache();
 
     const plugin = this.plugins.find((p) => p.id === prevThread.pluginId);
-    if (
+    const activeWork = this.getActiveWork();
+    const spec = plugin?.settingsSchema?.properties[key];
+    // Path 1: presentation wins over affectsOutline (strictly local/offline).
+    if (spec?.presentation) {
+      this.rebuildTimeline(false);
+    } else if (
+      spec?.affectsOutline === true &&
+      activeWork?.acquisition === "on-demand" &&
+      plugin?.capabilities?.workOutline
+    ) {
+      // Path 2: outline-affecting setting on an active on-demand Work.
+      await this.refreshOutlineForSettingChange(
+        active,
+        nextThread,
+        activeWork,
+        plugin,
+      );
+    } else if (
       isContentVariantChange(
         prevThread.pluginId,
         plugin?.settingsSchema,
@@ -2952,9 +2972,19 @@ export class LongMorseApp {
         this.syncedSettingsRec.settings,
         prevThread,
         nextThread,
+        activeWork?.canonicalWorkId,
       )
     ) {
-      await this.reloadActiveUnitForVariantChange(prevThread, nextThread);
+      // Path 3: content-only non-presentation setting.
+      if (activeWork?.acquisition === "on-demand" && plugin) {
+        await this.refetchActiveUnitContentForSettingChange(
+          active,
+          nextThread,
+          activeWork,
+        );
+      } else {
+        await this.reloadActiveUnitForVariantChange(prevThread, nextThread);
+      }
     } else {
       this.rebuildTimeline(false);
     }
@@ -2978,9 +3008,31 @@ export class LongMorseApp {
     await this.updateSyncedSettings({ pluginSettings: nextPluginSettings });
     this.navDrawer.invalidateBrowseCache();
 
-    const activeThread = this.getActiveThread()?.currentThread ?? null;
-    if (activeThread && activeThread.pluginId === pluginId) {
+    const active = this.getActiveThread();
+    const activeThread = active?.currentThread ?? null;
+    if (active && activeThread && activeThread.pluginId === pluginId) {
       const plugin = this.plugins.find((p) => p.id === pluginId);
+      const activeWork = this.getActiveWork();
+      const spec = plugin?.settingsSchema?.properties[key];
+      // Path 1: presentation wins over affectsOutline (strictly local/offline).
+      if (spec?.presentation) {
+        return;
+      }
+      // Path 2: outline-affecting setting on an active on-demand Work.
+      if (
+        spec?.affectsOutline === true &&
+        activeWork?.acquisition === "on-demand" &&
+        plugin?.capabilities?.workOutline
+      ) {
+        await this.refreshOutlineForSettingChange(
+          active,
+          activeThread,
+          activeWork,
+          plugin,
+        );
+        return;
+      }
+      // Path 3: content-only non-presentation setting.
       if (
         isContentVariantChange(
           pluginId,
@@ -2989,9 +3041,179 @@ export class LongMorseApp {
           this.syncedSettingsRec.settings,
           activeThread,
           activeThread,
+          activeWork?.canonicalWorkId,
         )
       ) {
-        await this.reloadActiveUnitForVariantChange(activeThread, activeThread);
+        if (activeWork?.acquisition === "on-demand" && plugin) {
+          await this.refetchActiveUnitContentForSettingChange(
+            active,
+            activeThread,
+            activeWork,
+          );
+        } else {
+          await this.reloadActiveUnitForVariantChange(
+            activeThread,
+            activeThread,
+          );
+        }
+      }
+    }
+  }
+
+  private async refetchActiveUnitContentForSettingChange(
+    active: ThreadRecord,
+    nextThread: ListeningThread,
+    work: LibraryWorkRecord,
+  ): Promise<void> {
+    if (!this.isOnline()) {
+      return;
+    }
+    const activeNode = this.catalogNodes.find(
+      (n) =>
+        n.pluginId === work.pluginId &&
+        n.workId === work.workId &&
+        n.kind === "unit" &&
+        n.unitId === nextThread.unitId,
+    );
+    if (!activeNode) {
+      return;
+    }
+    try {
+      await this.downloadWorkById(
+        work.pluginId,
+        work.workId,
+        activeNode.pluginRef,
+      );
+      const current = this.getActiveThread();
+      if (
+        current &&
+        current.id === active.id &&
+        current.currentThread.pluginId === work.pluginId &&
+        current.currentThread.workId === work.workId &&
+        current.currentThread.unitId === nextThread.unitId
+      ) {
+        await this.loadActiveThreadDocument();
+      }
+    } catch (err) {
+      this.playerView.showErrorBanner(
+        err instanceof Error
+          ? err.message
+          : "Failed to reload section with updated settings.",
+      );
+    }
+  }
+
+  private async refreshOutlineForSettingChange(
+    active: ThreadRecord,
+    thread: ListeningThread,
+    work: LibraryWorkRecord,
+    plugin: BootstrapPlugin,
+  ): Promise<void> {
+    if (!this.isOnline()) {
+      this.playerView.showErrorBanner(
+        "Cannot refresh outline while offline. Showing cached outline.",
+      );
+      return;
+    }
+    const seq = ++this.outlineSettingRefreshSeq;
+    this.outlineRefreshInFlight = true;
+    try {
+      const uiLang = this.getUiLanguage();
+      const params = buildPluginBrowseParams(
+        work.pluginId,
+        plugin.settingsSchema,
+        this.syncedSettingsRec.settings,
+        thread,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        work.canonicalWorkId,
+      );
+      const outline = await this.http.withStaleBundleRetry(
+        () =>
+          this.http.fetchPluginOutline(
+            work.pluginId,
+            work.workRef,
+            uiLang,
+            params,
+          ),
+        () => this.refreshBootstrapAndSync(),
+      );
+      if (seq !== this.outlineSettingRefreshSeq) {
+        return;
+      }
+      const flatNodes = flattenWorkOutline(work.pluginId, outline, "remote");
+      const updatedWork: LibraryWorkRecord = {
+        ...work,
+        workTitle: outline.workTitle,
+        ...(outline.canonicalWorkId
+          ? { canonicalWorkId: outline.canonicalWorkId }
+          : {}),
+        ...(outline.editionLabel ? { editionLabel: outline.editionLabel } : {}),
+        ...(outline.language ? { language: outline.language } : {}),
+        topBarNavDepth: resolveEffectiveTopBarNavDepth(
+          outline.topBarNavDepth ?? work.topBarNavDepth,
+          flatNodes,
+        ),
+        ...(plugin.outlineSchemaVersion !== undefined
+          ? { outlineSchemaVersion: plugin.outlineSchemaVersion }
+          : {}),
+      };
+      await this.idb.putWorkOutline(updatedWork, flatNodes);
+      if (seq !== this.outlineSettingRefreshSeq) {
+        return;
+      }
+      this.libraryWorks = await this.idb.listLibraryWorks();
+      this.catalogNodes = await this.idb.listCatalogNodes();
+
+      const currentActive = this.getActiveThread();
+      if (
+        !currentActive ||
+        currentActive.id !== active.id ||
+        currentActive.currentThread.pluginId !== work.pluginId ||
+        currentActive.currentThread.workId !== work.workId
+      ) {
+        this.refreshOpenDrawers();
+        return;
+      }
+
+      const units = flatNodes
+        .filter((n) => n.kind === "unit" && n.unitId)
+        .sort((a, b) => a.orderIndex - b.orderIndex);
+      const stillPresent = units.some(
+        (n) => n.unitId === currentActive.currentThread.unitId,
+      );
+      if (!stillPresent && units.length > 0) {
+        const fallback = selectDefaultUnitNode(units) ?? units[0];
+        if (fallback && fallback.unitId) {
+          this.stopPlaybackAudio();
+          const fallbackThread: ListeningThread = {
+            ...currentActive.currentThread,
+            unitId: fallback.unitId,
+            pluginRef: fallback.pluginRef,
+            tokenIndex: 0,
+          };
+          await this.saveThreadAndEnqueue(currentActive, fallbackThread);
+          await this.loadActiveThreadDocument();
+          this.playerView.showErrorBanner(
+            "Current section is unavailable with this setting; moved to an available section.",
+          );
+        }
+      }
+      this.refreshOpenDrawers();
+    } catch (err) {
+      if (seq === this.outlineSettingRefreshSeq) {
+        this.playerView.showErrorBanner(
+          err instanceof Error
+            ? err.message
+            : "Failed to refresh outline with updated settings.",
+        );
+      }
+    } finally {
+      if (seq === this.outlineSettingRefreshSeq) {
+        this.outlineRefreshInFlight = false;
       }
     }
   }
@@ -3039,11 +3261,21 @@ export class LongMorseApp {
         `${prevThread.pluginId}:${prevThread.workId}`,
       );
       if (!groupId) {
+        const activeWork = this.libraryWorks.find(
+          (w) =>
+            w.pluginId === prevThread.pluginId && w.workId === prevThread.workId,
+        );
         const prevRootParams = buildPluginBrowseParams(
           prevThread.pluginId,
           plugin.settingsSchema,
           this.syncedSettingsRec.settings,
           prevThread,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          activeWork?.canonicalWorkId,
         );
         const rootRes = await this.http.browsePlugin(
           prevThread.pluginId,
@@ -3164,6 +3396,7 @@ export class LongMorseApp {
 
   private openSettingsDrawer(): void {
     const docLang = this.getActiveDocumentLanguage();
+    const activeWork = this.getActiveWork();
     this.settingsDrawer.open({
       device: this.deviceSettings,
       synced: this.syncedSettingsRec.settings,
@@ -3172,6 +3405,9 @@ export class LongMorseApp {
       swStatusLabel: this.swStatusLabel,
       alignedEditions: this.getAlignedEditionsForActive(),
       ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
+      ...(activeWork?.canonicalWorkId
+        ? { canonicalWorkId: activeWork.canonicalWorkId }
+        : {}),
       ...(docLang ? { documentLanguage: docLang } : {}),
     });
   }
@@ -3213,6 +3449,7 @@ export class LongMorseApp {
       pluginHelp: this.getAuthorizedPluginHelp(),
     });
     const docLang = this.getActiveDocumentLanguage();
+    const activeWork = this.getActiveWork();
     this.settingsDrawer.update({
       device: this.deviceSettings,
       synced: this.syncedSettingsRec.settings,
@@ -3221,6 +3458,9 @@ export class LongMorseApp {
       swStatusLabel: this.swStatusLabel,
       alignedEditions: this.getAlignedEditionsForActive(),
       ...(this.getActiveWorkKey() ? { activeWorkKey: this.getActiveWorkKey() } : {}),
+      ...(activeWork?.canonicalWorkId
+        ? { canonicalWorkId: activeWork.canonicalWorkId }
+        : {}),
       ...(docLang ? { documentLanguage: docLang } : {}),
     });
     this.threadsModal.update(this.buildThreadsModalData());
@@ -3326,6 +3566,12 @@ export class LongMorseApp {
       plugin.settingsSchema,
       this.syncedSettingsRec.settings,
       active ?? { language: uiLang, pluginSettings: {} },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      nodeHint?.canonicalWorkId,
     );
     const outline = await this.http.withStaleBundleRetry(
       () => this.http.fetchPluginOutline(pluginId, workRef, uiLang, params),
@@ -3394,7 +3640,9 @@ export class LongMorseApp {
         outline.topBarNavDepth ?? work.topBarNavDepth,
         flatNodes,
       ),
-      outlineSchemaVersion: plugin.outlineSchemaVersion,
+      ...(plugin.outlineSchemaVersion !== undefined
+        ? { outlineSchemaVersion: plugin.outlineSchemaVersion }
+        : {}),
     };
     await this.idb.putWorkOutline(updatedWork, flatNodes);
   }
@@ -3427,6 +3675,12 @@ export class LongMorseApp {
           plugin.settingsSchema,
           this.syncedSettingsRec.settings,
           active ?? { language: uiLang, pluginSettings: {} },
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          work.canonicalWorkId,
         );
         try {
           await this.fetchAndStoreRefreshedOutline(work, plugin, uiLang, params);
@@ -3569,11 +3823,17 @@ export class LongMorseApp {
     if (!plugin) return;
     const active = this.getActiveThread()?.currentThread;
     const lang = this.getUiLanguage();
+    const canonicalWorkId =
+      nodeHint?.canonicalWorkId ??
+      this.libraryWorks.find(
+        (w) => w.pluginId === pluginId && w.workId === workId,
+      )?.canonicalWorkId;
     const qs = encodeContentVariantQuery(
       pluginId,
       plugin.settingsSchema,
       this.syncedSettingsRec.settings,
       active ?? null,
+      canonicalWorkId,
     );
 
     const fetched = await this.http.withStaleBundleRetry(

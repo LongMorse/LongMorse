@@ -326,4 +326,71 @@ void test("targeted contract rejections match Go validation", () => {
     false,
     "reject javascript: HelpDocument link",
   );
+
+  // visibleForWork and affectsOutline on SettingsSchema
+  assert.equal(
+    validateSettings({
+      type: "object",
+      properties: {
+        f: {
+          type: "boolean",
+          scope: "thread",
+          label: "Exact",
+          default: true,
+          visibleForWork: { canonicalWorkId: "reading-plan/five-day-2027" },
+          affectsOutline: true,
+        },
+      },
+    }),
+    true,
+    "allow exact visibleForWork and affectsOutline",
+  );
+  assert.equal(
+    validateSettings({
+      type: "object",
+      properties: {
+        f: {
+          type: "boolean",
+          scope: "global",
+          label: "Prefix",
+          default: false,
+          visibleForWork: { canonicalWorkIdPrefix: "reading-plan/" },
+          affectsOutline: false,
+        },
+      },
+    }),
+    true,
+    "allow prefix visibleForWork and affectsOutline=false",
+  );
+  for (const [label, field] of [
+    ["empty visibleForWork", { type: "boolean", scope: "thread", label: "X", default: true, visibleForWork: {} }],
+    [
+      "both visibleForWork keys",
+      {
+        type: "boolean",
+        scope: "thread",
+        label: "X",
+        default: true,
+        visibleForWork: { canonicalWorkId: "a", canonicalWorkIdPrefix: "a/" },
+      },
+    ],
+    [
+      "invalid visibleForWork pattern",
+      { type: "boolean", scope: "thread", label: "X", default: true, visibleForWork: { canonicalWorkId: "Bad Space" } },
+    ],
+    [
+      "unknown visibleForWork key",
+      { type: "boolean", scope: "thread", label: "X", default: true, visibleForWork: { workId: "a" } },
+    ],
+    [
+      "non-boolean affectsOutline",
+      { type: "boolean", scope: "thread", label: "X", default: true, affectsOutline: "yes" },
+    ],
+  ] as const) {
+    assert.equal(
+      validateSettings({ type: "object", properties: { f: field } }),
+      false,
+      `reject ${label}`,
+    );
+  }
 });

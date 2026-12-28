@@ -80,6 +80,7 @@ export interface SettingsDrawerState {
   swStatusLabel: string;
   alignedEditions?: readonly LibraryWorkRecord[];
   activeWorkKey?: string;
+  canonicalWorkId?: string;
   documentLanguage?: string;
 }
 
@@ -1867,6 +1868,9 @@ export class SettingsDrawerController {
       schema: st.activePlugin.settingsSchema,
       coreLanguage: st.thread.language,
       uiLanguage: lang,
+      ...(st.canonicalWorkId !== undefined
+        ? { canonicalWorkId: st.canonicalWorkId }
+        : {}),
       threadValues: st.thread.pluginSettings,
       globalValues,
       onThreadSettingChange: (key, val) =>

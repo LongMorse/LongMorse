@@ -294,6 +294,7 @@ export function encodeContentVariantQuery(
   schema: SettingsSchema | undefined,
   syncedSettings: SyncedSettings,
   thread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+  canonicalWorkId?: string,
 ): URLSearchParams {
   const params = new URLSearchParams();
   if (!schema) {
@@ -308,6 +309,9 @@ export function encodeContentVariantQuery(
   for (const key of keys) {
     const spec = schema.properties[key];
     if (!spec || spec.presentation) {
+      continue;
+    }
+    if (!isFieldVisibleForWork(spec, schema, canonicalWorkId)) {
       continue;
     }
     const scopedRaw = spec.scope === "global" ? globalMap[key] : threadMap[key];
@@ -342,12 +346,14 @@ export function buildPluginBrowseParams(
   cursor?: string,
   scope?: string,
   fields?: Readonly<Record<string, string>>,
+  canonicalWorkId?: string,
 ): URLSearchParams {
   const params = encodeContentVariantQuery(
     pluginId,
     schema,
     syncedSettings,
     thread,
+    canonicalWorkId,
   );
   if (parentId) {
     params.set("node", parentId);
@@ -374,20 +380,98 @@ export function buildPluginBrowseParams(
   return params;
 }
 
+function matchesVisibleForWork(
+  rule: FieldSpec["visibleForWork"],
+  canonicalWorkId?: string,
+): boolean {
+  if (!rule) {
+    return true;
+  }
+  if (!canonicalWorkId) {
+    return false;
+  }
+  if (rule.canonicalWorkId !== undefined) {
+    return canonicalWorkId === rule.canonicalWorkId;
+  }
+  if (rule.canonicalWorkIdPrefix !== undefined) {
+    return canonicalWorkId.startsWith(rule.canonicalWorkIdPrefix);
+  }
+  return false;
+}
+
+function isFieldVisibleForWork(
+  spec: FieldSpec,
+  schema: SettingsSchema,
+  canonicalWorkId?: string,
+  visited = new Set<FieldSpec>(),
+): boolean {
+  if (visited.has(spec)) {
+    return true;
+  }
+  visited.add(spec);
+  if (!matchesVisibleForWork(spec.visibleForWork, canonicalWorkId)) {
+    return false;
+  }
+  if (spec.visibleWhen) {
+    const targetSpec = schema.properties[spec.visibleWhen.setting];
+    if (
+      targetSpec &&
+      !isFieldVisibleForWork(targetSpec, schema, canonicalWorkId, visited)
+    ) {
+      return false;
+    }
+  }
+  if (spec.type === "enum" && "dependsOn" in spec) {
+    const parentSpec = schema.properties[spec.dependsOn];
+    if (
+      parentSpec &&
+      !isFieldVisibleForWork(parentSpec, schema, canonicalWorkId, visited)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Evaluates whether a field's `visibleWhen` condition is currently satisfied.
+ * Evaluates whether a field's `visibleForWork`, transitive parent visibility,
+ * and `visibleWhen` conditions are currently satisfied.
  */
 export function isFieldVisible(
   spec: FieldSpec,
   coreLanguage: string,
   schema: SettingsSchema,
   values: Readonly<Record<string, SettingScalar>>,
+  canonicalWorkId?: string,
+  visited = new Set<FieldSpec>(),
 ): boolean {
+  if (visited.has(spec)) {
+    return true;
+  }
+  visited.add(spec);
+  if (!isFieldVisibleForWork(spec, schema, canonicalWorkId)) {
+    return false;
+  }
+  if (spec.type === "enum" && "dependsOn" in spec) {
+    const parentSpec = schema.properties[spec.dependsOn];
+    if (
+      parentSpec &&
+      !isFieldVisible(parentSpec, coreLanguage, schema, values, canonicalWorkId, visited)
+    ) {
+      return false;
+    }
+  }
   if (!spec.visibleWhen) {
     return true;
   }
   const targetKey = spec.visibleWhen.setting;
   const targetSpec = schema.properties[targetKey];
+  if (
+    targetSpec &&
+    !isFieldVisible(targetSpec, coreLanguage, schema, values, canonicalWorkId, visited)
+  ) {
+    return false;
+  }
   const current =
     values[targetKey] ??
     (targetSpec ? resolveFieldDefault(targetSpec, coreLanguage, values) : undefined);

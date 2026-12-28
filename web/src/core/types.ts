@@ -58,6 +58,10 @@ export interface EnumOptionSpec {
   label: LocalizedLabel;
 }
 
+export type VisibleForWorkRule =
+  | { canonicalWorkId: string; canonicalWorkIdPrefix?: never }
+  | { canonicalWorkIdPrefix: string; canonicalWorkId?: never };
+
 export type FieldSpec =
   | {
       type: "boolean";
@@ -66,6 +70,8 @@ export type FieldSpec =
       default: boolean;
       presentation?: PresentationRule;
       visibleWhen?: VisibleWhenRule;
+      visibleForWork?: VisibleForWorkRule;
+      affectsOutline?: boolean;
     }
   | {
       type: "enum";
@@ -75,6 +81,8 @@ export type FieldSpec =
       default: string;
       presentation?: PresentationRule;
       visibleWhen?: VisibleWhenRule;
+      visibleForWork?: VisibleForWorkRule;
+      affectsOutline?: boolean;
     }
   | {
       type: "enum";
@@ -85,6 +93,8 @@ export type FieldSpec =
       defaultByValue: Record<string, string>;
       presentation?: PresentationRule;
       visibleWhen?: VisibleWhenRule;
+      visibleForWork?: VisibleForWorkRule;
+      affectsOutline?: boolean;
     }
   | {
       type: "integer";
@@ -96,6 +106,8 @@ export type FieldSpec =
       default: number;
       presentation?: PresentationRule;
       visibleWhen?: VisibleWhenRule;
+      visibleForWork?: VisibleForWorkRule;
+      affectsOutline?: boolean;
     }
   | {
       type: "string";
@@ -106,6 +118,8 @@ export type FieldSpec =
       pattern?: string;
       presentation?: PresentationRule;
       visibleWhen?: VisibleWhenRule;
+      visibleForWork?: VisibleForWorkRule;
+      affectsOutline?: boolean;
     };
 
 export interface SettingsSchema {

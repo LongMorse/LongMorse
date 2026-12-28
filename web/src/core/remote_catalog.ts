@@ -213,18 +213,21 @@ export function isContentVariantChange(
   nextSynced: SyncedSettings,
   prevThread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
   nextThread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+  canonicalWorkId?: string,
 ): boolean {
   const prevQs = encodeContentVariantQuery(
     pluginId,
     schema,
     prevSynced,
     prevThread,
+    canonicalWorkId,
   ).toString();
   const nextQs = encodeContentVariantQuery(
     pluginId,
     schema,
     nextSynced,
     nextThread,
+    canonicalWorkId,
   ).toString();
   return prevQs !== nextQs;
 }

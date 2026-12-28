@@ -17,6 +17,7 @@ export interface SourceSettingsRenderOptions {
   schema: SettingsSchema | undefined;
   coreLanguage: string;
   uiLanguage: string;
+  canonicalWorkId?: string;
   threadValues: Readonly<Record<string, SettingScalar>>;
   globalValues: Readonly<Record<string, SettingScalar>>;
   onThreadSettingChange: (key: string, value: SettingScalar) => void;
@@ -199,7 +200,13 @@ export function renderSourceSettings(opts: SourceSettingsRenderOptions): void {
 
   const combined = getAllSettingValues(opts.threadValues, opts.globalValues);
   const entries = Object.entries(schema.properties).filter(([, spec]) =>
-    isFieldVisible(spec, opts.coreLanguage, schema, combined),
+    isFieldVisible(
+      spec,
+      opts.coreLanguage,
+      schema,
+      combined,
+      opts.canonicalWorkId,
+    ),
   );
 
   const threadEntries = entries.filter(([, spec]) => spec.scope === "thread");

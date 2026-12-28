@@ -76,6 +76,22 @@
         }
       }
     },
+    "VisibleForWork": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "canonicalWorkId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9/_-]{0,127}$"
+        },
+        "canonicalWorkIdPrefix": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9/_-]{0,127}$"
+        }
+      }
+    },
     "EnumOption": {
       "type": "object",
       "additionalProperties": false,
@@ -102,7 +118,9 @@
             "label": { "$ref": "#/$defs/LocalizedLabel" },
             "default": { "type": "boolean" },
             "presentation": { "$ref": "#/$defs/Presentation" },
-            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" },
+            "visibleForWork": { "$ref": "#/$defs/VisibleForWork" },
+            "affectsOutline": { "type": "boolean" }
           }
         },
         {
@@ -123,7 +141,9 @@
               "minLength": 1
             },
             "presentation": { "$ref": "#/$defs/Presentation" },
-            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" },
+            "visibleForWork": { "$ref": "#/$defs/VisibleForWork" },
+            "affectsOutline": { "type": "boolean" }
           }
         },
         {
@@ -171,7 +191,9 @@
               }
             },
             "presentation": { "$ref": "#/$defs/Presentation" },
-            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" },
+            "visibleForWork": { "$ref": "#/$defs/VisibleForWork" },
+            "affectsOutline": { "type": "boolean" }
           }
         },
         {
@@ -187,7 +209,9 @@
             "step": { "type": "integer", "minimum": 1 },
             "default": { "type": "integer" },
             "presentation": { "$ref": "#/$defs/Presentation" },
-            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" },
+            "visibleForWork": { "$ref": "#/$defs/VisibleForWork" },
+            "affectsOutline": { "type": "boolean" }
           }
         },
         {
@@ -202,7 +226,9 @@
             "default": { "type": "string" },
             "pattern": { "type": "string", "minLength": 1 },
             "presentation": { "$ref": "#/$defs/Presentation" },
-            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+            "visibleWhen": { "$ref": "#/$defs/VisibleWhen" },
+            "visibleForWork": { "$ref": "#/$defs/VisibleForWork" },
+            "affectsOutline": { "type": "boolean" }
           }
         }
       ]

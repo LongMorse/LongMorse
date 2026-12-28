@@ -558,3 +558,37 @@ func TestPluginManifestOutlineSchemaVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsSchemaVisibleForWorkAndAffectsOutline(t *testing.T) {
+	v, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	wrap := func(fieldJSON string) []byte {
+		return []byte(`{"type":"object","properties":{"f":` + fieldJSON + `}}`)
+	}
+	validCases := []string{
+		`{"type":"boolean","scope":"thread","label":"Exact","default":true,"visibleForWork":{"canonicalWorkId":"reading-plan/five-day-2027"},"affectsOutline":true}`,
+		`{"type":"boolean","scope":"global","label":"Prefix","default":false,"visibleForWork":{"canonicalWorkIdPrefix":"reading-plan/"},"affectsOutline":false}`,
+		`{"type":"enum","scope":"thread","label":"Track","options":[{"value":"all","label":"All"}],"default":"all","visibleForWork":{"canonicalWorkIdPrefix":"reading-plan/"},"affectsOutline":true}`,
+		`{"type":"integer","scope":"thread","label":"Days","min":1,"max":7,"step":1,"default":5,"visibleForWork":{"canonicalWorkId":"plan-a"}}`,
+		`{"type":"string","scope":"thread","label":"Tag","maxLength":10,"default":"","visibleForWork":{"canonicalWorkIdPrefix":"plan-"}}`,
+	}
+	for _, tc := range validCases {
+		if err := v.ValidateSettingsSchema(wrap(tc)); err != nil {
+			t.Fatalf("expected valid settings schema for %s: %v", tc, err)
+		}
+	}
+	invalidCases := []string{
+		`{"type":"boolean","scope":"thread","label":"Empty","default":true,"visibleForWork":{}}`,
+		`{"type":"boolean","scope":"thread","label":"Both","default":true,"visibleForWork":{"canonicalWorkId":"a","canonicalWorkIdPrefix":"a/"}}`,
+		`{"type":"boolean","scope":"thread","label":"BadPat","default":true,"visibleForWork":{"canonicalWorkId":"Bad Space"}}`,
+		`{"type":"boolean","scope":"thread","label":"UnknownKey","default":true,"visibleForWork":{"workId":"a"}}`,
+		`{"type":"boolean","scope":"thread","label":"BadFlag","default":true,"affectsOutline":"yes"}`,
+	}
+	for _, tc := range invalidCases {
+		if err := v.ValidateSettingsSchema(wrap(tc)); err == nil {
+			t.Fatalf("expected invalid settings schema error for %s", tc)
+		}
+	}
+}
