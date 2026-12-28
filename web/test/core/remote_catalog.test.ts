@@ -742,3 +742,73 @@ test("selectStaleOnDemandWorks refreshes only declared outlineSchemaVersion chan
     ["plugin-a:old-ver", "plugin-a:legacy"],
   );
 });
+
+test("topBarNavDepth=3 supports outerGroup -> group -> unit scoping and clamps down safely", () => {
+  const mk = (
+    nodeId: string,
+    parentId: string | null,
+    orderIndex: number,
+    kind: "group" | "unit",
+    title: string,
+    unitId?: string,
+  ): CatalogNodeRecord => ({
+    pluginId: "bible",
+    nodeId,
+    parentId,
+    orderIndex,
+    kind,
+    title,
+    workId: "plan",
+    workTitle: "Reading Plan",
+    ...(unitId ? { unitId } : {}),
+    origin: "remote",
+    pluginRef: unitId ?? nodeId,
+  });
+
+  const nodes3: CatalogNodeRecord[] = [
+    mk("w1", null, 0, "group", "Week 1 (Jan 3–9)"),
+    mk("w1/d1", "w1", 1, "group", "Day 1"),
+    mk("w1/d1/0", "w1/d1", 2, "unit", "Genesis 1–2", "u1"),
+    mk("w1/d1/1", "w1/d1", 3, "unit", "Mark 1", "u2"),
+    mk("w1/d2", "w1", 4, "group", "Day 2"),
+    mk("w1/d2/0", "w1/d2", 5, "unit", "Genesis 3–5", "u3"),
+    mk("w2", null, 6, "group", "Week 2 (Jan 10–16)"),
+    mk("w2/d1", "w2", 7, "group", "Day 1"),
+    mk("w2/d1/0", "w2/d1", 8, "unit", "Genesis 16–18", "u4"),
+  ];
+
+  // Never promotes undefined or 2 to depth 3.
+  assert.equal(resolveEffectiveTopBarNavDepth(undefined, nodes3), 2);
+  assert.equal(resolveEffectiveTopBarNavDepth(2, nodes3), 2);
+  assert.equal(resolveEffectiveTopBarNavDepth(3, nodes3), 3);
+
+  const m3 = buildTopBarNavModel({ topBarNavDepth: 3 }, nodes3, "u3");
+  assert.equal(m3.depth, 3);
+  assert.deepEqual(m3.outerGroups.map((g) => g.nodeId), ["w1", "w2"]);
+  assert.equal(m3.activeOuterGroupId, "w1");
+  assert.deepEqual(m3.groups.map((g) => g.nodeId), ["w1/d1", "w1/d2"]);
+  assert.equal(m3.activeGroupId, "w1/d2");
+  assert.deepEqual(m3.unitsInActiveGroup.map((u) => u.unitId), ["u3"]);
+  assert.equal(m3.canPrevUnit, true);
+  assert.equal(m3.canNextUnit, true);
+
+  // Depth 3 clamps cleanly to 2 when only 2 levels exist.
+  const nodes2: CatalogNodeRecord[] = [
+    mk("g1", null, 0, "group", "Group 1"),
+    mk("g1/u1", "g1", 1, "unit", "Unit 1", "u1"),
+    mk("g1/u2", "g1", 2, "unit", "Unit 2", "u2"),
+  ];
+  assert.equal(resolveEffectiveTopBarNavDepth(3, nodes2), 2);
+  const m2 = buildTopBarNavModel({ topBarNavDepth: 3 }, nodes2, "u1");
+  assert.equal(m2.depth, 2);
+  assert.deepEqual(m2.outerGroups, []);
+  assert.equal(m2.activeOuterGroupId, null);
+
+  // Dangling grandparent parentId clamps to 2.
+  const danglingNodes: CatalogNodeRecord[] = [
+    mk("g1", "missing-outer", 0, "group", "Group 1"),
+    mk("g1/u1", "g1", 1, "unit", "Unit 1", "u1"),
+    mk("g1/u2", "g1", 2, "unit", "Unit 2", "u2"),
+  ];
+  assert.equal(resolveEffectiveTopBarNavDepth(3, danglingNodes), 2);
+});

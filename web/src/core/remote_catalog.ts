@@ -336,8 +336,9 @@ export function flattenWorkOutline(
 }
 
 /**
- * Resolves effective top-bar navigation depth (`0 | 1 | 2`), clamping declared
- * hints down cleanly when the active Work is single-unit or flat.
+ * Resolves effective top-bar navigation depth (`0 | 1 | 2 | 3`), clamping declared
+ * hints down cleanly when the active Work is shallower. Never promotes a work
+ * to depth `3` unless `declared === 3`.
  */
 export function resolveEffectiveTopBarNavDepth(
   declared: TopBarNavDepth | undefined,
@@ -347,14 +348,26 @@ export function resolveEffectiveTopBarNavDepth(
   if (units.length <= 1 || declared === 0) {
     return 0;
   }
+  const nodeById = new Map<string, CatalogNodeRecord>();
+  for (const n of workNodes) {
+    nodeById.set(n.nodeId, n);
+  }
   const groupIds = new Set<string>();
+  const outerGroupIds = new Set<string>();
   for (const unit of units) {
-    if (unit.parentId) {
-      groupIds.add(unit.parentId);
+    if (!unit.parentId) continue;
+    const grp = nodeById.get(unit.parentId);
+    if (!grp) continue;
+    groupIds.add(grp.nodeId);
+    if (grp.parentId && nodeById.has(grp.parentId)) {
+      outerGroupIds.add(grp.parentId);
     }
   }
   if (groupIds.size === 0 || declared === 1) {
     return 1;
+  }
+  if (declared === 3 && outerGroupIds.size > 0) {
+    return 3;
   }
   return 2;
 }
@@ -365,6 +378,8 @@ export interface TopBarNavModel {
   activeUnitIndex: number;
   canPrevUnit: boolean;
   canNextUnit: boolean;
+  outerGroups: CatalogNodeRecord[];
+  activeOuterGroupId: string | null;
   groups: CatalogNodeRecord[];
   activeGroupId: string | null;
   unitsInActiveGroup: CatalogNodeRecord[];
@@ -372,8 +387,8 @@ export interface TopBarNavModel {
 
 /**
  * Computes the adaptive top-bar native `<select>` navigation model for the active Work.
- * For hierarchies deeper than 2 levels (`>= 3`), selects the bottom 2 levels
- * (each unit's direct parent group and its child units).
+ * Supports up to 3 levels (`outerGroup -> group -> unit`) when `topBarNavDepth === 3`
+ * and grandparent groups exist; otherwise clamps down to `0 | 1 | 2`.
  */
 export function buildTopBarNavModel(
   work:
@@ -409,6 +424,8 @@ export function buildTopBarNavModel(
       activeUnitIndex,
       canPrevUnit,
       canNextUnit,
+      outerGroups: [],
+      activeOuterGroupId: null,
       groups: [],
       activeGroupId: null,
       unitsInActiveGroup: [],
@@ -422,6 +439,8 @@ export function buildTopBarNavModel(
       activeUnitIndex,
       canPrevUnit,
       canNextUnit,
+      outerGroups: [],
+      activeOuterGroupId: null,
       groups: [],
       activeGroupId: null,
       unitsInActiveGroup: allUnits,
@@ -433,20 +452,66 @@ export function buildTopBarNavModel(
     nodeById.set(n.nodeId, n);
   }
   const seenGroupIds = new Set<string>();
-  const groups: CatalogNodeRecord[] = [];
+  const allGroups: CatalogNodeRecord[] = [];
   for (const unit of allUnits) {
     if (!unit.parentId || seenGroupIds.has(unit.parentId)) continue;
     const grp = nodeById.get(unit.parentId);
     if (grp) {
       seenGroupIds.add(unit.parentId);
-      groups.push(grp);
+      allGroups.push(grp);
     }
+  }
+
+  if (depth === 3) {
+    const seenOuterIds = new Set<string>();
+    const outerGroups: CatalogNodeRecord[] = [];
+    for (const unit of allUnits) {
+      if (!unit.parentId) continue;
+      const grp = nodeById.get(unit.parentId);
+      if (!grp?.parentId || seenOuterIds.has(grp.parentId)) continue;
+      const outer = nodeById.get(grp.parentId);
+      if (outer) {
+        seenOuterIds.add(outer.nodeId);
+        outerGroups.push(outer);
+      }
+    }
+    const activeUnitGroup = activeUnit?.parentId
+      ? nodeById.get(activeUnit.parentId)
+      : undefined;
+    const activeOuterGroupId =
+      (activeUnitGroup?.parentId && seenOuterIds.has(activeUnitGroup.parentId)
+        ? activeUnitGroup.parentId
+        : outerGroups[0]?.nodeId) ?? null;
+    const groups = activeOuterGroupId
+      ? allGroups.filter((g) => g.parentId === activeOuterGroupId)
+      : allGroups;
+    const groupIdsInOuter = new Set(groups.map((g) => g.nodeId));
+    const activeGroupId =
+      (activeUnit?.parentId && groupIdsInOuter.has(activeUnit.parentId)
+        ? activeUnit.parentId
+        : groups[0]?.nodeId) ?? null;
+    const unitsInActiveGroup = activeGroupId
+      ? allUnits.filter((u) => u.parentId === activeGroupId)
+      : allUnits;
+
+    return {
+      depth: 3,
+      allUnits,
+      activeUnitIndex,
+      canPrevUnit,
+      canNextUnit,
+      outerGroups,
+      activeOuterGroupId,
+      groups,
+      activeGroupId,
+      unitsInActiveGroup,
+    };
   }
 
   const activeGroupId =
     (activeUnit?.parentId && seenGroupIds.has(activeUnit.parentId)
       ? activeUnit.parentId
-      : groups[0]?.nodeId) ?? null;
+      : allGroups[0]?.nodeId) ?? null;
   const unitsInActiveGroup = activeGroupId
     ? allUnits.filter((u) => u.parentId === activeGroupId)
     : allUnits;
@@ -457,7 +522,9 @@ export function buildTopBarNavModel(
     activeUnitIndex,
     canPrevUnit,
     canNextUnit,
-    groups,
+    outerGroups: [],
+    activeOuterGroupId: null,
+    groups: allGroups,
     activeGroupId,
     unitsInActiveGroup,
   };

@@ -110,6 +110,7 @@ export const EN_LOCALE: AppLocale = {
     "nav-menu-btn": "Open navigation menu",
     "prev-unit-btn": "Previous unit",
     "location-picker-btn": "Choose book or unit",
+    "top-outer-group-select-aria": "Select parent group",
     "top-group-select-aria": "Select group",
     "top-unit-select-aria": "Select section",
     "next-unit-btn": "Next unit",

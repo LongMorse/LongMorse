@@ -990,6 +990,10 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
       <button id="unit-start-btn" type="button"></button>
       <header id="top-bar" data-nav-depth="0">
         <button id="location-btn" type="button"><span id="location-label" class="top-select-display"></span></button>
+        <span id="top-outer-group-select-wrap" class="top-select-wrap" hidden>
+          <span id="top-outer-group-select-display" class="top-select-display" aria-hidden="true"></span>
+          <select id="top-outer-group-select" hidden></select>
+        </span>
         <span id="top-group-select-wrap" class="top-select-wrap" hidden>
           <span id="top-group-select-display" class="top-select-display" aria-hidden="true"></span>
           <select id="top-group-select" hidden></select>
@@ -1017,6 +1021,9 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
   const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
   const topBar = byId<HTMLElement>("top-bar");
   const locationBtn = byId<HTMLButtonElement>("location-btn");
+  const topOuterGroupWrap = byId<HTMLElement>("top-outer-group-select-wrap");
+  const topOuterGroupDisplay = byId<HTMLElement>("top-outer-group-select-display");
+  const topOuterGroupSelect = byId<HTMLSelectElement>("top-outer-group-select");
   const topGroupWrap = byId<HTMLElement>("top-group-select-wrap");
   const topGroupDisplay = byId<HTMLElement>("top-group-select-display");
   const topGroupSelect = byId<HTMLSelectElement>("top-group-select");
@@ -1047,6 +1054,7 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
       topBar,
       locationLabel: byId("location-label"),
       locationBtn,
+      topOuterGroupSelect,
       topGroupSelect,
       topUnitSelect,
       unitStepGroup,
@@ -1073,11 +1081,37 @@ test("player_view & location_picker: adaptive topBarNavDepth (0/1/2) and aligned
   assert.equal(byId("location-label").textContent, "Ozymandias");
   assert.equal(topBar.getAttribute("data-nav-depth"), "0");
   assert.equal(locationBtn.hidden, false);
+  assert.equal(topOuterGroupSelect.hidden, true);
+  assert.equal(topOuterGroupWrap.hidden, true);
+  assert.equal(topOuterGroupDisplay.textContent, "");
   assert.equal(topGroupSelect.hidden, true);
   assert.equal(topGroupWrap.hidden, true);
   assert.equal(topUnitSelect.hidden, true);
   assert.equal(topUnitWrap.hidden, true);
   assert.equal(unitStepGroup.hidden, true);
+
+  const threeLevelNodes: CatalogNodeRecord[] = [
+    { pluginId: "p", nodeId: "w1", parentId: null, orderIndex: 0, kind: "group", title: "Week 1", workId: "w", workTitle: "Plan", origin: "remote", pluginRef: "w1" },
+    { pluginId: "p", nodeId: "w1/d1", parentId: "w1", orderIndex: 1, kind: "group", title: "Day 1", workId: "w", workTitle: "Plan", origin: "remote", pluginRef: "w1/d1" },
+    { pluginId: "p", nodeId: "w1/d1/0", parentId: "w1/d1", orderIndex: 2, kind: "unit", title: "Genesis 1–2", workId: "w", workTitle: "Plan", unitId: "u1", origin: "remote", pluginRef: "u1" },
+    { pluginId: "p", nodeId: "w2", parentId: null, orderIndex: 3, kind: "group", title: "Week 2", workId: "w", workTitle: "Plan", origin: "remote", pluginRef: "w2" },
+    { pluginId: "p", nodeId: "w2/d1", parentId: "w2", orderIndex: 4, kind: "group", title: "Day 1", workId: "w", workTitle: "Plan", origin: "remote", pluginRef: "w2/d1" },
+    { pluginId: "p", nodeId: "w2/d1/0", parentId: "w2/d1", orderIndex: 5, kind: "unit", title: "Mark 1", workId: "w", workTitle: "Plan", unitId: "u2", origin: "remote", pluginRef: "u2" },
+  ];
+  view.setTopBarNavigation(
+    buildTopBarNavModel({ topBarNavDepth: 3 }, threeLevelNodes, "u2"),
+    "Plan",
+    "u2",
+    "Mark 1",
+    "Plan",
+  );
+  assert.equal(topBar.getAttribute("data-nav-depth"), "3");
+  assert.equal(topOuterGroupSelect.hidden, false);
+  assert.equal(topOuterGroupWrap.hidden, false);
+  assert.equal(topOuterGroupDisplay.textContent, "Week 2");
+  assert.equal(topOuterGroupSelect.options.length, 2);
+  assert.equal(topGroupSelect.hidden, false);
+  assert.equal(topUnitSelect.options.length, 1);
 
   view.setTopBarNavigation(buildTopBarNavModel({ topBarNavDepth: 1 }, flatNodes, "u2"), "Flat", "u2", "Part 2", "Thread");
   assert.equal(topBar.getAttribute("data-nav-depth"), "1");

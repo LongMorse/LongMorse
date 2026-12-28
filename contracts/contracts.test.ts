@@ -155,8 +155,48 @@ void test("targeted contract rejections match Go validation", () => {
         },
       ],
     }),
+    true,
+    "allow topBarNavDepth=3",
+  );
+
+  assert.equal(
+    validateBrowse({
+      nodes: [
+        {
+          id: "g1",
+          kind: "group",
+          title: "Group",
+          workId: "w1",
+          workTitle: "Work",
+          topBarNavDepth: 4,
+        },
+      ],
+    }),
     false,
-    "reject topBarNavDepth=3",
+    "reject topBarNavDepth=4",
+  );
+
+  const validateOutlineDepth = ajv.getSchema(SCHEMA_IDS.workOutline);
+  assert.ok(validateOutlineDepth);
+  assert.equal(
+    validateOutlineDepth({
+      workId: "w1",
+      workTitle: "Work",
+      topBarNavDepth: 3,
+      nodes: [{ nodeId: "w1/u1", kind: "unit", title: "Unit 1", unitId: "w1/u1" }],
+    }),
+    true,
+    "allow topBarNavDepth=3 in WorkOutlineResponse",
+  );
+  assert.equal(
+    validateOutlineDepth({
+      workId: "w1",
+      workTitle: "Work",
+      topBarNavDepth: 4,
+      nodes: [{ nodeId: "w1/u1", kind: "unit", title: "Unit 1", unitId: "w1/u1" }],
+    }),
+    false,
+    "reject topBarNavDepth=4 in WorkOutlineResponse",
   );
 
   assert.equal(

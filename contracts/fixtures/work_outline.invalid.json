@@ -1,7 +1,7 @@
 {
   "workId": "ed-a",
   "workTitle": "Classic Anthology (Edition A)",
-  "topBarNavDepth": 3,
+  "topBarNavDepth": 4,
   "nodes": [
     {
       "nodeId": "ed-a/part-1/ch-1",

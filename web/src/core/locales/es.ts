@@ -111,6 +111,7 @@ export const ES_LOCALE: AppLocale = {
     "nav-menu-btn": "Abrir menú de navegación",
     "prev-unit-btn": "Unidad anterior",
     "location-picker-btn": "Elegir obra o unidad",
+    "top-outer-group-select-aria": "Elegir grupo superior",
     "top-group-select-aria": "Elegir grupo",
     "top-unit-select-aria": "Elegir sección",
     "next-unit-btn": "Unidad siguiente",

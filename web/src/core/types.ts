@@ -165,7 +165,7 @@ export interface CachedPluginHelp {
 }
 
 export type AcquisitionMode = "download" | "on-demand";
-export type TopBarNavDepth = 0 | 1 | 2;
+export type TopBarNavDepth = 0 | 1 | 2 | 3;
 
 export interface ClientPluginBundle {
   entry: string;

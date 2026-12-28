@@ -279,7 +279,8 @@ input[type="checkbox"] {
   flex: 0 0 auto;
 }
 
-#top-bar[data-nav-depth="2"] #top-unit-select-wrap {
+#top-bar[data-nav-depth="2"] #top-unit-select-wrap,
+#top-bar[data-nav-depth="3"] #top-unit-select-wrap {
   min-width: 3.75rem;
 }
 
@@ -310,6 +311,86 @@ input[type="checkbox"] {
 
   #top-bar[data-nav-depth="2"] #unit-step-group {
     grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    max-width: 100%;
+  }
+
+  #top-bar[data-nav-depth="3"] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  #top-bar[data-nav-depth="3"] #menu-btn {
+    grid-column: 1;
+    grid-row: 1;
+    margin-right: 0;
+  }
+
+  #top-bar[data-nav-depth="3"] #top-outer-group-select-wrap {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    width: auto;
+    max-width: 100%;
+  }
+
+  #top-bar[data-nav-depth="3"] #settings-btn {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  #top-bar[data-nav-depth="3"] #top-group-select-wrap {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    width: auto;
+    max-width: 100%;
+  }
+
+  #top-bar[data-nav-depth="3"] #unit-step-group {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: end;
+    max-width: 100%;
+  }
+}
+
+@media (min-width: 480px) and (max-width: 768px) {
+  #top-bar[data-nav-depth="3"] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  #top-bar[data-nav-depth="3"] #menu-btn {
+    grid-column: 1;
+    grid-row: 1;
+    margin-right: 0;
+  }
+
+  #top-bar[data-nav-depth="3"] #top-outer-group-select-wrap {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    width: auto;
+    max-width: 100%;
+  }
+
+  #top-bar[data-nav-depth="3"] #settings-btn {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  #top-bar[data-nav-depth="3"] #top-group-select-wrap {
+    grid-column: 1 / 2;
+    grid-row: 2;
+    justify-self: start;
+    width: auto;
+    max-width: 100%;
+  }
+
+  #top-bar[data-nav-depth="3"] #unit-step-group {
+    grid-column: 2 / -1;
     grid-row: 2;
     justify-self: end;
     max-width: 100%;

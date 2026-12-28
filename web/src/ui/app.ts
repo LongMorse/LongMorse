@@ -598,6 +598,10 @@ export class LongMorseApp {
         locationLabel: byId(doc, "location-label"),
         locationBtn: byId(doc, "location-btn") as HTMLButtonElement,
         threadsBtn: byId(doc, "threads-btn") as HTMLButtonElement,
+        topOuterGroupSelect: byId(
+          doc,
+          "top-outer-group-select",
+        ) as HTMLSelectElement,
         topGroupSelect: byId(doc, "top-group-select") as HTMLSelectElement,
         topUnitSelect: byId(doc, "top-unit-select") as HTMLSelectElement,
         unitStepGroup: byId(doc, "unit-step-group"),
@@ -835,6 +839,41 @@ export class LongMorseApp {
           activeWorkKey: this.getActiveWorkKey() ?? null,
         },
       );
+    });
+    const topOuterGroupSelect = byId(
+      this.doc,
+      "top-outer-group-select",
+    ) as HTMLSelectElement;
+    topOuterGroupSelect.addEventListener("change", () => {
+      const t = this.getActiveThread()?.currentThread;
+      if (!t) return;
+      const outerGroupId = topOuterGroupSelect.value;
+      const workNodes = this.getCatalogNodesForActiveWork();
+      const childGroups = workNodes
+        .filter((n) => n.kind === "group" && n.parentId === outerGroupId)
+        .sort((a, b) => a.orderIndex - b.orderIndex);
+      for (const grp of childGroups) {
+        const groupUnits = workNodes
+          .filter(
+            (n) => n.kind === "unit" && n.unitId && n.parentId === grp.nodeId,
+          )
+          .sort((a, b) => a.orderIndex - b.orderIndex);
+        if (groupUnits.length === 0) continue;
+        const first = selectDefaultUnitNode(groupUnits) ?? groupUnits[0];
+        if (first && first.unitId) {
+          void this.navigateToUnit(
+            first.pluginId,
+            first.workId,
+            first.workTitle,
+            first.unitId,
+            first.pluginRef,
+            first.origin,
+            { startTarget: 0 },
+          );
+          return;
+        }
+      }
+      this.renderPlayer();
     });
     const topGroupSelect = byId(this.doc, "top-group-select") as HTMLSelectElement;
     topGroupSelect.addEventListener("change", () => {

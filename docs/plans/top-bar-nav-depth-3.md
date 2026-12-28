@@ -1,6 +1,6 @@
 # Plan: Support `topBarNavDepth: 3`
 
-**Status:** Draft (ready for review)
+**Status:** Implemented
 
 ## Goal
 

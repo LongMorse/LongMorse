@@ -29,7 +29,7 @@
     },
     "topBarNavDepth": {
       "type": "integer",
-      "enum": [0, 1, 2]
+      "enum": [0, 1, 2, 3]
     },
     "nodes": {
       "type": "array",

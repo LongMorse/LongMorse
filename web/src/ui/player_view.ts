@@ -36,6 +36,7 @@ export interface PlayerViewElements {
   locationLabel: HTMLElement;
   locationBtn?: HTMLButtonElement;
   threadsBtn?: HTMLButtonElement;
+  topOuterGroupSelect?: HTMLSelectElement;
   topGroupSelect?: HTMLSelectElement;
   topUnitSelect?: HTMLSelectElement;
   unitStepGroup?: HTMLElement;
@@ -368,6 +369,7 @@ export class PlayerView {
       model.canNextUnit,
     );
 
+    const outerGroupSel = this.el.topOuterGroupSelect;
     const groupSel = this.el.topGroupSelect;
     const unitSel = this.el.topUnitSelect;
     const locBtn = this.el.locationBtn;
@@ -384,6 +386,10 @@ export class PlayerView {
     if (model.depth === 0 || model.allUnits.length === 0) {
       topBar?.setAttribute("data-nav-depth", "0");
       locBtn.hidden = false;
+      if (outerGroupSel) {
+        outerGroupSel.hidden = true;
+        syncWrappedSelectDisplay(outerGroupSel, false, "");
+      }
       groupSel.hidden = true;
       unitSel.hidden = true;
       syncWrappedSelectDisplay(groupSel, false, "");
@@ -392,13 +398,52 @@ export class PlayerView {
       return;
     }
 
-    const effectiveDepth =
-      model.depth === 2 && model.groups.length > 0 ? "2" : "1";
+    const hasOuterGroups =
+      model.depth === 3 &&
+      Boolean(outerGroupSel) &&
+      model.outerGroups.length > 0 &&
+      model.groups.length > 0;
+    const effectiveDepth = hasOuterGroups
+      ? "3"
+      : model.depth >= 2 && model.groups.length > 0
+        ? "2"
+        : "1";
     topBar?.setAttribute("data-nav-depth", effectiveDepth);
     locBtn.hidden = true;
     stepGroup.hidden = false;
 
-    if (model.depth === 2 && model.groups.length > 0) {
+    if (outerGroupSel) {
+      if (hasOuterGroups) {
+        outerGroupSel.hidden = false;
+        const doc = outerGroupSel.ownerDocument;
+        let selectedOuter = model.outerGroups[0];
+        outerGroupSel.replaceChildren(
+          ...model.outerGroups.map((g) => {
+            const opt = doc.createElement("option");
+            opt.value = g.nodeId;
+            opt.textContent = g.title;
+            if (
+              model.activeOuterGroupId &&
+              g.nodeId === model.activeOuterGroupId
+            ) {
+              opt.selected = true;
+              selectedOuter = g;
+            }
+            return opt;
+          }),
+        );
+        syncWrappedSelectDisplay(
+          outerGroupSel,
+          true,
+          selectedOuter?.title ?? "",
+        );
+      } else {
+        outerGroupSel.hidden = true;
+        syncWrappedSelectDisplay(outerGroupSel, false, "");
+      }
+    }
+
+    if (model.depth >= 2 && model.groups.length > 0) {
       groupSel.hidden = false;
       const doc = groupSel.ownerDocument;
       let selectedGroup = model.groups[0];
@@ -420,7 +465,7 @@ export class PlayerView {
       syncWrappedSelectDisplay(groupSel, false, "");
     }
 
-    const unitList = model.depth === 2 ? model.unitsInActiveGroup : model.allUnits;
+    const unitList = model.depth >= 2 ? model.unitsInActiveGroup : model.allUnits;
     unitSel.hidden = unitList.length === 0;
     if (unitList.length > 0) {
       const doc = unitSel.ownerDocument;

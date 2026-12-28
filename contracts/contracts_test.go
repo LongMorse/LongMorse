@@ -242,8 +242,32 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 				"topBarNavDepth": 3,
 			},
 		}
+	})); err != nil {
+		t.Fatalf("expected topBarNavDepth=3 to be valid in BrowseNode, got %v", err)
+	}
+
+	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["nodes"] = []any{
+			map[string]any{
+				"id":             "g1",
+				"kind":           "group",
+				"title":          "Group",
+				"workId":         "w1",
+				"workTitle":      "Work",
+				"topBarNavDepth": 4,
+			},
+		}
 	})); err == nil {
-		t.Fatal("expected error for out-of-range topBarNavDepth=3 in BrowseNode")
+		t.Fatal("expected error for out-of-range topBarNavDepth=4 in BrowseNode")
+	}
+
+	outlineDepth3 := []byte(`{"workId":"w1","workTitle":"Work","topBarNavDepth":3,"nodes":[{"nodeId":"w1/u1","kind":"unit","title":"Unit 1","unitId":"w1/u1"}]}`)
+	if err := v.ValidateWorkOutlineResponse(outlineDepth3); err != nil {
+		t.Fatalf("expected topBarNavDepth=3 to be valid in WorkOutlineResponse, got %v", err)
+	}
+	outlineDepth4 := []byte(`{"workId":"w1","workTitle":"Work","topBarNavDepth":4,"nodes":[{"nodeId":"w1/u1","kind":"unit","title":"Unit 1","unitId":"w1/u1"}]}`)
+	if err := v.ValidateWorkOutlineResponse(outlineDepth4); err == nil {
+		t.Fatal("expected error for out-of-range topBarNavDepth=4 in WorkOutlineResponse")
 	}
 
 	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
