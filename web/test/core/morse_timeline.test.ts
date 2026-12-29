@@ -8,8 +8,10 @@ import {
   encodeTextToCharacters,
   lookupMorse,
   normalizeMorseText,
+  OMITTABLE_PUNCTUATION,
   parseSeparatorSpec,
   resolveTiming,
+  stripOmittedPunctuation,
   validateParagraphSeparator,
   validatePoetryLineSeparator,
 } from "../../src/core/morse.js";
@@ -982,4 +984,71 @@ test("playback: shouldAutoAdvanceAfterUnit stops at parent group boundaries and 
     ),
     false,
   );
+});
+
+test("timeline: omitPunctuation strips word keying only, preserves visual text, headers, and separators", () => {
+  assert.equal(OMITTABLE_PUNCTUATION.length, 18);
+  assert.equal(
+    stripOmittedPunctuation("don't, stop!", new Set([",", "'"])),
+    "dont stop!",
+  );
+
+  const doc: LongMorseDocument = {
+    schemaVersion: CORE_DOC_SCHEMA_VERSION,
+    pluginId: "bible",
+    unitId: "u-punct",
+    parserVersion: 1,
+    language: "en",
+    title: "Genesis 1:1-5",
+    role: "bodymatter",
+    header: { display: "Genesis 1:1-5", announceInMorse: "Genesis 1:1-5" },
+    blocks: [
+      {
+        blockId: "p1",
+        kind: "prose",
+        runs: [{ kind: "text", text: "don’t, “stop” — yes." }],
+      },
+      {
+        blockId: "p2",
+        kind: "prose",
+        runs: [{ kind: "text", text: "Next" }],
+      },
+    ],
+    warnings: [],
+  };
+
+  const tl = compileUnitTimeline(doc, {
+    paragraphSeparator: "==",
+    omitPunctuation: [",", ":", "-", "'", '"'],
+  });
+
+  // Header keeps ":" and "-" keyed (identical to encoding "Genesis 1:1-5" directly).
+  const hdr = tl.tokens[0];
+  assert.equal(hdr?.kind, "header");
+  assert.deepEqual(
+    hdr?.characters,
+    encodeTextToCharacters("Genesis 1:1-5", 0).characters,
+  );
+
+  // Separator keeps "=" keyed.
+  const sep = tl.tokens.find((t) => t.kind === "separator");
+  assert.ok(sep && sep.characters.length > 0);
+
+  // Word tokens keep visual punctuation while omitting selected chars from keying.
+  const dont = tl.tokens.find((t) => t.text.startsWith("don"));
+  assert.equal(dont?.text, "don't,");
+  assert.equal(dont?.characters.length, 4);
+
+  const stop = tl.tokens.find((t) => t.text.includes("stop"));
+  assert.equal(stop?.text, '"stop"');
+  assert.equal(stop?.characters.length, 4);
+
+  // Standalone omitted punctuation token (em-dash aliased to "-") becomes silent yet remains visible.
+  const dash = tl.tokens.find((t) => t.text === "—");
+  assert.ok(dash);
+  assert.equal(dash.characters.length, 0);
+
+  // Un-omitted "." remains keyed.
+  const yes = tl.tokens.find((t) => t.text === "yes.");
+  assert.equal(yes?.characters.length, 4);
 });

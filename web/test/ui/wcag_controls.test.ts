@@ -1039,3 +1039,92 @@ test("issue #23: ThreadsModalController sets inactive aria-label on disabled New
   assert.equal(newBtn.disabled, false);
   assert.equal(newBtn.getAttribute("aria-label"), null);
 });
+
+test("Issue #39: Omit Punctuation modal configures omitted keys without Morse patterns and notes headers excluded", () => {
+  const { document } = loadShellDom();
+  const syncedChanges: Array<Partial<ReturnType<typeof createDefaultSyncedSettings>>> = [];
+  const ctrl = new SettingsDrawerController(
+    {
+      drawer: document.getElementById("settings-drawer") as HTMLElement,
+      backdrop: document.getElementById("settings-backdrop") as HTMLElement,
+      closeBtn: document.getElementById("settings-close-btn") as HTMLButtonElement,
+      resetBtn: document.getElementById("settings-reset-btn") as HTMLButtonElement,
+      tabButtons: Array.from(document.querySelectorAll<HTMLButtonElement>("[data-settings-tab]")),
+      panels: {
+        cw: document.getElementById("settings-panel-cw") as HTMLElement,
+        text: document.getElementById("settings-panel-text") as HTMLElement,
+        src: document.getElementById("settings-panel-src") as HTMLElement,
+        style: document.getElementById("settings-panel-style") as HTMLElement,
+        sys: document.getElementById("settings-panel-sys") as HTMLElement,
+      },
+      abbrevBackdrop: document.getElementById("cw-abbreviations-backdrop") as HTMLElement,
+      abbrevModal: document.getElementById("cw-abbreviations-modal") as HTMLElement,
+      abbrevModalTitle: document.getElementById("cw-abbreviations-modal-title") as HTMLElement,
+      abbrevModalCount: document.getElementById("cw-abbreviations-modal-count") as HTMLElement,
+      abbrevModalHint: document.getElementById("cw-abbreviations-modal-hint") as HTMLElement,
+      abbrevSelectAllBtn: document.getElementById("cw-abbreviations-select-all-btn") as HTMLButtonElement,
+      abbrevSelectNoneBtn: document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement,
+      abbrevList: document.getElementById("cw-abbreviations-list") as HTMLElement,
+      abbrevDoneBtn: document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement,
+      omitPunctBackdrop: document.getElementById("omit-punctuation-backdrop") as HTMLElement,
+      omitPunctModal: document.getElementById("omit-punctuation-modal") as HTMLElement,
+      omitPunctModalTitle: document.getElementById("omit-punctuation-modal-title") as HTMLElement,
+      omitPunctModalCount: document.getElementById("omit-punctuation-modal-count") as HTMLElement,
+      omitPunctModalHint: document.getElementById("omit-punctuation-modal-hint") as HTMLElement,
+      omitPunctKeepEndingsBtn: document.getElementById("omit-punctuation-keep-endings-btn") as HTMLButtonElement,
+      omitPunctSelectAllBtn: document.getElementById("omit-punctuation-select-all-btn") as HTMLButtonElement,
+      omitPunctSelectNoneBtn: document.getElementById("omit-punctuation-select-none-btn") as HTMLButtonElement,
+      omitPunctList: document.getElementById("omit-punctuation-list") as HTMLElement,
+      omitPunctDoneBtn: document.getElementById("omit-punctuation-done-btn") as HTMLButtonElement,
+    },
+    {
+      onDeviceChange: () => {},
+      onSyncedChange: (patch) => syncedChanges.push(patch),
+      onThreadChange: () => {},
+      onThreadPluginSettingChange: () => {},
+      onGlobalPluginSettingChange: () => {},
+      onClearRemoteContent: () => {},
+      onClearLocalImports: () => {},
+      onResetAllLocalData: () => {},
+      onReloadApp: () => {},
+      onExportDiagnostics: () => {},
+      onResetDefaults: () => {},
+    },
+  );
+
+  ctrl.open({
+    device: createDefaultDeviceSettings(),
+    synced: createDefaultSyncedSettings(),
+    thread: null,
+    activePlugin: null,
+    swStatusLabel: "Ready",
+  });
+  ctrl.selectTab("text");
+
+  const toggle = document.getElementById("set-omit-punct-toggle") as HTMLInputElement;
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  toggle.dispatchEvent(new document.defaultView!.Event("change"));
+  assert.equal(syncedChanges[0]?.omitPunctuationEnabled, true);
+
+  (document.getElementById("set-omit-punct-configure") as HTMLButtonElement).click();
+  assert.equal(ctrl.isOmitPunctModalOpen(), true);
+  const modalText = (document.getElementById("omit-punctuation-modal") as HTMLElement).textContent ?? "";
+  assert.ok(modalText.includes("Does not apply to headers"));
+  assert.equal(modalText.includes(".-.-.-"), false);
+  assert.equal(modalText.includes("--..--"), false);
+
+  (document.getElementById("omit-punctuation-keep-endings-btn") as HTMLButtonElement).click();
+  assert.equal((document.getElementById("omit-punctuation-modal-count") as HTMLElement).textContent, "13/18");
+
+  (document.getElementById("omit-punctuation-done-btn") as HTMLButtonElement).click();
+  assert.equal(ctrl.isOmitPunctModalOpen(), false);
+  const saved = syncedChanges[1]?.omittedPunctuation ?? [];
+  assert.equal(saved.length, 13);
+  assert.equal(saved.includes("."), false);
+  assert.equal(saved.includes(","), false);
+  assert.equal(saved.includes("?"), false);
+  assert.equal(saved.includes("!"), false);
+  assert.equal(saved.includes("/"), false);
+  assert.equal(saved.includes(";"), true);
+});

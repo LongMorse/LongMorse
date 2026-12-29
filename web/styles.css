@@ -1080,12 +1080,14 @@ input[type="checkbox"] {
   flex-shrink: 0;
 }
 
-/* Second modal: CW Abbreviations */
-#cw-abbreviations-backdrop {
+/* Second modals: CW Abbreviations & Omit Punctuation */
+#cw-abbreviations-backdrop,
+#omit-punctuation-backdrop {
   z-index: 70;
 }
 
-#cw-abbreviations-modal {
+#cw-abbreviations-modal,
+#omit-punctuation-modal {
   position: fixed;
   inset: 0;
   display: flex;
@@ -1095,7 +1097,8 @@ input[type="checkbox"] {
   z-index: 80;
 }
 
-#cw-abbreviations-modal[hidden] {
+#cw-abbreviations-modal[hidden],
+#omit-punctuation-modal[hidden] {
   display: none;
 }
 

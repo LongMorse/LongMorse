@@ -745,6 +745,28 @@ export class LongMorseApp {
         abbrevSelectNoneBtn: byId(doc, "cw-abbreviations-select-none-btn"),
         abbrevList: byId(doc, "cw-abbreviations-list"),
         abbrevDoneBtn: byId(doc, "cw-abbreviations-done-btn"),
+        omitPunctBackdrop: byId(doc, "omit-punctuation-backdrop"),
+        omitPunctModal: byId(doc, "omit-punctuation-modal"),
+        omitPunctModalTitle: byId(doc, "omit-punctuation-modal-title"),
+        omitPunctModalCount: byId(doc, "omit-punctuation-modal-count"),
+        omitPunctModalHint: byId(doc, "omit-punctuation-modal-hint"),
+        omitPunctKeepEndingsBtn: byId<HTMLButtonElement>(
+          doc,
+          "omit-punctuation-keep-endings-btn",
+        ),
+        omitPunctSelectAllBtn: byId<HTMLButtonElement>(
+          doc,
+          "omit-punctuation-select-all-btn",
+        ),
+        omitPunctSelectNoneBtn: byId<HTMLButtonElement>(
+          doc,
+          "omit-punctuation-select-none-btn",
+        ),
+        omitPunctList: byId(doc, "omit-punctuation-list"),
+        omitPunctDoneBtn: byId<HTMLButtonElement>(
+          doc,
+          "omit-punctuation-done-btn",
+        ),
       },
       {
         onDeviceChange: (patch) => void this.updateDeviceSettings(patch),
@@ -961,6 +983,10 @@ export class LongMorseApp {
           this.settingsDrawer.commitAndCloseAbbrevModal();
           return;
         }
+        if (this.settingsDrawer.isOmitPunctModalOpen()) {
+          this.settingsDrawer.commitAndCloseOmitPunctModal();
+          return;
+        }
         this.navDrawer.close();
         this.settingsDrawer.close();
         this.threadsModal.close();
@@ -1028,6 +1054,7 @@ export class LongMorseApp {
       this.navDrawer.isOpen() ||
       this.settingsDrawer.isOpen() ||
       this.settingsDrawer.isAbbrevModalOpen() ||
+      this.settingsDrawer.isOmitPunctModalOpen() ||
       this.threadsModal.isOpen() ||
       this.locationPicker.isOpen()
     );
@@ -1824,6 +1851,12 @@ export class LongMorseApp {
           this.syncedSettingsRec.settings.cwAbbreviationsShowInTranscript,
         sessionMap,
       },
+      ...(this.syncedSettingsRec.settings.omitPunctuationEnabled
+        ? {
+            omitPunctuation:
+              this.syncedSettingsRec.settings.omittedPunctuation ?? [],
+          }
+        : {}),
       presentationStates,
     });
 
@@ -4149,6 +4182,12 @@ export class LongMorseApp {
             this.syncedSettingsRec.settings.cwAbbreviationsShowInTranscript,
           sessionMap,
         },
+        ...(this.syncedSettingsRec.settings.omitPunctuationEnabled
+          ? {
+              omitPunctuation:
+                this.syncedSettingsRec.settings.omittedPunctuation ?? [],
+            }
+          : {}),
         presentationStates,
       });
       nextTokenIndex = findAlignedTokenIndex(

@@ -70,6 +70,61 @@ export const MORSE_TABLE: Readonly<Record<string, string>> = Object.freeze({
   "@": ".--.-.",
 });
 
+/**
+ * Supported punctuation and symbol keys that users may choose to omit from
+ * Morse keying while keeping them displayed visually in the transcript.
+ */
+export const OMITTABLE_PUNCTUATION: readonly string[] = Object.freeze([
+  ".",
+  ",",
+  "?",
+  "'",
+  "!",
+  "/",
+  "(",
+  ")",
+  "&",
+  ":",
+  ";",
+  "=",
+  "+",
+  "-",
+  "_",
+  '"',
+  "$",
+  "@",
+]);
+
+const PUNCTUATION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  "\u2013": "-", // en dash
+  "\u2014": "-", // em dash
+  "\u2018": "'",
+  "\u2019": "'",
+  "\u201c": '"',
+  "\u201d": '"',
+});
+
+/**
+ * Removes any character in `omitted` (including typographic dash/quote aliases)
+ * from `text` for keying-only encoding.
+ */
+export function stripOmittedPunctuation(
+  text: string,
+  omitted: ReadonlySet<string>,
+): string {
+  if (omitted.size === 0 || text.length === 0) {
+    return text;
+  }
+  let out = "";
+  for (const ch of text) {
+    const canonical = PUNCTUATION_ALIASES[ch] ?? ch;
+    if (!omitted.has(canonical)) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export type SeparatorValidationErrorCode =
   | "empty"
   | "too-long"

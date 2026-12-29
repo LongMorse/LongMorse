@@ -484,6 +484,8 @@ export interface SyncedSettings {
   poetryLineSeparator: string;
   cwAbbreviationsShowInTranscript: boolean;
   cwAbbreviationsByLanguage: Record<string, LanguageCwAbbreviationSettings>;
+  omitPunctuationEnabled: boolean;
+  omittedPunctuation: string[];
   pluginSettings: Record<string, Record<string, SettingScalar>>;
 }
 

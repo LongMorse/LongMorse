@@ -7,6 +7,7 @@ import {
   encodeTextToCharacters,
   normalizeMorseText,
   parseSeparatorSpec,
+  stripOmittedPunctuation,
   validateParagraphSeparator,
   validatePoetryLineSeparator,
 } from "./morse.js";
@@ -55,6 +56,12 @@ export interface CompileUnitTimelineOptions {
   poetryLineSeparator?: string;
   spacingParams?: Pick<TimingParams, "extraWordSpaceDits">;
   abbreviationOptions?: CompileAbbreviationOptions;
+  /**
+   * Punctuation characters omitted from Morse keying while remaining visible
+   * in the transcript. Applies only to `kind: "word"` tokens — does NOT apply
+   * to `kind: "header"` or `kind: "separator"` tokens.
+   */
+  omitPunctuation?: readonly string[];
   presentationStates?: Readonly<Record<string, PresentationSettingState>>;
 }
 
@@ -229,6 +236,7 @@ export function compileUnitTimeline(
     options.poetryLineSeparator ?? "<AA>",
   );
   const abbreviationOptions = options.abbreviationOptions;
+  const omittedPunctSet = new Set(options.omitPunctuation ?? []);
   const presentationStates = options.presentationStates ?? {};
 
   const rawTokens: PendingRawToken[] = [];
@@ -274,10 +282,15 @@ export function compileUnitTimeline(
         abbreviationOptions.sessionMap,
         abbreviationOptions.showInTranscript,
       );
+      // Punctuation omission applies only to `kind: "word"` tokens (never headers or separators).
+      const encodeText = stripOmittedPunctuation(
+        transformed.encodeText,
+        omittedPunctSet,
+      );
       pushToken({
         kind: "word",
         text: transformed.displayText,
-        encodeText: transformed.encodeText,
+        encodeText,
         ...(annotationLabel ? { annotationLabel } : {}),
         ...(annotationAnchors ? { annotationAnchors } : {}),
         ...(headingLevel ? { headingLevel } : {}),
@@ -289,9 +302,12 @@ export function compileUnitTimeline(
       return;
     }
 
+    // Punctuation omission applies only to `kind: "word"` tokens (never headers or separators).
+    const encodeText = stripOmittedPunctuation(word, omittedPunctSet);
     pushToken({
       kind: "word",
       text: word,
+      ...(encodeText !== word ? { encodeText } : {}),
       ...(annotationLabel ? { annotationLabel } : {}),
       ...(annotationAnchors ? { annotationAnchors } : {}),
       ...(headingLevel ? { headingLevel } : {}),

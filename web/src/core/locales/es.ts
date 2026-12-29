@@ -71,6 +71,14 @@ export const ES_LOCALE: AppLocale = {
     "text-cw-abbreviations-show-label": "Mostrar texto abreviado",
     "text-cw-abbreviations-unsupported":
       "No hay abreviaturas CW integradas para este idioma.",
+    "text-omit-punctuation-label": "Omitir parte de la puntuación",
+    "omit-punct-modal-title": "Omitir puntuación",
+    "omit-punct-modal-hint":
+      "La puntuación marcada sigue visible en la transcripción pero no se transmite en Morse. No se aplica a encabezados ni separadores.",
+    "omit-punct-keep-endings-btn": "Conservar . , ? ! /",
+    "omit-punct-omit-all-btn": "Omitir todo",
+    "omit-punct-clear-btn": "Limpiar",
+    "omit-punct-done-btn": "Listo",
     "src-empty-state": "Esta Fuente no tiene ajustes configurables.",
     "style-theme-label": "Tema",
     "style-theme-system": "Sistema",

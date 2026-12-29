@@ -119,6 +119,8 @@ export function createDefaultSyncedSettings(): SyncedSettings {
     poetryLineSeparator: "<AA>",
     cwAbbreviationsShowInTranscript: true,
     cwAbbreviationsByLanguage: {},
+    omitPunctuationEnabled: false,
+    omittedPunctuation: [],
     pluginSettings: {},
   };
 }

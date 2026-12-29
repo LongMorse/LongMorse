@@ -501,5 +501,45 @@
         </button>
       </div>
     </section>
+
+    <!-- Omit Punctuation Modal -->
+    <div id="omit-punctuation-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="omit-punctuation-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="omit-punctuation-modal-title"
+      hidden
+    >
+      <div class="abbrev-modal-card">
+        <div class="abbrev-modal-header">
+          <h2 id="omit-punctuation-modal-title" data-i18n="omit-punct-modal-title">Omit Punctuation</h2>
+          <span id="omit-punctuation-modal-count" class="setting-unit"></span>
+        </div>
+        <p class="setting-hint" id="omit-punctuation-modal-hint" data-i18n="omit-punct-modal-hint">
+          Selected punctuation is kept visually in the transcript but omitted from keying. Does not apply to headers or separators.
+        </p>
+        <div class="abbrev-modal-toolbar">
+          <button id="omit-punctuation-keep-endings-btn" type="button" data-i18n="omit-punct-keep-endings-btn">
+            Keep . , ? ! /
+          </button>
+          <button id="omit-punctuation-select-all-btn" type="button" data-i18n="omit-punct-omit-all-btn">
+            Omit All
+          </button>
+          <button id="omit-punctuation-select-none-btn" type="button" data-i18n="omit-punct-clear-btn">
+            Clear All
+          </button>
+        </div>
+        <div id="omit-punctuation-list" class="abbrev-modal-list"></div>
+        <button
+          id="omit-punctuation-done-btn"
+          class="abbrev-modal-done-btn primary-btn"
+          type="button"
+          data-i18n="omit-punct-done-btn"
+        >
+          Done
+        </button>
+      </div>
+    </section>
   </body>
 </html>

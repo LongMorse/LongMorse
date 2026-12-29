@@ -14,6 +14,7 @@ import {
 } from "../core/i18n.js";
 import {
   computeEffectiveRampSec,
+  OMITTABLE_PUNCTUATION,
   validateParagraphSeparator,
   validatePoetryLineSeparator,
   type SeparatorValidation,
@@ -51,6 +52,16 @@ export interface SettingsDrawerElements {
   abbrevSelectNoneBtn: HTMLButtonElement;
   abbrevList: HTMLElement;
   abbrevDoneBtn: HTMLButtonElement;
+  omitPunctBackdrop?: HTMLElement;
+  omitPunctModal?: HTMLElement;
+  omitPunctModalTitle?: HTMLElement;
+  omitPunctModalCount?: HTMLElement;
+  omitPunctModalHint?: HTMLElement;
+  omitPunctKeepEndingsBtn?: HTMLButtonElement;
+  omitPunctSelectAllBtn?: HTMLButtonElement;
+  omitPunctSelectNoneBtn?: HTMLButtonElement;
+  omitPunctList?: HTMLElement;
+  omitPunctDoneBtn?: HTMLButtonElement;
 }
 
 export interface SettingsDrawerCallbacks {
@@ -576,12 +587,40 @@ function createCheckboxRow(
   };
 }
 
+const PUNCTUATION_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  ".": ["Period", "Punto"],
+  ",": ["Comma", "Coma"],
+  "?": ["Question mark", "Signo de interrogación"],
+  "'": ["Apostrophe", "Apóstrofo"],
+  "!": ["Exclamation mark", "Signo de exclamación"],
+  "/": ["Slash", "Barra"],
+  "(": ["Left parenthesis", "Paréntesis izquierdo"],
+  ")": ["Right parenthesis", "Paréntesis derecho"],
+  "&": ["Ampersand", "Signo &"],
+  ":": ["Colon", "Dos puntos"],
+  ";": ["Semicolon", "Punto y coma"],
+  "=": ["Equals sign", "Signo igual"],
+  "+": ["Plus sign", "Signo más"],
+  "-": ["Hyphen / dash", "Guion"],
+  "_": ["Underscore", "Guion bajo"],
+  '"': ["Quotation mark", "Comillas"],
+  $: ["Dollar sign", "Signo dólar"],
+  "@": ["At sign", "Arroba"],
+};
+
+function getPunctuationLabel(ch: string, isEs: boolean): string {
+  const pair = PUNCTUATION_LABELS[ch];
+  if (!pair) return ch;
+  return isEs ? pair[1] : pair[0];
+}
+
 export class SettingsDrawerController {
   private activeTab: SettingsTabId = "cw";
   private state: SettingsDrawerState | null = null;
   private currentLocale: AppLocale = getLocale("en");
   private modalBoxes: Array<{ id: string; checkbox: HTMLInputElement }> = [];
   private modalLang = "en";
+  private omitPunctBoxes: Array<{ ch: string; checkbox: HTMLInputElement }> = [];
   private selectedAbbrevLang: string | null = null;
   private lastContextAbbrevLang: string | null = null;
 
@@ -622,6 +661,10 @@ export class SettingsDrawerController {
   private readonly cwAbbrevConfigureBtn: HTMLButtonElement;
   private readonly cwAbbrevShowControl: CheckboxControlRow;
   private readonly cwAbbrevUnsupportedEl: HTMLElement;
+  private readonly omitPunctRow: HTMLElement;
+  private readonly omitPunctToggleCheck: HTMLInputElement;
+  private readonly omitPunctToggleLabel: HTMLElement;
+  private readonly omitPunctConfigureBtn: HTMLButtonElement;
 
   // Source panel controls
   private readonly editionControl: SelectBinding;
@@ -701,6 +744,37 @@ export class SettingsDrawerController {
     this.el.abbrevSelectNoneBtn.addEventListener("click", () => {
       for (const box of this.modalBoxes) box.checkbox.checked = false;
       this.updateAbbrevModalCount();
+    });
+
+    this.el.omitPunctBackdrop?.addEventListener("click", () =>
+      this.commitAndCloseOmitPunctModal(),
+    );
+    this.el.omitPunctModal?.addEventListener("click", (event) => {
+      if (event.target === this.el.omitPunctModal) {
+        this.commitAndCloseOmitPunctModal();
+      }
+    });
+    this.el.omitPunctDoneBtn?.addEventListener("click", () =>
+      this.commitAndCloseOmitPunctModal(),
+    );
+    this.el.omitPunctKeepEndingsBtn?.addEventListener("click", () => {
+      for (const box of this.omitPunctBoxes) {
+        box.checkbox.checked =
+          box.ch !== "." &&
+          box.ch !== "," &&
+          box.ch !== "?" &&
+          box.ch !== "!" &&
+          box.ch !== "/";
+      }
+      this.updateOmitPunctModalCount();
+    });
+    this.el.omitPunctSelectAllBtn?.addEventListener("click", () => {
+      for (const box of this.omitPunctBoxes) box.checkbox.checked = true;
+      this.updateOmitPunctModalCount();
+    });
+    this.el.omitPunctSelectNoneBtn?.addEventListener("click", () => {
+      for (const box of this.omitPunctBoxes) box.checkbox.checked = false;
+      this.updateOmitPunctModalCount();
     });
 
     const cwPanel = this.el.panels.cw;
@@ -997,6 +1071,45 @@ export class SettingsDrawerController {
     });
     this.cwAbbrevConfigureBtn.addEventListener("click", () =>
       this.openAbbrevModal(),
+    );
+
+    // Omit punctuation (word tokens only; does not apply to headers or separators)
+    this.omitPunctRow = textDoc.createElement("div");
+    this.omitPunctRow.className = "setting-row";
+    const omitPunctLine = textDoc.createElement("div");
+    omitPunctLine.className = "setting-label-line setting-abbrev-line";
+    const omitPunctToggleWrap = textDoc.createElement("label");
+    omitPunctToggleWrap.className = "setting-inline-toggle";
+    omitPunctToggleWrap.htmlFor = "set-omit-punct-toggle";
+    omitPunctToggleWrap.setAttribute("for", "set-omit-punct-toggle");
+    this.omitPunctToggleCheck = textDoc.createElement("input");
+    this.omitPunctToggleCheck.id = "set-omit-punct-toggle";
+    this.omitPunctToggleCheck.type = "checkbox";
+    this.omitPunctToggleLabel = textDoc.createElement("span");
+    this.omitPunctToggleLabel.textContent = "Omit some punctuation";
+    omitPunctToggleWrap.append(
+      this.omitPunctToggleCheck,
+      this.omitPunctToggleLabel,
+    );
+    const omitPunctControls = textDoc.createElement("div");
+    omitPunctControls.className = "setting-abbrev-controls";
+    this.omitPunctConfigureBtn = textDoc.createElement("button");
+    this.omitPunctConfigureBtn.id = "set-omit-punct-configure";
+    this.omitPunctConfigureBtn.type = "button";
+    this.omitPunctConfigureBtn.className = "setting-action-btn";
+    this.omitPunctConfigureBtn.textContent = "Configure (0)";
+    omitPunctControls.appendChild(this.omitPunctConfigureBtn);
+    omitPunctLine.append(omitPunctToggleWrap, omitPunctControls);
+    this.omitPunctRow.appendChild(omitPunctLine);
+    textPanel.appendChild(this.omitPunctRow);
+
+    this.omitPunctToggleCheck.addEventListener("change", () => {
+      this.cb.onSyncedChange({
+        omitPunctuationEnabled: this.omitPunctToggleCheck.checked,
+      });
+    });
+    this.omitPunctConfigureBtn.addEventListener("click", () =>
+      this.openOmitPunctModal(),
     );
 
     // Source panel
@@ -1389,6 +1502,10 @@ export class SettingsDrawerController {
     return !this.el.abbrevModal.hidden;
   }
 
+  isOmitPunctModalOpen(): boolean {
+    return Boolean(this.el.omitPunctModal && !this.el.omitPunctModal.hidden);
+  }
+
   selectTab(tab: SettingsTabId): void {
     this.disarmSysConfirmations();
     this.activeTab = tab;
@@ -1650,6 +1767,39 @@ export class SettingsDrawerController {
       );
     }
 
+    const isEsPunct = locale.langCode === "es";
+    const omittedCount = (st.synced.omittedPunctuation ?? []).length;
+    this.omitPunctToggleLabel.textContent =
+      t["text-omit-punctuation-label"] ?? "Omit some punctuation";
+    this.omitPunctToggleCheck.checked = Boolean(st.synced.omitPunctuationEnabled);
+    this.omitPunctConfigureBtn.textContent = isEsPunct
+      ? `Configurar (${omittedCount})`
+      : `Configure (${omittedCount})`;
+    if (this.el.omitPunctModalTitle) {
+      this.el.omitPunctModalTitle.textContent =
+        t["omit-punct-modal-title"] ?? "Omit Punctuation";
+    }
+    if (this.el.omitPunctModalHint) {
+      this.el.omitPunctModalHint.textContent =
+        t["omit-punct-modal-hint"] ??
+        "Checked punctuation stays visible in the transcript but is omitted from keying. Does not apply to headers or separators.";
+    }
+    if (this.el.omitPunctKeepEndingsBtn) {
+      this.el.omitPunctKeepEndingsBtn.textContent =
+        t["omit-punct-keep-endings-btn"] ?? "Keep . , ? ! /";
+    }
+    if (this.el.omitPunctSelectAllBtn) {
+      this.el.omitPunctSelectAllBtn.textContent =
+        t["omit-punct-omit-all-btn"] ?? "Omit All";
+    }
+    if (this.el.omitPunctSelectNoneBtn) {
+      this.el.omitPunctSelectNoneBtn.textContent =
+        t["omit-punct-clear-btn"] ?? "Clear All";
+    }
+    if (this.el.omitPunctDoneBtn) {
+      this.el.omitPunctDoneBtn.textContent = t["omit-punct-done-btn"] ?? "Done";
+    }
+
     // Style controls
     this.themeControl.labelEl.textContent = t["style-theme-label"] ?? "Theme";
     this.themeControl.setOptions([
@@ -1839,6 +1989,79 @@ export class SettingsDrawerController {
       });
     }
     this.cwAbbrevConfigureBtn.focus();
+  }
+
+  private openOmitPunctModal(): void {
+    const st = this.state;
+    if (
+      !st ||
+      !this.el.omitPunctModal ||
+      !this.el.omitPunctBackdrop ||
+      !this.el.omitPunctList ||
+      !this.el.omitPunctDoneBtn
+    ) {
+      return;
+    }
+    const uiLang = this.getUiLanguage(st);
+    const isEs = uiLang.startsWith("es");
+    const omittedSet = new Set(st.synced.omittedPunctuation ?? []);
+    const doc = this.el.omitPunctList.ownerDocument;
+    const items: HTMLElement[] = [];
+    const boxes: Array<{ ch: string; checkbox: HTMLInputElement }> = [];
+
+    for (const ch of OMITTABLE_PUNCTUATION) {
+      const label = doc.createElement("label");
+      label.className = "abbrev-modal-item";
+      const checkbox = doc.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = omittedSet.has(ch);
+      checkbox.addEventListener("change", () =>
+        this.updateOmitPunctModalCount(),
+      );
+      const span = doc.createElement("span");
+      span.textContent = `${ch}  ${getPunctuationLabel(ch, isEs)}`;
+      label.append(checkbox, span);
+      items.push(label);
+      boxes.push({ ch, checkbox });
+    }
+
+    this.omitPunctBoxes = boxes;
+    this.el.omitPunctList.replaceChildren(...items);
+    this.el.omitPunctList.scrollTop = 0;
+    this.updateOmitPunctModalCount();
+
+    this.el.omitPunctBackdrop.hidden = false;
+    this.el.omitPunctModal.hidden = false;
+    this.el.omitPunctDoneBtn.focus();
+  }
+
+  private updateOmitPunctModalCount(): void {
+    if (!this.el.omitPunctModalCount) return;
+    const total = this.omitPunctBoxes.length;
+    let omitted = 0;
+    for (const box of this.omitPunctBoxes) {
+      if (box.checkbox.checked) omitted += 1;
+    }
+    this.el.omitPunctModalCount.textContent = `${omitted}/${total}`;
+  }
+
+  private dismissOmitPunctModal(): void {
+    if (this.el.omitPunctBackdrop) this.el.omitPunctBackdrop.hidden = true;
+    if (this.el.omitPunctModal) this.el.omitPunctModal.hidden = true;
+    this.omitPunctBoxes = [];
+    if (this.el.omitPunctList) this.el.omitPunctList.textContent = "";
+  }
+
+  commitAndCloseOmitPunctModal(): void {
+    if (!this.isOmitPunctModalOpen()) {
+      return;
+    }
+    const nextOmitted = this.omitPunctBoxes
+      .filter((b) => b.checkbox.checked)
+      .map((b) => b.ch);
+    this.dismissOmitPunctModal();
+    this.cb.onSyncedChange({ omittedPunctuation: nextOmitted });
+    this.omitPunctConfigureBtn.focus();
   }
 
   private renderSourceTab(

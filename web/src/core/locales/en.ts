@@ -70,6 +70,14 @@ export const EN_LOCALE: AppLocale = {
     "text-cw-abbreviations-show-label": "Show abbreviated text",
     "text-cw-abbreviations-unsupported":
       "No built-in CW abbreviations for this language.",
+    "text-omit-punctuation-label": "Omit some punctuation",
+    "omit-punct-modal-title": "Omit Punctuation",
+    "omit-punct-modal-hint":
+      "Checked punctuation stays visible in the transcript but is omitted from keying. Does not apply to headers or separators.",
+    "omit-punct-keep-endings-btn": "Keep . , ? ! /",
+    "omit-punct-omit-all-btn": "Omit All",
+    "omit-punct-clear-btn": "Clear All",
+    "omit-punct-done-btn": "Done",
     "src-empty-state": "This Source has no configurable settings.",
     "style-theme-label": "Theme",
     "style-theme-system": "System",
