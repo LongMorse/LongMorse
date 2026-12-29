@@ -44,7 +44,7 @@ Never emit `3xx` redirects or `Set-Cookie` headers from a plugin (`server core` 
         *   `libraryEntry` (`boolean`, defaults to `true` on `kind: "unit"` or deprecated `downloadable: true`, `false` otherwise; child/search units inside an `on-demand` multi-unit parent Work **must** explicitly set `libraryEntry: false`, `acquisition: "on-demand"`, and `workRef` when different from `workId`).
         *   `acquisition` (`"download" | "on-demand"`, defaults to `"download"`).
         *   `workRef` *(optional outline ref on child/search nodes, defaulting to `workId`; on `libraryEntry: true` nodes, `{workRef}` is `BrowseNode.id`)*.
-        *   `canonicalWorkId` / `canonicalUnitKey` *(lowercase `^[a-z0-9][a-z0-9/_-]{0,127}$` alignment slugs)*, `editionLabel` (`1..64` chars), `topBarNavDepth` (`0 | 1 | 2`), and `role` (`"frontmatter" | "bodymatter" | "backmatter"`, defaulting to `"bodymatter"`). (`downloadable` is deprecated in favor of `libraryEntry` + `acquisition`.)
+        *   `canonicalWorkId` / `canonicalUnitKey` *(lowercase `^[a-z0-9][a-z0-9/_-]{0,127}$` alignment slugs)*, `editionLabel` (`1..64` chars), `topBarNavDepth` (`0 | 1 | 2 | 3`; must be explicitly set to `3` to promote outer-group + group + unit dropdowns in `#top-bar`), and `role` (`"frontmatter" | "bodymatter" | "backmatter"`, defaulting to `"bodymatter"`). (`downloadable` is deprecated in favor of `libraryEntry` + `acquisition`.)
 3.  **`GET /v1/search`** *(when `capabilities.search == true`, same `BrowseResponse` JSON)*:
     *   Read `?q=...` and optional `?cursor=...`.
 4.  **`GET /v1/outline/{workRef...}`** *(required when `capabilities.workOutline == true`, validated against `WorkOutlineResponse.schema.json`)*:
