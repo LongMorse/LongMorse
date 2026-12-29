@@ -1507,3 +1507,26 @@ test("issue #25: resolveThreadTimingParams gates Farnsworth and additionalWordSp
     },
   );
 });
+
+test("Issue #38: setTextHidden suppresses transcript and carryover text and restores on unhide", () => {
+  const timeline = makePoetryTimeline();
+  const { transcriptContent, prevContextWrap, view } = setupPlayerView();
+  let state = loadTimeline(timeline, { exposeWordBeforePlaying: true });
+  state = advanceReveal(state, 1.5, 0.15).state;
+
+  view.setCarryoverContext([{ kind: "text", text: "Previous unit text." }]);
+  view.renderTimeline(timeline, state);
+  assert.ok(transcriptContent.textContent?.includes("I"));
+  assert.equal(prevContextWrap.hidden, false);
+
+  view.setTextHidden(true);
+  assert.equal(transcriptContent.textContent, "");
+  assert.equal(prevContextWrap.hidden, true);
+  view.syncTranscript(state);
+  assert.equal(transcriptContent.textContent, "");
+
+  view.setTextHidden(false);
+  view.renderTimeline(timeline, state);
+  assert.ok(transcriptContent.textContent?.includes("I"));
+  assert.equal(prevContextWrap.hidden, false);
+});

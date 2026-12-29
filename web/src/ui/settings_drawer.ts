@@ -641,8 +641,8 @@ export class SettingsDrawerController {
   // Text panel controls
   private readonly textThreadHeading: HTMLElement;
   private readonly textSyncedHeading: HTMLElement;
+  private readonly textDisplayControl: SelectBinding;
   private readonly wordExposeDelayControl: SliderControlRow;
-  private readonly exposeBeforeControl: CheckboxControlRow;
   private readonly exposeLeadControl: SliderControlRow;
   private readonly autoAdvanceRow: HTMLElement;
   private readonly autoAdvanceCheck: HTMLInputElement;
@@ -874,6 +874,26 @@ export class SettingsDrawerController {
     const textDoc = textPanel.ownerDocument;
     textPanel.textContent = "";
     this.textThreadHeading = createScopeHeading(textDoc, textPanel);
+    this.textDisplayControl = createSelectRow(
+      textDoc,
+      textPanel,
+      "set-text-display",
+      [
+        { value: "after", label: "After playing" },
+        { value: "before", label: "Before playing" },
+        { value: "never", label: "Never (hide text)" },
+      ],
+      (mode) => {
+        if (mode === "never") {
+          this.cb.onThreadChange({ hideText: true });
+        } else {
+          this.cb.onThreadChange({
+            hideText: false,
+            exposeWordBeforePlaying: mode === "before",
+          });
+        }
+      },
+    );
     this.wordExposeDelayControl = createGuardedSliderRow(textDoc, textPanel, {
       sliderId: "set-expose-delay",
       numberId: "word-expose-delay-value",
@@ -885,14 +905,6 @@ export class SettingsDrawerController {
       onChange: (wordExposeDelayMs) =>
         this.cb.onThreadChange({ wordExposeDelayMs }),
     });
-    this.exposeBeforeControl = createCheckboxRow(
-      textDoc,
-      textPanel,
-      "set-expose-before",
-      null,
-      (exposeWordBeforePlaying) =>
-        this.cb.onThreadChange({ exposeWordBeforePlaying }),
-    );
     this.exposeLeadControl = createGuardedSliderRow(textDoc, textPanel, {
       sliderId: "set-expose-lead",
       numberId: "expose-lead-value",
@@ -1618,18 +1630,30 @@ export class SettingsDrawerController {
     this.volumeControl.binding.setValue(Math.round(st.device.volume * 100));
 
     // Text tab labels + values
+    const displayMode = prefs.hideText
+      ? "never"
+      : prefs.exposeWordBeforePlaying
+        ? "before"
+        : "after";
+    this.textDisplayControl.labelEl.textContent =
+      t["text-display-label"] ?? "Text Display";
+    this.textDisplayControl.setOptions([
+      { value: "after", label: t["text-display-after"] ?? "After playing" },
+      { value: "before", label: t["text-display-before"] ?? "Before playing" },
+      { value: "never", label: t["text-display-never"] ?? "Never (hide text)" },
+    ]);
+    this.textDisplayControl.setValue(displayMode);
+
     this.wordExposeDelayControl.labelEl.textContent =
       t["text-word-expose-delay-label"] ?? "Word Expose Delay";
     this.wordExposeDelayControl.binding.setValue(prefs.wordExposeDelayMs);
-
-    this.exposeBeforeControl.labelEl.textContent =
-      t["text-show-word-first-label"] ?? "Show word first";
-    this.exposeBeforeControl.inputEl.checked = prefs.exposeWordBeforePlaying;
+    this.wordExposeDelayControl.row.hidden = displayMode === "never";
 
     this.exposeLeadControl.labelEl.textContent =
       t["text-lead-label"] ?? "Lead";
     this.exposeLeadControl.binding.setValue(prefs.wordExposeLeadMs);
-    this.exposeLeadControl.setDisabled(!prefs.exposeWordBeforePlaying);
+    this.exposeLeadControl.row.hidden = displayMode !== "before";
+    this.exposeLeadControl.setDisabled(displayMode !== "before");
 
     this.editionControl.labelEl.textContent =
       t["text-edition-label"] ?? "Edition";
