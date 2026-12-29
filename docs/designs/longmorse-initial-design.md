@@ -264,7 +264,7 @@ Concrete DOM structure, CSS breakpoints, tab labels, preference field inventorie
 
 #### Navigation, Settings UI & WCAG 2 Compliance
 
-*   Uses **"Source"** consistently across navigation and unified **"Add"** in Sources (with an iconic offline vs. online-cached badge + `aria-label`), `topBarNavDepth` (`0 | 1 | 2`) native `<select>` top-bar navigation (`[≡] [Group ▾] [<] [Unit ▾] [>] [Settings]` at depth `2`, collapsing shallower trees), `☰` modal drawer, bottom transport + Threads bar, and 5-tab responsive Settings drawer. Automatic `autoAdvance` stops at active parent `group` boundaries (never crossing between sibling books/poems), while explicit controls flow within `workId` and never cross between separate Library Works.
+*   Uses **"Source"** consistently across navigation and unified **"Add"** in Sources (with an iconic offline vs. online-cached badge + `aria-label`), `topBarNavDepth` (`0 | 1 | 2 | 3`) native `<select>` top-bar navigation (`[≡] [Group ▾] [<] [Unit ▾] [>] [Settings]` at depth `2`, adding an outer-group `<select>` at depth `3` and collapsing shallower trees), `☰` modal drawer, bottom transport + Threads bar, and 5-tab responsive Settings drawer. Automatic `autoAdvance` stops at active parent `group` boundaries (never crossing between sibling books/poems), while explicit controls flow within `workId` and never cross between separate Library Works.
 *   Conforms to WCAG 2 Level A (AA desired), omitting `aria-live` on active transcripts so screen readers (TalkBack, VoiceOver, NVDA, JAWS) never speak updates aloud over live Morse audio.
 
 ### Runtime Data Flows
