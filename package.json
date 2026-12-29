@@ -23,7 +23,7 @@
     "ajv-formats": "^3.0.1",
     "fake-indexeddb": "^6.0.0",
     "linkedom": "^0.18.9",
-    "playwright": "^1.51.1",
-    "typescript": "~5.8.0"
+    "playwright": "^1.66.1",
+    "typescript": "~7.1.2"
   }
 }
