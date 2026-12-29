@@ -18,12 +18,9 @@ func mustWriteBytes(t *testing.T, w http.ResponseWriter, b []byte) {
 	}
 }
 
-func TestCLIMainAdminAndBackup(t *testing.T) {
-	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "longmorse.db")
-	pluginsPath := filepath.Join(tmp, "plugins.json")
-
-	pluginSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func newMockAdminPluginServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/manifest":
 			raw, err := json.Marshal(map[string]any{
@@ -50,74 +47,85 @@ func TestCLIMainAdminAndBackup(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+func runCLI(args []string, stdin string) (int, string, string) {
+	var out, errBuf bytes.Buffer
+	code := run(args, strings.NewReader(stdin), &out, &errBuf)
+	return code, out.String(), errBuf.String()
+}
+
+func writeTestPluginsJSON(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestCLIMainAdminAndBackup(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "longmorse.db")
+	pluginsPath := filepath.Join(tmp, "plugins.json")
+
+	pluginSrv := newMockAdminPluginServer(t)
 	defer pluginSrv.Close()
 
 	// Allow dynamic test server port.
 	allowlist := pluginSrv.URL
-	if err := os.WriteFile(pluginsPath, []byte(`{"schemaVersion":1,"plugins":[{"id":"sample-text","endpoint":"`+pluginSrv.URL+`","visibility":"public","enabled":true}]}`), 0o600); err != nil {
-		t.Fatalf("write plugins.json: %v", err)
-	}
+	validPlugins := `{"schemaVersion":1,"plugins":[{"id":"sample-text","endpoint":"` + pluginSrv.URL + `","visibility":"public","enabled":true}]}`
+	writeTestPluginsJSON(t, pluginsPath, validPlugins)
 
-	var out, errBuf bytes.Buffer
-	if code := run([]string{}, strings.NewReader(""), &out, &errBuf); code != exitUsage {
+	if code, _, _ := runCLI([]string{}, ""); code != exitUsage {
 		t.Fatalf("empty args exit=%d, want %d", code, exitUsage)
 	}
-	if code := run([]string{"help"}, strings.NewReader(""), &out, &errBuf); code != exitOK {
+	if code, _, _ := runCLI([]string{"help"}, ""); code != exitOK {
 		t.Fatalf("help exit=%d, want %d", code, exitOK)
 	}
 
 	// Create admin user via piped stdin password.
-	out.Reset()
-	errBuf.Reset()
-	code := run([]string{
+	code, outStr, errStr := runCLI([]string{
 		"admin", "user", "create",
 		"--db", dbPath, "--plugins", pluginsPath, "--plugin-url-allowlist", allowlist,
 		"--username", "admin1", "--role", "admin",
-	}, strings.NewReader("super secret password\n"), &out, &errBuf)
-	if code != exitOK || !strings.Contains(out.String(), `"username": "admin1"`) {
-		t.Fatalf("admin user create code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}, "super secret password\n")
+	if code != exitOK || !strings.Contains(outStr, `"username": "admin1"`) {
+		t.Fatalf("admin user create code=%d out=%s err=%s", code, outStr, errStr)
 	}
 
 	// List users and disable user even when plugins.json is temporarily invalid.
-	if err := os.WriteFile(pluginsPath, []byte(`{invalid`), 0o600); err != nil {
-		t.Fatalf("write bad plugins.json: %v", err)
-	}
-	out.Reset()
-	errBuf.Reset()
-	code = run([]string{
+	writeTestPluginsJSON(t, pluginsPath, `{invalid`)
+	code, outStr, errStr = runCLI([]string{
 		"admin", "user", "disable", "--db", dbPath, "--plugins", pluginsPath, "admin1",
-	}, strings.NewReader(""), &out, &errBuf)
-	if code != exitOK || !strings.Contains(out.String(), `"status": "disabled"`) {
-		t.Fatalf("admin user disable with invalid plugins.json code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}, "")
+	if code != exitOK || !strings.Contains(outStr, `"status": "disabled"`) {
+		t.Fatalf("admin user disable with invalid plugins.json code=%d out=%s err=%s", code, outStr, errStr)
 	}
 
 	// Restore valid plugins.json, check plugin status, and run db backup (file + stdout).
-	if err := os.WriteFile(pluginsPath, []byte(`{"schemaVersion":1,"plugins":[{"id":"sample-text","endpoint":"`+pluginSrv.URL+`","visibility":"public","enabled":true}]}`), 0o600); err != nil {
-		t.Fatalf("restore plugins.json: %v", err)
-	}
-	out.Reset()
-	errBuf.Reset()
-	code = run([]string{
+	writeTestPluginsJSON(t, pluginsPath, validPlugins)
+	code, outStr, errStr = runCLI([]string{
 		"admin", "plugin", "status", "--db", dbPath, "--plugins", pluginsPath, "--plugin-url-allowlist", allowlist,
-	}, strings.NewReader(""), &out, &errBuf)
-	if code != exitOK || !strings.Contains(out.String(), `"allHealthy": true`) {
-		t.Fatalf("admin plugin status code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}, "")
+	if code != exitOK || !strings.Contains(outStr, `"allHealthy": true`) {
+		t.Fatalf("admin plugin status code=%d out=%s err=%s", code, outStr, errStr)
 	}
 
+	assertCLIBackup(t, tmp, dbPath)
+}
+
+func assertCLIBackup(t *testing.T, tmp, dbPath string) {
+	t.Helper()
 	snapPath := filepath.Join(tmp, "snap.db")
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"db", "backup", "--db", dbPath, snapPath}, strings.NewReader(""), &out, &errBuf); code != exitOK {
-		t.Fatalf("db backup file code=%d err=%s", code, errBuf.String())
+	if code, _, errStr := runCLI([]string{"db", "backup", "--db", dbPath, snapPath}, ""); code != exitOK {
+		t.Fatalf("db backup file code=%d err=%s", code, errStr)
 	}
 	if _, err := os.Stat(snapPath); err != nil {
 		t.Fatalf("expected snapshot at %s: %v", snapPath, err)
 	}
 
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"db", "backup", "--db", dbPath}, strings.NewReader(""), &out, &errBuf); code != exitOK || !bytes.HasPrefix(out.Bytes(), []byte("SQLite format 3\x00")) {
-		t.Fatalf("db backup stdout code=%d len=%d err=%s", code, out.Len(), errBuf.String())
+	code, outStr, errStr := runCLI([]string{"db", "backup", "--db", dbPath}, "")
+	if code != exitOK || !strings.HasPrefix(outStr, "SQLite format 3\x00") {
+		t.Fatalf("db backup stdout code=%d len=%d err=%s", code, len(outStr), errStr)
 	}
 }
 

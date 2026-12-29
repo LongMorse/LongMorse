@@ -142,41 +142,34 @@ func TestManifestCacheETagCompatibilityAndRewrite(t *testing.T) {
 	}
 }
 
-func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
-	validator, err := contracts.NewValidator()
-	if err != nil {
-		t.Fatalf("NewValidator: %v", err)
+func assertBrowseRequestHeaders(t *testing.T, r *http.Request) {
+	t.Helper()
+	if r.Header.Get("X-LongMorse-Evil") != "" {
+		t.Fatalf("inbound X-LongMorse-* header not stripped")
 	}
-	logger := obs.NewLogger(&bytes.Buffer{})
+	if r.Header.Get("X-LongMorse-User-Id") != "u-1" || r.Header.Get("X-LongMorse-Role") != "user" {
+		t.Fatalf("unexpected injected identity headers: uid=%q role=%q",
+			r.Header.Get("X-LongMorse-User-Id"), r.Header.Get("X-LongMorse-Role"))
+	}
+	if r.Header.Get("X-LongMorse-Language") != "es-MX" {
+		t.Fatalf("expected X-LongMorse-Language=es-MX, got %q", r.Header.Get("X-LongMorse-Language"))
+	}
+	if r.URL.Query().Get("sample-text.edition") != "classic" {
+		t.Fatalf("expected content-variant query param forwarded, got %q", r.URL.RawQuery)
+	}
+}
 
-	hashV1 := sha256Hex("worker-v1")
-	hashV2 := sha256Hex("worker-v2")
-	var currentHash atomic.Value
-	currentHash.Store(hashV1)
-	var currentWorker atomic.Value
-	currentWorker.Store("worker.v1.js")
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func newProxyBehaviorTestServer(t *testing.T, currentHash, currentWorker *atomic.Value) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/manifest":
-			h := mustLoadAtomicString(t, &currentHash)
-			wp := mustLoadAtomicString(t, &currentWorker)
+			h := mustLoadAtomicString(t, currentHash)
+			wp := mustLoadAtomicString(t, currentWorker)
 			w.Header().Set("Content-Type", "application/json")
 			mustWriteTestResp(t, w, buildManifestJSON("sample-text", "/v1/client/"+wp, h, 1, false))
 		case "/v1/browse":
-			if r.Header.Get("X-LongMorse-Evil") != "" {
-				t.Fatalf("inbound X-LongMorse-* header not stripped")
-			}
-			if r.Header.Get("X-LongMorse-User-Id") != "u-1" || r.Header.Get("X-LongMorse-Role") != "user" {
-				t.Fatalf("unexpected injected identity headers: uid=%q role=%q",
-					r.Header.Get("X-LongMorse-User-Id"), r.Header.Get("X-LongMorse-Role"))
-			}
-			if r.Header.Get("X-LongMorse-Language") != "es-MX" {
-				t.Fatalf("expected X-LongMorse-Language=es-MX, got %q", r.Header.Get("X-LongMorse-Language"))
-			}
-			if r.URL.Query().Get("sample-text.edition") != "classic" {
-				t.Fatalf("expected content-variant query param forwarded, got %q", r.URL.RawQuery)
-			}
+			assertBrowseRequestHeaders(t, r)
 			http.SetCookie(w, &http.Cookie{Name: "evil", Value: "1"})
 			w.Header().Set("Content-Type", "application/json")
 			mustWriteTestResp(t, w, []byte(`{"nodes":[]}`))
@@ -187,8 +180,7 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			mustWriteTestResp(t, w, []byte("chapter body"))
 		case "/v1/client/worker.v1.js":
-			wp := mustLoadAtomicString(t, &currentWorker)
-			if wp != "worker.v1.js" {
+			if mustLoadAtomicString(t, currentWorker) != "worker.v1.js" {
 				http.NotFound(w, r)
 				return
 			}
@@ -201,13 +193,10 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+}
 
-	cache := pluginproxy.NewManifestCache(validator, logger)
-	proxy := pluginproxy.NewProxy(cache)
-	cfg := config.PluginConfig{ID: "sample-text", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
-	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
-
+func assertProxyBrowseSearchContent(t *testing.T, proxy *pluginproxy.Proxy, cfg config.PluginConfig, user authz.Principal) *http.Request {
+	t.Helper()
 	// Browse: header stripping/injection, Accept-Language fallback, content-variant query param, Set-Cookie strip.
 	reqBrowse := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/api/browse?sample-text.edition=classic", nil)
 	reqBrowse.Header.Set("X-LongMorse-Evil", "spoof")
@@ -223,8 +212,7 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 
 	// Search returning 3xx redirect must fail with 502 ErrUpstreamBadGateway.
 	reqSearch := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/api/search?q=test", nil)
-	recSearch := httptest.NewRecorder()
-	if err := proxy.ProxySearch(recSearch, reqSearch, cfg, user, "req-s"); !errors.Is(err, apperr.ErrUpstreamBadGateway) {
+	if err := proxy.ProxySearch(httptest.NewRecorder(), reqSearch, cfg, user, "req-s"); !errors.Is(err, apperr.ErrUpstreamBadGateway) {
 		t.Fatalf("expected ErrUpstreamBadGateway on 3xx redirect, got %v", err)
 	}
 
@@ -240,7 +228,11 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 	if err := proxy.ProxyContent(httptest.NewRecorder(), reqContent, cfg, user, "req-bad", "book/../secret"); !errors.Is(err, apperr.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for .. in unitId, got %v", err)
 	}
+	return reqBrowse
+}
 
+func assertProxyClientAssetsAnd410(t *testing.T, proxy *pluginproxy.Proxy, cfg config.PluginConfig, user authz.Principal, hashV1, hashV2 string, currentHash, currentWorker *atomic.Value) {
+	t.Helper()
 	// Client asset: valid hash returns JS + Worker CSP + immutable cache + nosniff.
 	reqAsset := httptest.NewRequest(http.MethodGet, "/plugins/sample-text/client/"+hashV1[:16]+"/worker.v1.js", nil)
 	recAsset := httptest.NewRecorder()
@@ -269,7 +261,10 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 	if err := proxy.ProxyClientAsset(httptest.NewRecorder(), reqAsset, cfg, user, "req-410-2", hashV1[:16], "worker.v2.js"); !errors.Is(err, apperr.ErrGone) {
 		t.Fatalf("expected 410 ErrGone on hash mismatch, got %v", err)
 	}
+}
 
+func assertProxyLanguageDownIncompatAndPaths(t *testing.T, proxy *pluginproxy.Proxy, reqBrowse *http.Request, user authz.Principal) {
+	t.Helper()
 	// Explicit X-LongMorse-Language header and WASM asset MIME check.
 	reqLang := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqLang.Header.Set("X-LongMorse-Language", "fr-CA")
@@ -306,6 +301,33 @@ func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
 			t.Fatalf("expected ErrInvalidInput for path %q, got %v", badPath, err)
 		}
 	}
+}
+
+func TestProxyHeadersRedirectsCatchAllAnd410Recovery(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+
+	hashV1 := sha256Hex("worker-v1")
+	hashV2 := sha256Hex("worker-v2")
+	var currentHash atomic.Value
+	currentHash.Store(hashV1)
+	var currentWorker atomic.Value
+	currentWorker.Store("worker.v1.js")
+
+	srv := newProxyBehaviorTestServer(t, &currentHash, &currentWorker)
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "sample-text", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	reqBrowse := assertProxyBrowseSearchContent(t, proxy, cfg, user)
+	assertProxyClientAssetsAnd410(t, proxy, cfg, user, hashV1, hashV2, &currentHash, &currentWorker)
+	assertProxyLanguageDownIncompatAndPaths(t, proxy, reqBrowse, user)
 }
 
 func TestProxyForwardsUserAgentAndRetryAfter(t *testing.T) {
@@ -443,30 +465,18 @@ func TestProxyOutlineFlows(t *testing.T) {
 	}
 }
 
-func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
-	validator, err := contracts.NewValidator()
-	if err != nil {
-		t.Fatalf("NewValidator: %v", err)
-	}
-	logger := obs.NewLogger(&bytes.Buffer{})
+type capturedCC struct {
+	vals []string
+}
 
-	workerBody := "console.log('worker');"
-	workerHash := sha256Hex(workerBody)
-
-	type capturedCC struct {
-		vals []string
-	}
-	var lastCC atomic.Value
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func newCacheControlTestServer(t *testing.T, workerBody, workerHash string, lastCC *atomic.Value) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/manifest":
 			w.Header().Set("Content-Type", "application/json")
 			mustWriteTestResp(t, w, buildManifestJSON("cc-src", "/v1/client/worker.js", workerHash, 1, false))
-		case "/v1/browse":
-			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
-			w.Header().Set("Content-Type", "application/json")
-			mustWriteTestResp(t, w, []byte(`{"items":[]}`))
-		case "/v1/search":
+		case "/v1/browse", "/v1/search":
 			lastCC.Store(capturedCC{vals: append([]string(nil), r.Header.Values("Cache-Control")...)})
 			w.Header().Set("Content-Type", "application/json")
 			mustWriteTestResp(t, w, []byte(`{"items":[]}`))
@@ -486,63 +496,44 @@ func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+}
 
-	cache := pluginproxy.NewManifestCache(validator, logger)
-	proxy := pluginproxy.NewProxy(cache)
-	cfg := config.PluginConfig{ID: "cc-src", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
-	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
-
-	assertUpstreamCC := func(t *testing.T, want []string) {
-		t.Helper()
-		got, ok := lastCC.Load().(capturedCC)
-		if !ok {
-			t.Fatalf("missing captured Cache-Control")
-		}
-		if len(got.vals) != len(want) {
-			t.Fatalf("upstream Cache-Control = %q, want %q", got.vals, want)
-		}
-		for i := range want {
-			if got.vals[i] != want[i] {
-				t.Fatalf("upstream Cache-Control[%d] = %q, want %q", i, got.vals[i], want[i])
-			}
+func assertCapturedCacheControl(t *testing.T, lastCC *atomic.Value, want []string) {
+	t.Helper()
+	got, ok := lastCC.Load().(capturedCC)
+	if !ok {
+		t.Fatalf("missing captured Cache-Control")
+	}
+	if len(got.vals) != len(want) {
+		t.Fatalf("upstream Cache-Control = %q, want %q", got.vals, want)
+	}
+	for i := range want {
+		if got.vals[i] != want[i] {
+			t.Fatalf("upstream Cache-Control[%d] = %q, want %q", i, got.vals[i], want[i])
 		}
 	}
+}
 
+func assertCacheControlRoutes(t *testing.T, proxy *pluginproxy.Proxy, cfg config.PluginConfig, user authz.Principal, lastCC *atomic.Value) {
+	t.Helper()
 	// 1. All /plugins/{id}/api/* routes forward canonical Cache-Control: no-cache.
 	routes := []struct {
 		name string
 		call func(r *http.Request) error
 		path string
 	}{
-		{
-			name: "browse",
-			path: "/plugins/cc-src/api/browse",
-			call: func(r *http.Request) error {
-				return proxy.ProxyBrowse(httptest.NewRecorder(), r, cfg, user, "req-cc-b")
-			},
-		},
-		{
-			name: "search",
-			path: "/plugins/cc-src/api/search?q=test",
-			call: func(r *http.Request) error {
-				return proxy.ProxySearch(httptest.NewRecorder(), r, cfg, user, "req-cc-s")
-			},
-		},
-		{
-			name: "outline",
-			path: "/plugins/cc-src/api/outline/work-1",
-			call: func(r *http.Request) error {
-				return proxy.ProxyOutline(httptest.NewRecorder(), r, cfg, user, "req-cc-o", "work-1")
-			},
-		},
-		{
-			name: "content",
-			path: "/plugins/cc-src/api/content/unit-1",
-			call: func(r *http.Request) error {
-				return proxy.ProxyContent(httptest.NewRecorder(), r, cfg, user, "req-cc-c", "unit-1")
-			},
-		},
+		{name: "browse", path: "/plugins/cc-src/api/browse", call: func(r *http.Request) error {
+			return proxy.ProxyBrowse(httptest.NewRecorder(), r, cfg, user, "req-cc-b")
+		}},
+		{name: "search", path: "/plugins/cc-src/api/search?q=test", call: func(r *http.Request) error {
+			return proxy.ProxySearch(httptest.NewRecorder(), r, cfg, user, "req-cc-s")
+		}},
+		{name: "outline", path: "/plugins/cc-src/api/outline/work-1", call: func(r *http.Request) error {
+			return proxy.ProxyOutline(httptest.NewRecorder(), r, cfg, user, "req-cc-o", "work-1")
+		}},
+		{name: "content", path: "/plugins/cc-src/api/content/unit-1", call: func(r *http.Request) error {
+			return proxy.ProxyContent(httptest.NewRecorder(), r, cfg, user, "req-cc-c", "unit-1")
+		}},
 	}
 	for _, rt := range routes {
 		t.Run("route_"+rt.name, func(t *testing.T) {
@@ -551,10 +542,13 @@ func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
 			if err := rt.call(req); err != nil {
 				t.Fatalf("proxy %s: %v", rt.name, err)
 			}
-			assertUpstreamCC(t, []string{"no-cache"})
+			assertCapturedCacheControl(t, lastCC, []string{"no-cache"})
 		})
 	}
+}
 
+func assertCacheControlHeaderCases(t *testing.T, proxy *pluginproxy.Proxy, cfg config.PluginConfig, user authz.Principal, lastCC *atomic.Value) {
+	t.Helper()
 	// 2. Directive matching on /plugins/{id}/api/browse: whitelisted exact directive vs rejected tokens.
 	cases := []struct {
 		name    string
@@ -583,9 +577,31 @@ func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
 			if err := proxy.ProxyBrowse(httptest.NewRecorder(), req, cfg, user, "req-cc-hdr"); err != nil {
 				t.Fatalf("ProxyBrowse: %v", err)
 			}
-			assertUpstreamCC(t, tc.want)
+			assertCapturedCacheControl(t, lastCC, tc.want)
 		})
 	}
+}
+
+func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+
+	workerBody := "console.log('worker');"
+	workerHash := sha256Hex(workerBody)
+	var lastCC atomic.Value
+	srv := newCacheControlTestServer(t, workerBody, workerHash, &lastCC)
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "cc-src", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	assertCacheControlRoutes(t, proxy, cfg, user, &lastCC)
+	assertCacheControlHeaderCases(t, proxy, cfg, user, &lastCC)
 
 	// 3. ProxyClientAsset must NOT forward Cache-Control: no-cache.
 	reqAsset := httptest.NewRequest(http.MethodGet, "/plugins/cc-src/client/"+workerHash[:16]+"/worker.js", nil)
@@ -597,7 +613,7 @@ func TestProxyCacheControlNoCacheForwarding(t *testing.T) {
 	if recAsset.Code != http.StatusOK {
 		t.Fatalf("ProxyClientAsset status = %d, want 200", recAsset.Code)
 	}
-	assertUpstreamCC(t, nil)
+	assertCapturedCacheControl(t, &lastCC, nil)
 }
 
 func TestManifestCacheEpochIsolationAndCallerCancel(t *testing.T) {
@@ -672,17 +688,9 @@ func TestManifestCacheEpochIsolationAndCallerCancel(t *testing.T) {
 	}
 }
 
-func TestProxySearchScopedParamsAndStatusPropagation(t *testing.T) {
-	validator, err := contracts.NewValidator()
-	if err != nil {
-		t.Fatalf("NewValidator: %v", err)
-	}
-	logger := obs.NewLogger(&bytes.Buffer{})
-	var mode atomic.Value
-	mode.Store("ok")
-	var gotRawQuery atomic.Value
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func newScopedSearchTestServer(t *testing.T, mode, gotRawQuery *atomic.Value) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/manifest":
 			w.Header().Set("Content-Type", "application/json")
@@ -690,7 +698,7 @@ func TestProxySearchScopedParamsAndStatusPropagation(t *testing.T) {
 		case "/v1/browse":
 			http.SetCookie(w, &http.Cookie{Name: "ignored", Value: "1"})
 			w.Header().Set("Content-Type", "application/json")
-			switch mustLoadAtomicString(t, &mode) {
+			switch mustLoadAtomicString(t, mode) {
 			case "expired":
 				w.WriteHeader(http.StatusGone)
 				mustWriteTestResp(t, w, []byte(`{"error":{"code":"browse_token_expired","message":"This view expired."}}`))
@@ -713,26 +721,10 @@ func TestProxySearchScopedParamsAndStatusPropagation(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+}
 
-	cache := pluginproxy.NewManifestCache(validator, logger)
-	proxy := pluginproxy.NewProxy(cache)
-	cfg := config.PluginConfig{ID: "epub", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
-	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
-
-	// Scoped search forwards dot-less scope and field_* params verbatim.
-	reqSearch := httptest.NewRequest(http.MethodGet, "/plugins/epub/api/search?scope=opds-main&field_author=Austin&field_title=Pride", nil)
-	recSearch := httptest.NewRecorder()
-	if err := proxy.ProxySearch(recSearch, reqSearch, cfg, user, "req-scoped"); err != nil {
-		t.Fatalf("ProxySearch: %v", err)
-	}
-	if recSearch.Code != http.StatusOK {
-		t.Fatalf("ProxySearch status = %d, want 200", recSearch.Code)
-	}
-	if got := mustLoadAtomicString(t, &gotRawQuery); got != "scope=opds-main&field_author=Austin&field_title=Pride" {
-		t.Fatalf("forwarded search raw query = %q", got)
-	}
-
+func assertBrowseStatusPropagation(t *testing.T, proxy *pluginproxy.Proxy, cfg config.PluginConfig, user authz.Principal, mode *atomic.Value) {
+	t.Helper()
 	// 410 browse_token_expired, 429 + Retry-After, and 503 + Retry-After pass through verbatim with Set-Cookie stripped.
 	for _, tc := range []struct {
 		mode       string
@@ -763,4 +755,38 @@ func TestProxySearchScopedParamsAndStatusPropagation(t *testing.T) {
 			t.Fatalf("ProxyBrowse(%s) body %q missing %s", tc.mode, recBrowse.Body.String(), tc.wantBody)
 		}
 	}
+}
+
+func TestProxySearchScopedParamsAndStatusPropagation(t *testing.T) {
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	logger := obs.NewLogger(&bytes.Buffer{})
+	var mode atomic.Value
+	mode.Store("ok")
+	var gotRawQuery atomic.Value
+
+	srv := newScopedSearchTestServer(t, &mode, &gotRawQuery)
+	defer srv.Close()
+
+	cache := pluginproxy.NewManifestCache(validator, logger)
+	proxy := pluginproxy.NewProxy(cache)
+	cfg := config.PluginConfig{ID: "epub", Endpoint: srv.URL, Visibility: config.VisibilityPublic, Enabled: true}
+	user := authz.Principal{Authenticated: true, UserID: "u-1", Username: "alice", Role: store.RoleUser}
+
+	// Scoped search forwards dot-less scope and field_* params verbatim.
+	reqSearch := httptest.NewRequest(http.MethodGet, "/plugins/epub/api/search?scope=opds-main&field_author=Austin&field_title=Pride", nil)
+	recSearch := httptest.NewRecorder()
+	if err := proxy.ProxySearch(recSearch, reqSearch, cfg, user, "req-scoped"); err != nil {
+		t.Fatalf("ProxySearch: %v", err)
+	}
+	if recSearch.Code != http.StatusOK {
+		t.Fatalf("ProxySearch status = %d, want 200", recSearch.Code)
+	}
+	if got := mustLoadAtomicString(t, &gotRawQuery); got != "scope=opds-main&field_author=Austin&field_title=Pride" {
+		t.Fatalf("forwarded search raw query = %q", got)
+	}
+
+	assertBrowseStatusPropagation(t, proxy, cfg, user, &mode)
 }

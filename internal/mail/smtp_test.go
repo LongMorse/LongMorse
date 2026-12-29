@@ -81,61 +81,78 @@ func (f *fakeSMTP) handleConn(conn net.Conn) {
 		if err != nil {
 			return
 		}
-		cmd := strings.TrimSpace(line)
-		upper := strings.ToUpper(cmd)
-		switch {
-		case strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO"):
-			write("250-localhost")
-			if f.mode == "starttls" || f.mode == "starttls_fail" {
-				write("250-STARTTLS")
-			}
-			write("250 AUTH PLAIN")
-		case upper == "STARTTLS":
-			if f.mode == "starttls_fail" {
-				write("454 TLS not available")
-				continue
-			}
-			write("220 Ready to start TLS")
-			tlsConn := tls.Server(conn, f.tlsCfg)
-			if err := tlsConn.Handshake(); err != nil {
-				return
-			}
-			conn = tlsConn
-			r = bufio.NewReader(conn)
-			f.mu.Lock()
-			f.tlsUsed = true
-			f.mu.Unlock()
-		case strings.HasPrefix(upper, "AUTH PLAIN"):
-			f.mu.Lock()
-			f.authSeen = true
-			f.mu.Unlock()
-			write("235 Authentication succeeded")
-		case strings.HasPrefix(upper, "MAIL FROM:") || strings.HasPrefix(upper, "RCPT TO:"):
-			write("250 OK")
-		case upper == "DATA":
-			write("354 End data with <CR><LF>.<CR><LF>")
-			var body strings.Builder
-			for {
-				dl, err := r.ReadString('\n')
-				if err != nil {
-					return
-				}
-				if strings.TrimSpace(dl) == "." {
-					break
-				}
-				body.WriteString(dl)
-			}
-			f.mu.Lock()
-			f.received = append(f.received, body.String())
-			f.mu.Unlock()
-			write("250 Queued")
-		case upper == "QUIT":
-			write("221 Bye")
+		var done bool
+		conn, r, done = f.handleCommand(conn, r, strings.ToUpper(strings.TrimSpace(line)), write)
+		if done {
 			return
-		default:
-			write("250 OK")
 		}
 	}
+}
+
+func (f *fakeSMTP) handleCommand(conn net.Conn, r *bufio.Reader, upper string, write func(string)) (net.Conn, *bufio.Reader, bool) {
+	switch {
+	case strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO"):
+		f.handleEHLO(write)
+	case upper == "STARTTLS":
+		return f.handleSTARTTLS(conn, r, write)
+	case strings.HasPrefix(upper, "AUTH PLAIN"):
+		f.mu.Lock()
+		f.authSeen = true
+		f.mu.Unlock()
+		write("235 Authentication succeeded")
+	case upper == "DATA":
+		return conn, r, f.handleDATA(r, write)
+	case upper == "QUIT":
+		write("221 Bye")
+		return conn, r, true
+	default:
+		write("250 OK")
+	}
+	return conn, r, false
+}
+
+func (f *fakeSMTP) handleEHLO(write func(string)) {
+	write("250-localhost")
+	if f.mode == "starttls" || f.mode == "starttls_fail" {
+		write("250-STARTTLS")
+	}
+	write("250 AUTH PLAIN")
+}
+
+func (f *fakeSMTP) handleSTARTTLS(conn net.Conn, r *bufio.Reader, write func(string)) (net.Conn, *bufio.Reader, bool) {
+	if f.mode == "starttls_fail" {
+		write("454 TLS not available")
+		return conn, r, false
+	}
+	write("220 Ready to start TLS")
+	tlsConn := tls.Server(conn, f.tlsCfg)
+	if err := tlsConn.Handshake(); err != nil {
+		return conn, r, true
+	}
+	f.mu.Lock()
+	f.tlsUsed = true
+	f.mu.Unlock()
+	return tlsConn, bufio.NewReader(tlsConn), false
+}
+
+func (f *fakeSMTP) handleDATA(r *bufio.Reader, write func(string)) bool {
+	write("354 End data with <CR><LF>.<CR><LF>")
+	var body strings.Builder
+	for {
+		dl, err := r.ReadString('\n')
+		if err != nil {
+			return true
+		}
+		if strings.TrimSpace(dl) == "." {
+			break
+		}
+		body.WriteString(dl)
+	}
+	f.mu.Lock()
+	f.received = append(f.received, body.String())
+	f.mu.Unlock()
+	write("250 Queued")
+	return false
 }
 
 func generateSelfSignedTLS(t *testing.T) *tls.Config {

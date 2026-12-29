@@ -39,27 +39,8 @@ func TestUsernameAndPasswordValidation(t *testing.T) {
 	}
 }
 
-func TestPasswordHasherAndSemaphoreSaturation(t *testing.T) {
-	ctx := context.Background()
-	hasher := auth.NewPasswordHasher()
-
-	hash, err := hasher.Hash(ctx, "correct horse battery staple")
-	if err != nil {
-		t.Fatalf("Hash: %v", err)
-	}
-	ok, err := hasher.Verify(ctx, "correct horse battery staple", hash)
-	if err != nil || !ok {
-		t.Fatalf("Verify valid = %v / %v", ok, err)
-	}
-	ok, err = hasher.Verify(ctx, "wrong password here", hash)
-	if err != nil || ok {
-		t.Fatalf("Verify invalid = %v / %v", ok, err)
-	}
-	if err := hasher.VerifyDummy(ctx, "some password"); err != nil {
-		t.Fatalf("VerifyDummy: %v", err)
-	}
-
-	// Test bounded 4-slot semaphore saturation returning 503 ErrAuthBusy (Retry-After: 5).
+func assertSemaphoreSaturation(t *testing.T, ctx context.Context) {
+	t.Helper()
 	satHasher := auth.NewPasswordHasherWithOptions(4, 30*time.Millisecond, 64*1024, 3, 1)
 	satHash, err := satHasher.Hash(ctx, "correct horse battery staple")
 	if err != nil {
@@ -94,6 +75,30 @@ func TestPasswordHasherAndSemaphoreSaturation(t *testing.T) {
 	if busyCount == 0 {
 		t.Fatal("expected at least one ErrAuthBusy under semaphore saturation")
 	}
+}
+
+func TestPasswordHasherAndSemaphoreSaturation(t *testing.T) {
+	ctx := context.Background()
+	hasher := auth.NewPasswordHasher()
+
+	hash, err := hasher.Hash(ctx, "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+	ok, err := hasher.Verify(ctx, "correct horse battery staple", hash)
+	if err != nil || !ok {
+		t.Fatalf("Verify valid = %v / %v", ok, err)
+	}
+	ok, err = hasher.Verify(ctx, "wrong password here", hash)
+	if err != nil || ok {
+		t.Fatalf("Verify invalid = %v / %v", ok, err)
+	}
+	if err := hasher.VerifyDummy(ctx, "some password"); err != nil {
+		t.Fatalf("VerifyDummy: %v", err)
+	}
+
+	// Test bounded 4-slot semaphore saturation returning 503 ErrAuthBusy (Retry-After: 5).
+	assertSemaphoreSaturation(t, ctx)
 }
 
 type fakeSessionStore struct {
@@ -197,7 +202,8 @@ func TestSessionManagerSlidingExtension(t *testing.T) {
 	}
 }
 
-func TestCSRFAndRateLimiter(t *testing.T) {
+func assertCheckCSRF(t *testing.T) {
+	t.Helper()
 	reqOK := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
 	reqOK.Host = "longmorse.net"
 	reqOK.Header.Set("X-LongMorse-CSRF", "1")
@@ -227,8 +233,10 @@ func TestCSRFAndRateLimiter(t *testing.T) {
 	if err := auth.CheckCSRF(reqBadOrigin); !errors.Is(err, apperr.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on Origin mismatch, got %v", err)
 	}
+}
 
-	// Rate limiter burst and refill.
+func assertRateLimiter(t *testing.T) {
+	t.Helper()
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	lim := auth.NewLimiter(60, 2).WithClock(func() time.Time { return now })
 	if ok, _ := lim.Allow("k"); !ok {
@@ -244,8 +252,10 @@ func TestCSRFAndRateLimiter(t *testing.T) {
 	if ok, _ := lim.Allow("k"); !ok {
 		t.Fatal("refilled token after 1s should succeed")
 	}
+}
 
-	// ClientIP trusted proxy handling.
+func assertClientIP(t *testing.T) {
+	t.Helper()
 	reqDirect := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqDirect.RemoteAddr = "203.0.113.10:1234"
 	reqDirect.Header.Set("X-Forwarded-For", "1.2.3.4")
@@ -278,8 +288,10 @@ func TestCSRFAndRateLimiter(t *testing.T) {
 	if ip := auth.ClientIP(reqNoXFF, trusted); ip != "invalid-addr" {
 		t.Fatalf("expected raw invalid-addr fallback, got %q", ip)
 	}
+}
 
-	// CheckAdminCSRF edge cases: strict same-origin, duplicate/blank headers, Origin scheme/port/IPv6.
+func assertCheckAdminCSRF(t *testing.T) {
+	t.Helper()
 	validAdminReq := func() *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "/admin/api/users", nil)
 		r.Host = "morse.example:8443"
@@ -352,10 +364,15 @@ func TestCSRFAndRateLimiter(t *testing.T) {
 	}
 }
 
-func TestAuthErrorAndEdgeBranches(t *testing.T) {
-	ctx := context.Background()
-	hasher := auth.NewPasswordHasherWithOptions(0, 50*time.Millisecond, 1024, 1, 1)
+func TestCSRFAndRateLimiter(t *testing.T) {
+	assertCheckCSRF(t)
+	assertRateLimiter(t)
+	assertClientIP(t)
+	assertCheckAdminCSRF(t)
+}
 
+func assertMalformedPHC(t *testing.T, ctx context.Context, hasher *auth.PasswordHasher) {
+	t.Helper()
 	if ok, err := hasher.Verify(ctx, "pw", store.PasswordHash{}); err != nil || ok {
 		t.Fatalf("zero PasswordHash Verify = %v / %v", ok, err)
 	}
@@ -377,14 +394,10 @@ func TestAuthErrorAndEdgeBranches(t *testing.T) {
 			t.Fatalf("expected error for malformed PHC %q", badPHC)
 		}
 	}
+}
 
-	canceledCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := hasher.Hash(canceledCtx, "valid long password"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
-
-	// SessionManager edge cases: no cookie, empty cookie, expired/invalid, disabled user.
+func assertSessionManagerEdgeCases(t *testing.T, ctx context.Context) {
+	t.Helper()
 	fs := &fakeSessionStore{sessions: map[string]store.SessionPrincipal{
 		auth.HashOpaqueToken("disabled-tok"): {
 			SessionHash: auth.HashOpaqueToken("disabled-tok"),
@@ -413,6 +426,22 @@ func TestAuthErrorAndEdgeBranches(t *testing.T) {
 	if _, ok, had, err := mgr.AuthenticateRequest(ctx, httptest.NewRecorder(), reqDis); err != nil || ok || !had {
 		t.Fatalf("expected disabled-user false/true/nil")
 	}
+}
+
+func TestAuthErrorAndEdgeBranches(t *testing.T) {
+	ctx := context.Background()
+	hasher := auth.NewPasswordHasherWithOptions(0, 50*time.Millisecond, 1024, 1, 1)
+
+	assertMalformedPHC(t, ctx, hasher)
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := hasher.Hash(canceledCtx, "valid long password"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// SessionManager edge cases: no cookie, empty cookie, expired/invalid, disabled user.
+	assertSessionManagerEdgeCases(t, ctx)
 
 	// Concurrent session revocation between GetSession and ExtendSession yields unauthenticated, not ErrNotFound.
 	oldTok := "revoked-mid-extend"

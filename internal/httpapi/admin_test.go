@@ -189,9 +189,31 @@ func adminCSRFHeaders(hasBody bool) map[string]string {
 	return h
 }
 
-func TestHTTPAdminAuthCSRFRoutesAndGuardrails(t *testing.T) {
-	ctx := context.Background()
-	h := newAdminHTTPHarness(t, func(w http.ResponseWriter, r *http.Request) {
+func assertRespCodeAndContains(t *testing.T, label string, rec *httptest.ResponseRecorder, wantCode int, wantSubstr ...string) {
+	t.Helper()
+	if rec.Code != wantCode {
+		t.Fatalf("%s = %d %s, want %d", label, rec.Code, rec.Body.String(), wantCode)
+	}
+	body := rec.Body.String()
+	for _, s := range wantSubstr {
+		if !strings.Contains(body, s) {
+			t.Fatalf("%s body %s missing %q", label, body, s)
+		}
+	}
+}
+
+func assertNoStoreVaryCookie(t *testing.T, label string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	cc := rec.Header().Get("Cache-Control")
+	vary := rec.Header().Get("Vary")
+	if cc != "no-store" || !strings.Contains(vary, "Cookie") {
+		t.Fatalf("%s missing no-store/Vary: cc=%q vary=%q", label, cc, vary)
+	}
+}
+
+func newAdminPluginHandler(t *testing.T) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/manifest":
 			raw, err := json.Marshal(map[string]any{
@@ -222,7 +244,240 @@ func TestHTTPAdminAuthCSRFRoutesAndGuardrails(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
+	}
+}
+
+func assertAdminHTMLSecurityHeaders(t *testing.T, path string, hdr http.Header) {
+	t.Helper()
+	if !strings.Contains(hdr.Get("Content-Type"), "text/html") ||
+		hdr.Get("X-Frame-Options") != "DENY" ||
+		hdr.Get("Referrer-Policy") != "no-referrer" ||
+		!strings.Contains(hdr.Get("Content-Security-Policy"), "form-action 'self'") {
+		t.Fatalf("anon HTML %s missing security headers: %+v", path, hdr)
+	}
+}
+
+func assertAdminAnonymousAndNonAdminRejected(t *testing.T, h *adminHTTPTestHarness, pw string) {
+	t.Helper()
+	// 1. Anonymous & non-admin rejections on /admin, /admin/, /admin/admin.js, and /admin/api/*.
+	for _, tc := range []struct {
+		path   string
+		isHTML bool
+	}{
+		{"/admin", true},
+		{"/admin/", true},
+		{"/admin/index.html", true},
+		{"/admin/admin.js", false},
+		{"/admin/api/users", false},
+	} {
+		recAnon := doAdminReq(t, h.handler, http.MethodGet, tc.path, "", nil, nil)
+		assertRespCodeAndContains(t, "anon GET "+tc.path, recAnon, http.StatusUnauthorized)
+		assertNoStoreVaryCookie(t, "anon GET "+tc.path, recAnon)
+		if recAnon.Header().Get("WWW-Authenticate") != "" {
+			t.Fatalf("anon GET %s must not emit WWW-Authenticate", tc.path)
+		}
+		if tc.isHTML {
+			assertAdminHTMLSecurityHeaders(t, tc.path, recAnon.Header())
+		}
+	}
+
+	userCookies := loginTestUser(t, h.handler, "plainuser", pw)
+	for _, target := range []string{"/admin", "/admin/", "/admin/admin.js", "/admin/api/users"} {
+		recUser := doAdminReq(t, h.handler, http.MethodGet, target, "", userCookies, nil)
+		assertRespCodeAndContains(t, "non-admin GET "+target, recUser, http.StatusForbidden)
+	}
+}
+
+func assertAdminCSRFBeforeSessionExtension(t *testing.T, h *adminHTTPTestHarness, adminCookies []*http.Cookie) {
+	t.Helper()
+	// 2. CSRF runs BEFORE session extension (slid cookie must NOT extend or emit Set-Cookie on CSRF failure).
+	*h.clockNow = h.clockNow.Add(25 * time.Hour)
+	recBadCSRF := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/plugins/status/refresh", "", adminCookies, map[string]string{
+		"X-LongMorse-CSRF": "1",
+		"Sec-Fetch-Site":   "same-site", // rejected by CheckAdminCSRF
 	})
+	assertRespCodeAndContains(t, "same-site POST", recBadCSRF, http.StatusForbidden, `"csrf_failed"`)
+	if len(recBadCSRF.Result().Cookies()) != 0 {
+		t.Fatalf("CSRF failure must NOT emit Set-Cookie, got %+v", recBadCSRF.Result().Cookies())
+	}
+}
+
+func assertAdminAssetsAndStaticIsolation(t *testing.T, h *adminHTTPTestHarness, adminCookies []*http.Cookie) {
+	t.Helper()
+	// 3. Valid admin HTML/asset access & security headers; handleStatic isolates admin/ & dotfiles.
+	recRedir := doAdminReq(t, h.handler, http.MethodGet, "/admin", "", adminCookies, nil)
+	if recRedir.Code != http.StatusTemporaryRedirect || recRedir.Header().Get("Location") != "/admin/" || recRedir.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("GET /admin redirect = %d loc=%q headers=%+v", recRedir.Code, recRedir.Header().Get("Location"), recRedir.Header())
+	}
+	recIdx := doAdminReq(t, h.handler, http.MethodGet, "/admin/", "", adminCookies, nil)
+	assertRespCodeAndContains(t, "GET /admin/", recIdx, http.StatusOK, "Admin")
+	if !strings.Contains(recIdx.Header().Get("Content-Security-Policy"), "base-uri 'none'") {
+		t.Fatalf("GET /admin/ missing base-uri CSP: %q", recIdx.Header().Get("Content-Security-Policy"))
+	}
+	for _, blocked := range []string{
+		"/admin/.secret.js",
+		"/admin/notes.txt",
+		"/admin/.sub/asset.js",
+		"/admin/%2e%2e/index.html",
+		"/admin/%2findex.html",
+		"/admin/api/plugins/status/refresh", // wrong-method GET falls to asset handler -> 404
+		"/admin/api/unknown",
+	} {
+		recBlk := doAdminReq(t, h.handler, http.MethodGet, blocked, "", adminCookies, nil)
+		assertRespCodeAndContains(t, "GET "+blocked, recBlk, http.StatusNotFound)
+		assertNoStoreVaryCookie(t, "GET "+blocked, recBlk)
+	}
+	// Static root handleStatic must refuse admin/ and dot-directories.
+	for _, staticBlk := range []struct {
+		path     string
+		wantCode int
+	}{
+		{"/admin/admin.js", http.StatusUnauthorized},
+		{"/.hidden/secret.js", http.StatusNotFound},
+		{"/.gitkeep", http.StatusNotFound},
+	} {
+		recS := doAdminReq(t, h.handler, http.MethodGet, staticBlk.path, "", nil, nil)
+		assertRespCodeAndContains(t, "static GET "+staticBlk.path, recS, staticBlk.wantCode)
+	}
+}
+
+func assertAdminMuxRedirectsAnd405(t *testing.T, h *adminHTTPTestHarness, adminCookies []*http.Cookie) {
+	t.Helper()
+	// ServeMux 301/307 and 405 responses under /admin* must still carry Cache-Control: no-store & Vary: Cookie.
+	recClean := doAdminReq(t, h.handler, http.MethodGet, "http://longmorse.local:8443//admin/", "", adminCookies, nil)
+	if recClean.Code != http.StatusMovedPermanently && recClean.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("GET //admin/ = %d headers=%+v", recClean.Code, recClean.Header())
+	}
+	assertNoStoreVaryCookie(t, "GET //admin/", recClean)
+	for _, m405 := range []struct{ method, path string }{
+		{http.MethodPut, "/admin/api/users"},
+		{http.MethodPost, "/admin/"},
+		{http.MethodPost, "/admin/api/plugins/plug-a/deprovision"},
+	} {
+		recM := doAdminReq(t, h.handler, m405.method, m405.path, "", adminCookies, adminCSRFHeaders(false))
+		if recM.Code != http.StatusMethodNotAllowed && recM.Code != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, want 405/404", m405.method, m405.path, recM.Code)
+		}
+		if recM.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s cc=%q, want no-store", m405.method, m405.path, recM.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+func assertAdminUsersAndGrantsCRUD(t *testing.T, h *adminHTTPTestHarness, adminCookies []*http.Cookie, pw string) {
+	t.Helper()
+	// 4. Users CRUD, 415 Media Type, Self-lockout 409, and all 14 endpoints.
+	assertRespCodeAndContains(t, "GET /admin/api/users",
+		doAdminReq(t, h.handler, http.MethodGet, "/admin/api/users", "", adminCookies, nil),
+		http.StatusOK, `"currentUsername":"rootadmin"`)
+
+	// Wrong Content-Type -> 415 unsupported_media_type.
+	hdrBadCT := adminCSRFHeaders(true)
+	hdrBadCT["Content-Type"] = "text/plain"
+	assertRespCodeAndContains(t, "POST wrong Content-Type",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users", `{"username":"bob","role":"user","password":"`+pw+`"}`, adminCookies, hdrBadCT),
+		http.StatusUnsupportedMediaType, `"unsupported_media_type"`)
+
+	// Create user bob -> 201.
+	assertRespCodeAndContains(t, "POST /admin/api/users",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users", `{"username":"bob","role":"user","password":"`+pw+`"}`, adminCookies, adminCSRFHeaders(true)),
+		http.StatusCreated, `"username":"bob"`)
+
+	// Self-disable / self-delete (including mixed-case target) -> 409 cannot_modify_self.
+	assertRespCodeAndContains(t, "self-disable",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/RootAdmin/disable", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusConflict, `"cannot_modify_self"`)
+	assertRespCodeAndContains(t, "self-delete",
+		doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/users/RootAdmin", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusConflict, `"cannot_modify_self"`)
+
+	// Disable / Enable bob.
+	assertRespCodeAndContains(t, "disable bob",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/bob/disable", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusOK, `"status":"disabled"`)
+	assertRespCodeAndContains(t, "enable bob",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/bob/enable", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusOK, `"status":"active"`)
+
+	// Grants: trim PluginID, invalid plugin ID 400 on revoke, Add -> List -> Revoke.
+	assertRespCodeAndContains(t, "revoke bad plugin ID",
+		doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/grants/BAD_ID/bob", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusBadRequest)
+	assertRespCodeAndContains(t, "POST /admin/api/grants",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/grants", `{"pluginId":" plug-a ","username":"Bob","note":"beta"}`, adminCookies, adminCSRFHeaders(true)),
+		http.StatusCreated, `"pluginId":"plug-a"`, `"username":"bob"`)
+	assertRespCodeAndContains(t, "GET /admin/api/grants",
+		doAdminReq(t, h.handler, http.MethodGet, "/admin/api/grants?user=bob&plugin=plug-a", "", adminCookies, nil),
+		http.StatusOK, `"plug-a"`)
+	assertRespCodeAndContains(t, "DELETE /admin/api/grants",
+		doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/grants/plug-a/bob", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusOK, `"enqueued":true`)
+}
+
+func assertAdminPluginsCleanupAndSelfReset(t *testing.T, h *adminHTTPTestHarness, adminCookies []*http.Cookie) {
+	t.Helper()
+	// Plugins & Status & Reload + 422 rollback on malformed plugins.json.
+	assertRespCodeAndContains(t, "GET /admin/api/plugins",
+		doAdminReq(t, h.handler, http.MethodGet, "/admin/api/plugins", "", adminCookies, nil),
+		http.StatusOK, `"plug-a"`)
+	assertRespCodeAndContains(t, "GET /admin/api/plugins/status",
+		doAdminReq(t, h.handler, http.MethodGet, "/admin/api/plugins/status", "", adminCookies, nil),
+		http.StatusOK, `"allHealthy":true`)
+	h.mu.Lock()
+	h.reloadErr = apperr.InvalidInput("invalid_plugins_config", "bad plugins.json").WithStatus(http.StatusUnprocessableEntity)
+	h.mu.Unlock()
+	assertRespCodeAndContains(t, "malformed refresh",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/plugins/status/refresh", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusUnprocessableEntity)
+	h.mu.Lock()
+	h.reloadErr = nil
+	h.mu.Unlock()
+	assertRespCodeAndContains(t, "POST /admin/api/plugins/status/refresh",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/plugins/status/refresh", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusOK, `"0.3.0"`)
+
+	// Cleanup Outbox list & flush, Delete bob (advance test clock so 10-burst mutation bucket refills cleanly).
+	*h.clockNow = h.clockNow.Add(time.Minute)
+	assertRespCodeAndContains(t, "DELETE /admin/api/users/bob",
+		doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/users/bob", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusOK)
+	assertRespCodeAndContains(t, "GET /admin/api/cleanup",
+		doAdminReq(t, h.handler, http.MethodGet, "/admin/api/cleanup", "", adminCookies, nil),
+		http.StatusOK, `"jobs":[]`)
+	assertRespCodeAndContains(t, "POST /admin/api/cleanup/flush",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/cleanup/flush", "", adminCookies, adminCSRFHeaders(false)),
+		http.StatusOK, `"claimed":0`)
+
+	// Set and clear email address via admin API.
+	assertRespCodeAndContains(t, "set-email",
+		doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/set-email", `{"email":"Root@Example.com"}`, adminCookies, adminCSRFHeaders(true)),
+		http.StatusOK, `"email":"root@example.com"`)
+	recClear := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/set-email",
+		`{"email":""}`, adminCookies, adminCSRFHeaders(true))
+	assertRespCodeAndContains(t, "clear email", recClear, http.StatusOK)
+	if strings.Contains(recClear.Body.String(), `"email":`) {
+		t.Fatalf("clear email = %d %s", recClear.Code, recClear.Body.String())
+	}
+
+	// Self-ResetPassword clears slid Set-Cookie header so only one expired cookie is returned + sessionCleared=true.
+	*h.clockNow = h.clockNow.Add(48 * time.Hour)
+	recSelfReset := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/reset-password",
+		`{"password":"another strong passphrase"}`, adminCookies, adminCSRFHeaders(true))
+	assertRespCodeAndContains(t, "self reset-password", recSelfReset, http.StatusOK, `"sessionCleared":true`)
+	setCookies := recSelfReset.Result().Cookies()
+	if len(setCookies) != 1 || setCookies[0].MaxAge != -1 {
+		t.Fatalf("expected exactly one expired Set-Cookie on self-reset, got %+v", setCookies)
+	}
+
+	// Actor attribution logged on admin mutations.
+	if !strings.Contains(h.logBuf.String(), `"actorUsername":"rootadmin"`) || !strings.Contains(h.logBuf.String(), `"via":"http_admin"`) {
+		t.Fatalf("expected actor audit metadata in logs: %s", h.logBuf.String())
+	}
+}
+
+func TestHTTPAdminAuthCSRFRoutesAndGuardrails(t *testing.T) {
+	ctx := context.Background()
+	h := newAdminHTTPHarness(t, newAdminPluginHandler(t))
 
 	pw := "correct horse battery staple"
 	pwHash, err := h.hasher.Hash(ctx, pw)
@@ -236,217 +491,14 @@ func TestHTTPAdminAuthCSRFRoutesAndGuardrails(t *testing.T) {
 		t.Fatalf("create plainuser: %v", err)
 	}
 
-	// 1. Anonymous & non-admin rejections on /admin, /admin/, /admin/admin.js, and /admin/api/*.
-	for _, tc := range []struct {
-		path   string
-		isHTML bool
-	}{
-		{"/admin", true},
-		{"/admin/", true},
-		{"/admin/index.html", true},
-		{"/admin/admin.js", false},
-		{"/admin/api/users", false},
-	} {
-		recAnon := doAdminReq(t, h.handler, http.MethodGet, tc.path, "", nil, nil)
-		if recAnon.Code != http.StatusUnauthorized {
-			t.Fatalf("anon GET %s = %d, want 401", tc.path, recAnon.Code)
-		}
-		if recAnon.Header().Get("Cache-Control") != "no-store" || !strings.Contains(recAnon.Header().Get("Vary"), "Cookie") {
-			t.Fatalf("anon GET %s missing no-store/Vary: cc=%q vary=%q", tc.path, recAnon.Header().Get("Cache-Control"), recAnon.Header().Get("Vary"))
-		}
-		if recAnon.Header().Get("WWW-Authenticate") != "" {
-			t.Fatalf("anon GET %s must not emit WWW-Authenticate", tc.path)
-		}
-		if tc.isHTML {
-			if !strings.Contains(recAnon.Header().Get("Content-Type"), "text/html") || recAnon.Header().Get("X-Frame-Options") != "DENY" || recAnon.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(recAnon.Header().Get("Content-Security-Policy"), "form-action 'self'") {
-				t.Fatalf("anon HTML %s missing security headers: %+v", tc.path, recAnon.Header())
-			}
-		}
-	}
+	assertAdminAnonymousAndNonAdminRejected(t, h, pw)
 
-	userCookies := loginTestUser(t, h.handler, "plainuser", pw)
-	for _, target := range []string{"/admin", "/admin/", "/admin/admin.js", "/admin/api/users"} {
-		recUser := doAdminReq(t, h.handler, http.MethodGet, target, "", userCookies, nil)
-		if recUser.Code != http.StatusForbidden {
-			t.Fatalf("non-admin GET %s = %d, want 403", target, recUser.Code)
-		}
-	}
-
-	// 2. CSRF runs BEFORE session extension (slid cookie must NOT extend or emit Set-Cookie on CSRF failure).
 	adminCookies := loginTestUser(t, h.handler, "rootadmin", pw)
-	*h.clockNow = h.clockNow.Add(25 * time.Hour)
-	recBadCSRF := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/plugins/status/refresh", "", adminCookies, map[string]string{
-		"X-LongMorse-CSRF": "1",
-		"Sec-Fetch-Site":   "same-site", // rejected by CheckAdminCSRF
-	})
-	if recBadCSRF.Code != http.StatusForbidden || !strings.Contains(recBadCSRF.Body.String(), `"csrf_failed"`) {
-		t.Fatalf("same-site POST = %d %s, want 403 csrf_failed", recBadCSRF.Code, recBadCSRF.Body.String())
-	}
-	if len(recBadCSRF.Result().Cookies()) != 0 {
-		t.Fatalf("CSRF failure must NOT emit Set-Cookie, got %+v", recBadCSRF.Result().Cookies())
-	}
-
-	// 3. Valid admin HTML/asset access & security headers; handleStatic isolates admin/ & dotfiles.
-	recRedir := doAdminReq(t, h.handler, http.MethodGet, "/admin", "", adminCookies, nil)
-	if recRedir.Code != http.StatusTemporaryRedirect || recRedir.Header().Get("Location") != "/admin/" || recRedir.Header().Get("X-Frame-Options") != "DENY" {
-		t.Fatalf("GET /admin redirect = %d loc=%q headers=%+v", recRedir.Code, recRedir.Header().Get("Location"), recRedir.Header())
-	}
-	recIdx := doAdminReq(t, h.handler, http.MethodGet, "/admin/", "", adminCookies, nil)
-	if recIdx.Code != http.StatusOK || !strings.Contains(recIdx.Body.String(), "Admin") || !strings.Contains(recIdx.Header().Get("Content-Security-Policy"), "base-uri 'none'") {
-		t.Fatalf("GET /admin/ = %d %s", recIdx.Code, recIdx.Body.String())
-	}
-	for _, blocked := range []string{
-		"/admin/.secret.js",
-		"/admin/notes.txt",
-		"/admin/.sub/asset.js",
-		"/admin/%2e%2e/index.html",
-		"/admin/%2findex.html",
-		"/admin/api/plugins/status/refresh", // wrong-method GET falls to asset handler -> 404
-		"/admin/api/unknown",
-	} {
-		recBlk := doAdminReq(t, h.handler, http.MethodGet, blocked, "", adminCookies, nil)
-		if recBlk.Code != http.StatusNotFound || recBlk.Header().Get("Cache-Control") != "no-store" || !strings.Contains(recBlk.Header().Get("Vary"), "Cookie") {
-			t.Fatalf("GET %s = %d headers=%+v, want 404 + no-store", blocked, recBlk.Code, recBlk.Header())
-		}
-	}
-	// Static root handleStatic must refuse admin/ and dot-directories.
-	for _, staticBlk := range []string{"/admin/admin.js", "/.hidden/secret.js", "/.gitkeep"} {
-		recS := doAdminReq(t, h.handler, http.MethodGet, staticBlk, "", nil, nil)
-		if staticBlk == "/admin/admin.js" && recS.Code != http.StatusUnauthorized {
-			t.Fatalf("anon /admin/admin.js = %d", recS.Code)
-		}
-		if staticBlk != "/admin/admin.js" && recS.Code != http.StatusNotFound {
-			t.Fatalf("static GET %s = %d, want 404", staticBlk, recS.Code)
-		}
-	}
-
-	// ServeMux 301/307 and 405 responses under /admin* must still carry Cache-Control: no-store & Vary: Cookie.
-	recClean := doAdminReq(t, h.handler, http.MethodGet, "http://longmorse.local:8443//admin/", "", adminCookies, nil)
-	if (recClean.Code != http.StatusMovedPermanently && recClean.Code != http.StatusTemporaryRedirect) || recClean.Header().Get("Cache-Control") != "no-store" || !strings.Contains(recClean.Header().Get("Vary"), "Cookie") {
-		t.Fatalf("GET //admin/ = %d headers=%+v", recClean.Code, recClean.Header())
-	}
-	for _, m405 := range []struct{ method, path string }{
-		{http.MethodPut, "/admin/api/users"},
-		{http.MethodPost, "/admin/"},
-		{http.MethodPost, "/admin/api/plugins/plug-a/deprovision"},
-	} {
-		recM := doAdminReq(t, h.handler, m405.method, m405.path, "", adminCookies, adminCSRFHeaders(false))
-		if (recM.Code != http.StatusMethodNotAllowed && recM.Code != http.StatusNotFound) || recM.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s %s = %d cc=%q, want 405/404 + no-store", m405.method, m405.path, recM.Code, recM.Header().Get("Cache-Control"))
-		}
-	}
-
-	// 4. Users CRUD, 415 Media Type, Self-lockout 409, and all 14 endpoints.
-	recListUsers := doAdminReq(t, h.handler, http.MethodGet, "/admin/api/users", "", adminCookies, nil)
-	if recListUsers.Code != http.StatusOK || !strings.Contains(recListUsers.Body.String(), `"currentUsername":"rootadmin"`) {
-		t.Fatalf("GET /admin/api/users = %d %s", recListUsers.Code, recListUsers.Body.String())
-	}
-
-	// Wrong Content-Type -> 415 unsupported_media_type.
-	hdrBadCT := adminCSRFHeaders(true)
-	hdrBadCT["Content-Type"] = "text/plain"
-	rec415 := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users", `{"username":"bob","role":"user","password":"`+pw+`"}`, adminCookies, hdrBadCT)
-	if rec415.Code != http.StatusUnsupportedMediaType || !strings.Contains(rec415.Body.String(), `"unsupported_media_type"`) {
-		t.Fatalf("POST wrong Content-Type = %d %s, want 415", rec415.Code, rec415.Body.String())
-	}
-
-	// Create user bob -> 201.
-	recCreate := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users", `{"username":"bob","role":"user","password":"`+pw+`"}`, adminCookies, adminCSRFHeaders(true))
-	if recCreate.Code != http.StatusCreated || !strings.Contains(recCreate.Body.String(), `"username":"bob"`) {
-		t.Fatalf("POST /admin/api/users = %d %s", recCreate.Code, recCreate.Body.String())
-	}
-
-	// Self-disable / self-delete (including mixed-case target) -> 409 cannot_modify_self.
-	if recSelfDis := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/RootAdmin/disable", "", adminCookies, adminCSRFHeaders(false)); recSelfDis.Code != http.StatusConflict || !strings.Contains(recSelfDis.Body.String(), `"cannot_modify_self"`) {
-		t.Fatalf("self-disable = %d %s", recSelfDis.Code, recSelfDis.Body.String())
-	}
-	if recSelfDel := doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/users/RootAdmin", "", adminCookies, adminCSRFHeaders(false)); recSelfDel.Code != http.StatusConflict || !strings.Contains(recSelfDel.Body.String(), `"cannot_modify_self"`) {
-		t.Fatalf("self-delete = %d %s", recSelfDel.Code, recSelfDel.Body.String())
-	}
-
-	// Disable / Enable bob.
-	if recDis := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/bob/disable", "", adminCookies, adminCSRFHeaders(false)); recDis.Code != http.StatusOK || !strings.Contains(recDis.Body.String(), `"status":"disabled"`) {
-		t.Fatalf("disable bob = %d %s", recDis.Code, recDis.Body.String())
-	}
-	if recEn := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/bob/enable", "", adminCookies, adminCSRFHeaders(false)); recEn.Code != http.StatusOK || !strings.Contains(recEn.Body.String(), `"status":"active"`) {
-		t.Fatalf("enable bob = %d %s", recEn.Code, recEn.Body.String())
-	}
-
-	// Grants: trim PluginID, invalid plugin ID 400 on revoke, Add -> List -> Revoke.
-	if recBadGrant := doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/grants/BAD_ID/bob", "", adminCookies, adminCSRFHeaders(false)); recBadGrant.Code != http.StatusBadRequest {
-		t.Fatalf("revoke bad plugin ID = %d, want 400", recBadGrant.Code)
-	}
-	recAddG := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/grants", `{"pluginId":" plug-a ","username":"Bob","note":"beta"}`, adminCookies, adminCSRFHeaders(true))
-	if recAddG.Code != http.StatusCreated || !strings.Contains(recAddG.Body.String(), `"pluginId":"plug-a"`) || !strings.Contains(recAddG.Body.String(), `"username":"bob"`) {
-		t.Fatalf("POST /admin/api/grants = %d %s", recAddG.Code, recAddG.Body.String())
-	}
-	if recListG := doAdminReq(t, h.handler, http.MethodGet, "/admin/api/grants?user=bob&plugin=plug-a", "", adminCookies, nil); recListG.Code != http.StatusOK || !strings.Contains(recListG.Body.String(), `"plug-a"`) {
-		t.Fatalf("GET /admin/api/grants = %d %s", recListG.Code, recListG.Body.String())
-	}
-	if recRevG := doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/grants/plug-a/bob", "", adminCookies, adminCSRFHeaders(false)); recRevG.Code != http.StatusOK || !strings.Contains(recRevG.Body.String(), `"enqueued":true`) {
-		t.Fatalf("DELETE /admin/api/grants = %d %s", recRevG.Code, recRevG.Body.String())
-	}
-
-	// Plugins & Status & Reload + 422 rollback on malformed plugins.json.
-	if recPl := doAdminReq(t, h.handler, http.MethodGet, "/admin/api/plugins", "", adminCookies, nil); recPl.Code != http.StatusOK || !strings.Contains(recPl.Body.String(), `"plug-a"`) {
-		t.Fatalf("GET /admin/api/plugins = %d %s", recPl.Code, recPl.Body.String())
-	}
-	if recSt := doAdminReq(t, h.handler, http.MethodGet, "/admin/api/plugins/status", "", adminCookies, nil); recSt.Code != http.StatusOK || !strings.Contains(recSt.Body.String(), `"allHealthy":true`) {
-		t.Fatalf("GET /admin/api/plugins/status = %d %s", recSt.Code, recSt.Body.String())
-	}
-	h.mu.Lock()
-	h.reloadErr = apperr.InvalidInput("invalid_plugins_config", "bad plugins.json").WithStatus(http.StatusUnprocessableEntity)
-	h.mu.Unlock()
-	if recBadRel := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/plugins/status/refresh", "", adminCookies, adminCSRFHeaders(false)); recBadRel.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("malformed refresh = %d %s, want 422", recBadRel.Code, recBadRel.Body.String())
-	}
-	h.mu.Lock()
-	h.reloadErr = nil
-	h.mu.Unlock()
-	if recGoodRel := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/plugins/status/refresh", "", adminCookies, adminCSRFHeaders(false)); recGoodRel.Code != http.StatusOK || !strings.Contains(recGoodRel.Body.String(), `"0.3.0"`) {
-		t.Fatalf("POST /admin/api/plugins/status/refresh = %d %s", recGoodRel.Code, recGoodRel.Body.String())
-	}
-
-	// Cleanup Outbox list & flush, Delete bob (advance test clock so 10-burst mutation bucket refills cleanly).
-	*h.clockNow = h.clockNow.Add(time.Minute)
-	if recDelBob := doAdminReq(t, h.handler, http.MethodDelete, "/admin/api/users/bob", "", adminCookies, adminCSRFHeaders(false)); recDelBob.Code != http.StatusOK {
-		t.Fatalf("DELETE /admin/api/users/bob = %d %s", recDelBob.Code, recDelBob.Body.String())
-	}
-	if recCL := doAdminReq(t, h.handler, http.MethodGet, "/admin/api/cleanup", "", adminCookies, nil); recCL.Code != http.StatusOK || !strings.Contains(recCL.Body.String(), `"jobs":[]`) {
-		t.Fatalf("GET /admin/api/cleanup = %d %s", recCL.Code, recCL.Body.String())
-	}
-	if recCF := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/cleanup/flush", "", adminCookies, adminCSRFHeaders(false)); recCF.Code != http.StatusOK || !strings.Contains(recCF.Body.String(), `"claimed":0`) {
-		t.Fatalf("POST /admin/api/cleanup/flush = %d %s", recCF.Code, recCF.Body.String())
-	}
-
-	// Set and clear email address via admin API.
-	recEmail := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/set-email",
-		`{"email":"Root@Example.com"}`, adminCookies, adminCSRFHeaders(true))
-	if recEmail.Code != http.StatusOK || !strings.Contains(recEmail.Body.String(), `"email":"root@example.com"`) {
-		t.Fatalf("set-email = %d %s", recEmail.Code, recEmail.Body.String())
-	}
-	recClear := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/set-email",
-		`{"email":""}`, adminCookies, adminCSRFHeaders(true))
-	if recClear.Code != http.StatusOK || strings.Contains(recClear.Body.String(), `"email":`) {
-		t.Fatalf("clear email = %d %s", recClear.Code, recClear.Body.String())
-	}
-
-	// Self-ResetPassword clears slid Set-Cookie header so only one expired cookie is returned + sessionCleared=true.
-	*h.clockNow = h.clockNow.Add(48 * time.Hour)
-	recSelfReset := doAdminReq(t, h.handler, http.MethodPost, "/admin/api/users/rootadmin/reset-password",
-		`{"password":"another strong passphrase"}`, adminCookies, adminCSRFHeaders(true))
-	if recSelfReset.Code != http.StatusOK || !strings.Contains(recSelfReset.Body.String(), `"sessionCleared":true`) {
-		t.Fatalf("self reset-password = %d %s", recSelfReset.Code, recSelfReset.Body.String())
-	}
-	setCookies := recSelfReset.Result().Cookies()
-	if len(setCookies) != 1 || setCookies[0].MaxAge != -1 {
-		t.Fatalf("expected exactly one expired Set-Cookie on self-reset, got %+v", setCookies)
-	}
-
-	// Actor attribution logged on admin mutations.
-	if !strings.Contains(h.logBuf.String(), `"actorUsername":"rootadmin"`) || !strings.Contains(h.logBuf.String(), `"via":"http_admin"`) {
-		t.Fatalf("expected actor audit metadata in logs: %s", h.logBuf.String())
-	}
+	assertAdminCSRFBeforeSessionExtension(t, h, adminCookies)
+	assertAdminAssetsAndStaticIsolation(t, h, adminCookies)
+	assertAdminMuxRedirectsAnd405(t, h, adminCookies)
+	assertAdminUsersAndGrantsCRUD(t, h, adminCookies, pw)
+	assertAdminPluginsCleanupAndSelfReset(t, h, adminCookies)
 }
 
 func TestHTTPAdminPasswordRateLimitAndDisabledFallback(t *testing.T) {

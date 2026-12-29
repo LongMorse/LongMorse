@@ -39,92 +39,117 @@ func assertCheckStatus(t *testing.T, report tck.Report, name, wantStatus string)
 	t.Fatalf("check %s missing from report: %+v", name, report.Checks)
 }
 
-func TestTCKConformantPluginWithWorkerAndCleanup(t *testing.T) {
+func writeManifestWithETag(t *testing.T, w http.ResponseWriter, r *http.Request, etag string, body []byte) {
+	t.Helper()
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Content-Type", "application/json")
+	mustWriteTCKResp(t, w, body)
+}
+
+func runTCK(t *testing.T, cfg tck.Config) tck.Report {
+	t.Helper()
+	runner, err := tck.NewRunner(cfg)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	return runner.Run(context.Background())
+}
+
+func newConformantWorkerServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	workerJS := []byte(`import { helper } from "./helper.js"; export default helper;`)
 	helperJS := []byte(`export const helper = 42;`)
 	wasmBytes := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
 	workerHash := shaHex(workerJS)
 
+	manifestBytes, err := json.Marshal(map[string]any{
+		"apiVersion":                   1,
+		"id":                           "standard-ebooks",
+		"version":                      "0.1.0",
+		"displayName":                  "Standard Ebooks",
+		"minCoreDocumentSchemaVersion": 1,
+		"maxCoreDocumentSchemaVersion": 1,
+		"requiresAuthenticatedUser":    true,
+		"capabilities": map[string]any{
+			"browse": true, "search": true, "localExtensions": []string{".epub"}, "userCleanup": true,
+		},
+		"clientPlugin": map[string]any{
+			"entry":  "/v1/client/worker.js",
+			"sha256": workerHash,
+			"assets": []string{"/v1/client/worker.js", "/v1/client/helper.js", "/v1/client/parser.wasm"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+
 	var deleteCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	assets := map[string]struct {
+		contentType string
+		body        []byte
+	}{
+		"/v1/client/worker.js":    {"application/javascript", workerJS},
+		"/v1/client/helper.js":    {"text/javascript; charset=utf-8", helperJS},
+		"/v1/client/parser.wasm":  {"application/wasm", wasmBytes},
+		"/v1/content/book-1/ch-1": {"application/epub+zip", []byte("PK-mock-epub-bytes")},
+		"/v1/search":              {"application/json", []byte(`{"nodes":[]}`)},
+	}
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-LongMorse-User-Id") != "tck-user-1" || r.Header.Get("X-LongMorse-Language") != "en" {
 			t.Errorf("missing expected LongMorse headers: %+v", r.Header)
 		}
-		switch r.URL.Path {
-		case "/v1/healthz":
-			w.WriteHeader(http.StatusOK)
-		case "/v1/manifest":
-			if r.Header.Get("If-None-Match") == `"m-v1"` {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
-			w.Header().Set("ETag", `"m-v1"`)
-			w.Header().Set("Content-Type", "application/json")
-			raw, err := json.Marshal(map[string]any{
-				"apiVersion":                   1,
-				"id":                           "standard-ebooks",
-				"version":                      "0.1.0",
-				"displayName":                  "Standard Ebooks",
-				"minCoreDocumentSchemaVersion": 1,
-				"maxCoreDocumentSchemaVersion": 1,
-				"requiresAuthenticatedUser":    true,
-				"capabilities": map[string]any{
-					"browse": true, "search": true, "localExtensions": []string{".epub"}, "userCleanup": true,
-				},
-				"clientPlugin": map[string]any{
-					"entry":  "/v1/client/worker.js",
-					"sha256": workerHash,
-					"assets": []string{"/v1/client/worker.js", "/v1/client/helper.js", "/v1/client/parser.wasm"},
-				},
-			})
-			if err != nil {
-				t.Errorf("marshal manifest: %v", err)
-				return
-			}
-			mustWriteTCKResp(t, w, raw)
-		case "/v1/browse":
-			w.Header().Set("Content-Type", "application/json")
-			if r.URL.Query().Get("node") == "" {
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"shelf-1","kind":"group","title":"Fiction","workId":"book-1","workTitle":"Book 1"}]}`))
-				return
-			}
-			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"book-1/ch-1","kind":"unit","title":"Chapter 1","workId":"book-1","workTitle":"Book 1","role":"bodymatter"}]}`))
-		case "/v1/search":
-			w.Header().Set("Content-Type", "application/json")
-			mustWriteTCKResp(t, w, []byte(`{"nodes":[]}`))
-		case "/v1/content/book-1/ch-1":
-			w.Header().Set("Content-Type", "application/epub+zip")
-			mustWriteTCKResp(t, w, []byte("PK-mock-epub-bytes"))
-		case "/v1/client/worker.js":
-			w.Header().Set("Content-Type", "application/javascript")
-			mustWriteTCKResp(t, w, workerJS)
-		case "/v1/client/helper.js":
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-			mustWriteTCKResp(t, w, helperJS)
-		case "/v1/client/parser.wasm":
-			w.Header().Set("Content-Type", "application/wasm")
-			mustWriteTCKResp(t, w, wasmBytes)
-		case "/v1/users/tck-user-1":
-			if r.Method != http.MethodDelete {
-				http.NotFound(w, r)
-				return
-			}
-			if deleteCalls.Add(1) == 1 {
-				w.WriteHeader(http.StatusNoContent)
-			} else {
-				w.WriteHeader(http.StatusNotFound)
-			}
-		default:
-			http.NotFound(w, r)
+		if a, ok := assets[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", a.contentType)
+			mustWriteTCKResp(t, w, a.body)
+			return
 		}
+		handleWorkerDynamicPath(t, w, r, manifestBytes, &deleteCalls)
 	}))
+}
+
+func handleWorkerDynamicPath(t *testing.T, w http.ResponseWriter, r *http.Request, manifestBytes []byte, deleteCalls *atomic.Int32) {
+	t.Helper()
+	switch r.URL.Path {
+	case "/v1/healthz":
+		w.WriteHeader(http.StatusOK)
+	case "/v1/manifest":
+		writeManifestWithETag(t, w, r, `"m-v1"`, manifestBytes)
+	case "/v1/browse":
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("node") == "" {
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"shelf-1","kind":"group","title":"Fiction","workId":"book-1","workTitle":"Book 1"}]}`))
+			return
+		}
+		mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"book-1/ch-1","kind":"unit","title":"Chapter 1","workId":"book-1","workTitle":"Book 1","role":"bodymatter"}]}`))
+	case "/v1/users/tck-user-1":
+		handleIdempotentUserDelete(w, r, deleteCalls)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func handleIdempotentUserDelete(w http.ResponseWriter, r *http.Request, deleteCalls *atomic.Int32) {
+	if r.Method != http.MethodDelete {
+		http.NotFound(w, r)
+		return
+	}
+	if deleteCalls.Add(1) == 1 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
+func TestTCKConformantPluginWithWorkerAndCleanup(t *testing.T) {
+	srv := newConformantWorkerServer(t)
 	defer srv.Close()
 
-	runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL + "/"})
-	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
-	}
-	report := runner.Run(context.Background())
+	report := runTCK(t, tck.Config{BaseURL: srv.URL + "/"})
 	if !report.Passed || report.Unreachable {
 		t.Fatalf("expected conformant report pass, got %+v", report)
 	}
@@ -192,71 +217,143 @@ func TestTCKConformantPluginReturningJSONDocument(t *testing.T) {
 	assertCheckStatus(t, report, "user_cleanup", tck.StatusSkip)
 }
 
+func newWorkOutlineConformantServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	static := map[string]struct {
+		contentType string
+		body        []byte
+	}{
+		"/v1/outline/ed-a": {"application/json", []byte(`{
+			"workId":"ed-a","workTitle":"Edition A","canonicalWorkId":"anthology","editionLabel":"Ed A","topBarNavDepth":2,
+			"nodes":[{"nodeId":"ed-a/part-1","kind":"group","title":"Part 1","children":[{"nodeId":"ed-a/part-1/ch-1","kind":"unit","title":"Ch 1","unitId":"ed-a/part-1/ch-1","canonicalUnitKey":"part-1/ch-1"}]}]
+		}`)},
+		"/v1/outline/ed-b": {"application/json", []byte(`{
+			"workId":"ed-b","workTitle":"Edition B","canonicalWorkId":"anthology","editionLabel":"Ed B","topBarNavDepth":2,
+			"nodes":[{"nodeId":"ed-b/part-1","kind":"group","title":"Part 1","children":[{"nodeId":"ed-b/part-1/ch-1","kind":"unit","title":"Ch 1","unitId":"ed-b/part-1/ch-1","canonicalUnitKey":"part-1/ch-1"}]}]
+		}`)},
+		"/v1/search": {"application/json", []byte(`{"nodes":[]}`)},
+		"/v1/content/ed-a/part-1/ch-1": {"application/vnd.longmorse.doc+json", []byte(`{
+			"schemaVersion":1,"pluginId":"outline-doc","unitId":"ed-a/part-1/ch-1","parserVersion":1,"language":"en","title":"Ch 1","role":"bodymatter",
+			"blocks":[{"blockId":"b1","kind":"prose","runs":[{"kind":"text","text":"Hello"}]}],"warnings":[]
+		}`)},
+	}
+	manifest := []byte(`{
+		"apiVersion": 1,
+		"id": "outline-doc",
+		"version": "1.0.0",
+		"displayName": "Outline Doc",
+		"minCoreDocumentSchemaVersion": 1,
+		"maxCoreDocumentSchemaVersion": 1,
+		"requiresAuthenticatedUser": false,
+		"capabilities": {"browse": true, "search": true, "workOutline": true, "localExtensions": [], "userCleanup": false}
+	}`)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if resp, ok := static[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", resp.contentType)
+			mustWriteTCKResp(t, w, resp.body)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"wo-1"`, manifest)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("node") == "" {
+				mustWriteTCKResp(t, w, []byte(`{"nodes":[
+					{"id":"ed-a","kind":"group","title":"Edition A","workId":"ed-a","workTitle":"Edition A","libraryEntry":true,"acquisition":"on-demand","canonicalWorkId":"anthology","editionLabel":"Ed A","topBarNavDepth":2},
+					{"id":"ed-b","kind":"group","title":"Edition B","workId":"ed-b","workTitle":"Edition B","libraryEntry":true,"acquisition":"on-demand","canonicalWorkId":"anthology","editionLabel":"Ed B","topBarNavDepth":2}
+				]}`))
+				return
+			}
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a/part-1/ch-1","kind":"unit","title":"Ch 1","workId":"ed-a","workTitle":"Edition A","workRef":"ed-a","libraryEntry":false,"acquisition":"on-demand","canonicalUnitKey":"part-1/ch-1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func newOnDemandWithoutCapServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	manifest := []byte(`{"apiVersion":1,"id":"no-cap","version":"1.0.0","displayName":"No Cap","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false}}`)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"m1"`, manifest)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"U1","workId":"w1","workTitle":"W1","acquisition":"on-demand"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func newDuplicateOutlineNodeServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	manifest := []byte(`{"apiVersion":1,"id":"dup-id","version":"1.0.0","displayName":"Dup ID","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"workOutline":true,"localExtensions":[],"userCleanup":false}}`)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"m2"`, manifest)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("node") == "" {
+				mustWriteTCKResp(t, w, []byte(`{"nodes":[
+					{"id":"ed-a","kind":"group","title":"A","workId":"ed-a","workTitle":"A","libraryEntry":true,"acquisition":"on-demand"},
+					{"id":"ed-b","kind":"group","title":"B","workId":"ed-b","workTitle":"B","libraryEntry":true,"acquisition":"on-demand"}
+				]}`))
+				return
+			}
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a/u1","kind":"unit","title":"U1","workId":"ed-a","workTitle":"A"}]}`))
+		case "/v1/outline/ed-a":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"workId":"ed-a","workTitle":"A","nodes":[{"nodeId":"shared-node","kind":"unit","title":"U1","unitId":"ed-a/u1"}]}`))
+		case "/v1/outline/ed-b":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"workId":"ed-b","workTitle":"B","nodes":[{"nodeId":"shared-node","kind":"unit","title":"U1","unitId":"ed-b/u1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func newInvalidOutlineSchemaServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	manifest := []byte(`{"apiVersion":1,"id":"bad-outline","version":"1.0.0","displayName":"Bad Outline","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"workOutline":true,"localExtensions":[],"userCleanup":false}}`)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"m3"`, manifest)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("node") == "" {
+				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a","kind":"group","title":"A","workId":"ed-a","workTitle":"A","libraryEntry":true,"acquisition":"on-demand"}]}`))
+				return
+			}
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a/u1","kind":"unit","title":"U1","workId":"ed-a","workTitle":"A"}]}`))
+		case "/v1/outline/ed-a":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"workId":"ed-a","workTitle":"A","nodes":[{"nodeId":"bad-unit","kind":"unit","title":"Missing unitId"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
 func TestTCKWorkOutlineConformanceAndFailures(t *testing.T) {
 	t.Run("conformant workOutline plugin passes with unique nodeIds", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"wo-1"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"wo-1"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{
-					"apiVersion": 1,
-					"id": "outline-doc",
-					"version": "1.0.0",
-					"displayName": "Outline Doc",
-					"minCoreDocumentSchemaVersion": 1,
-					"maxCoreDocumentSchemaVersion": 1,
-					"requiresAuthenticatedUser": false,
-					"capabilities": {"browse": true, "search": true, "workOutline": true, "localExtensions": [], "userCleanup": false}
-				}`))
-			case "/v1/browse":
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("node") == "" {
-					mustWriteTCKResp(t, w, []byte(`{"nodes":[
-						{"id":"ed-a","kind":"group","title":"Edition A","workId":"ed-a","workTitle":"Edition A","libraryEntry":true,"acquisition":"on-demand","canonicalWorkId":"anthology","editionLabel":"Ed A","topBarNavDepth":2},
-						{"id":"ed-b","kind":"group","title":"Edition B","workId":"ed-b","workTitle":"Edition B","libraryEntry":true,"acquisition":"on-demand","canonicalWorkId":"anthology","editionLabel":"Ed B","topBarNavDepth":2}
-					]}`))
-					return
-				}
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a/part-1/ch-1","kind":"unit","title":"Ch 1","workId":"ed-a","workTitle":"Edition A","workRef":"ed-a","libraryEntry":false,"acquisition":"on-demand","canonicalUnitKey":"part-1/ch-1"}]}`))
-			case "/v1/outline/ed-a":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{
-					"workId":"ed-a","workTitle":"Edition A","canonicalWorkId":"anthology","editionLabel":"Ed A","topBarNavDepth":2,
-					"nodes":[{"nodeId":"ed-a/part-1","kind":"group","title":"Part 1","children":[{"nodeId":"ed-a/part-1/ch-1","kind":"unit","title":"Ch 1","unitId":"ed-a/part-1/ch-1","canonicalUnitKey":"part-1/ch-1"}]}]
-				}`))
-			case "/v1/outline/ed-b":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{
-					"workId":"ed-b","workTitle":"Edition B","canonicalWorkId":"anthology","editionLabel":"Ed B","topBarNavDepth":2,
-					"nodes":[{"nodeId":"ed-b/part-1","kind":"group","title":"Part 1","children":[{"nodeId":"ed-b/part-1/ch-1","kind":"unit","title":"Ch 1","unitId":"ed-b/part-1/ch-1","canonicalUnitKey":"part-1/ch-1"}]}]
-				}`))
-			case "/v1/search":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[]}`))
-			case "/v1/content/ed-a/part-1/ch-1":
-				w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
-				mustWriteTCKResp(t, w, []byte(`{
-					"schemaVersion":1,"pluginId":"outline-doc","unitId":"ed-a/part-1/ch-1","parserVersion":1,"language":"en","title":"Ch 1","role":"bodymatter",
-					"blocks":[{"blockId":"b1","kind":"prose","runs":[{"kind":"text","text":"Hello"}]}],"warnings":[]
-				}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newWorkOutlineConformantServer(t)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if !report.Passed {
 			t.Fatalf("expected pass, got %+v", report)
 		}
@@ -266,32 +363,10 @@ func TestTCKWorkOutlineConformanceAndFailures(t *testing.T) {
 	})
 
 	t.Run("on-demand browse without capabilities.workOutline fails", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"m1"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"m1"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"apiVersion":1,"id":"no-cap","version":"1.0.0","displayName":"No Cap","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false}}`))
-			case "/v1/browse":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"U1","workId":"w1","workTitle":"W1","acquisition":"on-demand"}]}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newOnDemandWithoutCapServer(t)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if report.Passed {
 			t.Fatal("expected failure when on-demand node lacks capabilities.workOutline")
 		}
@@ -299,45 +374,10 @@ func TestTCKWorkOutlineConformanceAndFailures(t *testing.T) {
 	})
 
 	t.Run("duplicate nodeId across outlines fails outline check", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"m2"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"m2"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"apiVersion":1,"id":"dup-id","version":"1.0.0","displayName":"Dup ID","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"workOutline":true,"localExtensions":[],"userCleanup":false}}`))
-			case "/v1/browse":
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("node") == "" {
-					mustWriteTCKResp(t, w, []byte(`{"nodes":[
-						{"id":"ed-a","kind":"group","title":"A","workId":"ed-a","workTitle":"A","libraryEntry":true,"acquisition":"on-demand"},
-						{"id":"ed-b","kind":"group","title":"B","workId":"ed-b","workTitle":"B","libraryEntry":true,"acquisition":"on-demand"}
-					]}`))
-					return
-				}
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a/u1","kind":"unit","title":"U1","workId":"ed-a","workTitle":"A"}]}`))
-			case "/v1/outline/ed-a":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"workId":"ed-a","workTitle":"A","nodes":[{"nodeId":"shared-node","kind":"unit","title":"U1","unitId":"ed-a/u1"}]}`))
-			case "/v1/outline/ed-b":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"workId":"ed-b","workTitle":"B","nodes":[{"nodeId":"shared-node","kind":"unit","title":"U1","unitId":"ed-b/u1"}]}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newDuplicateOutlineNodeServer(t)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if report.Passed {
 			t.Fatal("expected failure on duplicate CatalogTreeNode.nodeId")
 		}
@@ -345,39 +385,10 @@ func TestTCKWorkOutlineConformanceAndFailures(t *testing.T) {
 	})
 
 	t.Run("invalid WorkOutlineResponse schema fails outline check", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"m3"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"m3"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"apiVersion":1,"id":"bad-outline","version":"1.0.0","displayName":"Bad Outline","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"workOutline":true,"localExtensions":[],"userCleanup":false}}`))
-			case "/v1/browse":
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("node") == "" {
-					mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a","kind":"group","title":"A","workId":"ed-a","workTitle":"A","libraryEntry":true,"acquisition":"on-demand"}]}`))
-					return
-				}
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"ed-a/u1","kind":"unit","title":"U1","workId":"ed-a","workTitle":"A"}]}`))
-			case "/v1/outline/ed-a":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"workId":"ed-a","workTitle":"A","nodes":[{"nodeId":"bad-unit","kind":"unit","title":"Missing unitId"}]}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newInvalidOutlineSchemaServer(t)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if report.Passed {
 			t.Fatal("expected failure on invalid WorkOutlineResponse schema")
 		}
@@ -385,61 +396,56 @@ func TestTCKWorkOutlineConformanceAndFailures(t *testing.T) {
 	})
 }
 
+func newBadPluginServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	badWorker := []byte(`import { parse } from "htmlparser2"; export default parse;`)
+	badHash := shaHex(badWorker)
+	manifest := []byte(`{
+		"apiVersion": 1,
+		"id": "bad-plugin",
+		"version": "0.1.0",
+		"displayName": "Bad Plugin",
+		"minCoreDocumentSchemaVersion": 1,
+		"maxCoreDocumentSchemaVersion": 1,
+		"requiresAuthenticatedUser": false,
+		"capabilities": {"browse": true, "search": true, "localExtensions": [], "userCleanup": true},
+		"clientPlugin": {"entry": "/v1/client/worker.js", "sha256": "` + badHash + `", "assets": ["/v1/client/worker.js"]}
+	}`)
+	var delAttempt atomic.Int32
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"v1"`, manifest)
+		case "/v1/browse":
+			http.SetCookie(w, &http.Cookie{Name: "leak", Value: "1"})
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"U1","workId":"w1","workTitle":"W1"}]}`))
+		case "/v1/search":
+			w.Header().Set("Location", "http://127.0.0.1/evil")
+			w.WriteHeader(http.StatusFound)
+		case "/v1/client/worker.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			mustWriteTCKResp(t, w, badWorker)
+		case "/v1/users/tck-user-1":
+			if delAttempt.Add(1) == 1 {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
 func TestTCKFailureModes(t *testing.T) {
 	t.Run("bad manifest, bare npm specifier, Set-Cookie, non-idempotent delete, redirect", func(t *testing.T) {
-		badWorker := []byte(`import { parse } from "htmlparser2"; export default parse;`)
-		badHash := shaHex(badWorker)
-		var delAttempt atomic.Int32
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"v1"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"v1"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{
-					"apiVersion": 1,
-					"id": "bad-plugin",
-					"version": "0.1.0",
-					"displayName": "Bad Plugin",
-					"minCoreDocumentSchemaVersion": 1,
-					"maxCoreDocumentSchemaVersion": 1,
-					"requiresAuthenticatedUser": false,
-					"capabilities": {"browse": true, "search": true, "localExtensions": [], "userCleanup": true},
-					"clientPlugin": {"entry": "/v1/client/worker.js", "sha256": "`+badHash+`", "assets": ["/v1/client/worker.js"]}
-				}`))
-			case "/v1/browse":
-				http.SetCookie(w, &http.Cookie{Name: "leak", Value: "1"})
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"U1","workId":"w1","workTitle":"W1"}]}`))
-			case "/v1/search":
-				w.Header().Set("Location", "http://127.0.0.1/evil")
-				w.WriteHeader(http.StatusFound)
-			case "/v1/client/worker.js":
-				w.Header().Set("Content-Type", "application/javascript")
-				mustWriteTCKResp(t, w, badWorker)
-			case "/v1/users/tck-user-1":
-				if delAttempt.Add(1) == 1 {
-					w.WriteHeader(http.StatusNoContent)
-				} else {
-					w.WriteHeader(http.StatusInternalServerError)
-				}
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newBadPluginServer(t)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if report.Passed || report.Unreachable {
 			t.Fatalf("expected Passed=false, Unreachable=false, got %+v", report)
 		}
@@ -460,11 +466,7 @@ func TestTCKFailureModes(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if report.Passed {
 			t.Fatal("expected bad manifest failure")
 		}
@@ -478,57 +480,157 @@ func TestTCKFailureModes(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL, Timeout: 30 * time.Millisecond})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL, Timeout: 30 * time.Millisecond})
 		if report.Passed || report.Unreachable {
 			t.Fatalf("expected timeout failure with Unreachable=false, got %+v", report)
 		}
 	})
 
 	t.Run("unreachable host sets Unreachable=true", func(t *testing.T) {
-		runner, err := tck.NewRunner(tck.Config{BaseURL: "http://127.0.0.1:1", Timeout: 500 * time.Millisecond})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: "http://127.0.0.1:1", Timeout: 500 * time.Millisecond})
 		if report.Passed || !report.Unreachable {
 			t.Fatalf("expected Unreachable=true, got %+v", report)
 		}
 	})
 
 	t.Run("NewRunner validation and FindBareSpecifiers", func(t *testing.T) {
-		for _, bad := range []tck.Config{
-			{BaseURL: ""},
-			{BaseURL: "https://example.com"},
-			{BaseURL: "http://user@example.com"},
-			{BaseURL: "http://example.com?q=1"},
-			{BaseURL: "http://127.0.0.1:8080", Timeout: -time.Second},
-			{BaseURL: "http://127.0.0.1:8080", Language: "bad_lang!"},
-		} {
-			if _, err := tck.NewRunner(bad); err == nil {
-				t.Fatalf("expected NewRunner error for %+v", bad)
-			}
-		}
-
-		js := `
-			import "./rel.js";
-			import { x } from "../up.js";
-			import "/abs.js";
-			import "https://cdn.example/a.js";
-			import "data:text/javascript,1";
-			import("blob:xyz");
-			import { Parser } from "htmlparser2";
-			export * from "@scope/pkg";
-			const m = import("lodash");
-		`
-		bare := tck.FindBareSpecifiers(js)
-		if len(bare) != 3 || bare[0] != "htmlparser2" || bare[1] != "@scope/pkg" || bare[2] != "lodash" {
-			t.Fatalf("unexpected bare specifiers: %v", bare)
-		}
+		assertNewRunnerValidationAndBareSpecifiers(t)
 	})
+}
+
+func assertNewRunnerValidationAndBareSpecifiers(t *testing.T) {
+	t.Helper()
+	for _, bad := range []tck.Config{
+		{BaseURL: ""},
+		{BaseURL: "https://example.com"},
+		{BaseURL: "http://user@example.com"},
+		{BaseURL: "http://example.com?q=1"},
+		{BaseURL: "http://127.0.0.1:8080", Timeout: -time.Second},
+		{BaseURL: "http://127.0.0.1:8080", Language: "bad_lang!"},
+	} {
+		if _, err := tck.NewRunner(bad); err == nil {
+			t.Fatalf("expected NewRunner error for %+v", bad)
+		}
+	}
+
+	js := `
+		import "./rel.js";
+		import { x } from "../up.js";
+		import "/abs.js";
+		import "https://cdn.example/a.js";
+		import "data:text/javascript,1";
+		import("blob:xyz");
+		import { Parser } from "htmlparser2";
+		export * from "@scope/pkg";
+		const m = import("lodash");
+	`
+	bare := tck.FindBareSpecifiers(js)
+	if len(bare) != 3 || bare[0] != "htmlparser2" || bare[1] != "@scope/pkg" || bare[2] != "lodash" {
+		t.Fatalf("unexpected bare specifiers: %v", bare)
+	}
+}
+
+func newScopedSearchServer(t *testing.T, manifestJSON []byte, facetStatus int, sawFacetNode *string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"m1"`, manifestJSON)
+		case "/v1/browse":
+			handleScopedBrowse(t, w, r, facetStatus, sawFacetNode)
+		case "/v1/search":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{
+				"nodes":[{"id":"opds-main/book-1","kind":"unit","title":"Book 1","workId":"book-1","workTitle":"Book 1"}],
+				"facets":[{"title":"Lang","options":[{"id":"n/opds-main/en1","title":"English"}]}]
+			}`))
+		case "/v1/content/opds-main/book-1":
+			w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+			mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"pluginId":"opds-plugin","unitId":"opds-main/book-1","parserVersion":1,"language":"en","title":"Book 1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"divider"}],"warnings":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func handleScopedBrowse(t *testing.T, w http.ResponseWriter, r *http.Request, facetStatus int, sawFacetNode *string) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	node := r.URL.Query().Get("node")
+	if node == "" {
+		mustWriteTCKResp(t, w, []byte(`{
+			"nodes":[{"id":"opds-main/book-1","kind":"unit","title":"Book 1","workId":"book-1","workTitle":"Book 1"}],
+			"search":{"supported":true,"activeScope":"opds-main","scopes":[{"id":"opds-main","label":"Main","fields":[{"name":"author","label":"Author"}]}]},
+			"facets":[{"title":"Sort","options":[{"id":"n/opds-main/active1","title":"Recent","active":true},{"id":"n/opds-main/next1","title":"Title"}]}]
+		}`))
+		return
+	}
+	*sawFacetNode = node
+	if facetStatus == http.StatusGone {
+		w.WriteHeader(http.StatusGone)
+		mustWriteTCKResp(t, w, []byte(`{"error":{"code":"browse_token_expired","message":"expired"}}`))
+		return
+	}
+	mustWriteTCKResp(t, w, []byte(`{"nodes":[]}`))
+}
+
+func newInvalidScopedSearchServer(t *testing.T, manifestJSON []byte) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"m2"`, manifestJSON)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("node") == "" {
+				mustWriteTCKResp(t, w, []byte(`{
+					"nodes":[{"id":"b1","kind":"unit","title":"B1","workId":"b1","workTitle":"B1"}],
+					"facets":[{"title":"Sort","options":[{"id":"n/f/1","title":"Title"}]}]
+				}`))
+				return
+			}
+			w.WriteHeader(http.StatusGone)
+			mustWriteTCKResp(t, w, []byte(`{"error":{"code":"wrong_code","message":"bad"}}`))
+		case "/v1/search":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[],"search":{"supported":true}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func newHelpCapabilityServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	manifest := []byte(`{"apiVersion":1,"id":"help-doc","version":"1.0.0","displayName":"Help Doc","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false,"help":true}}`)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			writeManifestWithETag(t, w, r, `"m-help"`, manifest)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"Unit 1","workId":"w1","workTitle":"Work 1","acquisition":"download"}]}`))
+		case "/v1/content/u1":
+			w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+			mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"pluginId":"help-doc","unitId":"u1","parserVersion":1,"language":"en","title":"Unit 1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"prose","runs":[{"kind":"text","text":"Hello"}]}],"warnings":[]}`))
+		case "/v1/help":
+			if r.Header.Get("If-None-Match") == `"h1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"h1"`)
+			w.Header().Set("Content-Type", "application/vnd.longmorse.help+json")
+			mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"language":"en","sections":[{"id":"start","title":"Start","blocks":[{"kind":"paragraph","runs":[{"kind":"text","text":"Hi"}]}]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
 }
 
 func TestTCKScopedSearchAndFacets(t *testing.T) {
@@ -537,56 +639,8 @@ func TestTCKScopedSearchAndFacets(t *testing.T) {
 	t.Run("accepts valid search scopes and facet 200 or 410 browse_token_expired", func(t *testing.T) {
 		for _, facetStatus := range []int{http.StatusOK, http.StatusGone} {
 			var sawFacetNode string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/v1/healthz":
-					w.WriteHeader(http.StatusOK)
-				case "/v1/manifest":
-					if r.Header.Get("If-None-Match") == `"m1"` {
-						w.WriteHeader(http.StatusNotModified)
-						return
-					}
-					w.Header().Set("ETag", `"m1"`)
-					w.Header().Set("Content-Type", "application/json")
-					mustWriteTCKResp(t, w, manifestJSON)
-				case "/v1/browse":
-					w.Header().Set("Content-Type", "application/json")
-					node := r.URL.Query().Get("node")
-					if node == "" {
-						mustWriteTCKResp(t, w, []byte(`{
-							"nodes":[{"id":"opds-main/book-1","kind":"unit","title":"Book 1","workId":"book-1","workTitle":"Book 1"}],
-							"search":{"supported":true,"activeScope":"opds-main","scopes":[{"id":"opds-main","label":"Main","fields":[{"name":"author","label":"Author"}]}]},
-							"facets":[{"title":"Sort","options":[{"id":"n/opds-main/active1","title":"Recent","active":true},{"id":"n/opds-main/next1","title":"Title"}]}]
-						}`))
-						return
-					}
-					sawFacetNode = node
-					if facetStatus == http.StatusGone {
-						w.WriteHeader(http.StatusGone)
-						mustWriteTCKResp(t, w, []byte(`{"error":{"code":"browse_token_expired","message":"expired"}}`))
-						return
-					}
-					mustWriteTCKResp(t, w, []byte(`{"nodes":[]}`))
-				case "/v1/search":
-					w.Header().Set("Content-Type", "application/json")
-					mustWriteTCKResp(t, w, []byte(`{
-						"nodes":[{"id":"opds-main/book-1","kind":"unit","title":"Book 1","workId":"book-1","workTitle":"Book 1"}],
-						"facets":[{"title":"Lang","options":[{"id":"n/opds-main/en1","title":"English"}]}]
-					}`))
-				case "/v1/content/opds-main/book-1":
-					w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
-					mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"pluginId":"opds-plugin","unitId":"opds-main/book-1","parserVersion":1,"language":"en","title":"Book 1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"divider"}],"warnings":[]}`))
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-
-			runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-			if err != nil {
-				srv.Close()
-				t.Fatalf("NewRunner: %v", err)
-			}
-			report := runner.Run(context.Background())
+			srv := newScopedSearchServer(t, manifestJSON, facetStatus, &sawFacetNode)
+			report := runTCK(t, tck.Config{BaseURL: srv.URL})
 			srv.Close()
 			if !report.Passed {
 				t.Fatalf("expected pass for facet status %d, got %+v", facetStatus, report)
@@ -600,43 +654,10 @@ func TestTCKScopedSearchAndFacets(t *testing.T) {
 	})
 
 	t.Run("rejects 410 wrong error code and invalid search schema", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"m2"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"m2"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, manifestJSON)
-			case "/v1/browse":
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("node") == "" {
-					mustWriteTCKResp(t, w, []byte(`{
-						"nodes":[{"id":"b1","kind":"unit","title":"B1","workId":"b1","workTitle":"B1"}],
-						"facets":[{"title":"Sort","options":[{"id":"n/f/1","title":"Title"}]}]
-					}`))
-					return
-				}
-				w.WriteHeader(http.StatusGone)
-				mustWriteTCKResp(t, w, []byte(`{"error":{"code":"wrong_code","message":"bad"}}`))
-			case "/v1/search":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[],"search":{"supported":true}}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newInvalidScopedSearchServer(t, manifestJSON)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if report.Passed {
 			t.Fatalf("expected failure for wrong 410 code and invalid search schema")
 		}
@@ -645,43 +666,10 @@ func TestTCKScopedSearchAndFacets(t *testing.T) {
 	})
 
 	t.Run("validates /v1/help when capabilities.help is true", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/healthz":
-				w.WriteHeader(http.StatusOK)
-			case "/v1/manifest":
-				if r.Header.Get("If-None-Match") == `"m-help"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"m-help"`)
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"apiVersion":1,"id":"help-doc","version":"1.0.0","displayName":"Help Doc","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false,"help":true}}`))
-			case "/v1/browse":
-				w.Header().Set("Content-Type", "application/json")
-				mustWriteTCKResp(t, w, []byte(`{"nodes":[{"id":"u1","kind":"unit","title":"Unit 1","workId":"w1","workTitle":"Work 1","acquisition":"download"}]}`))
-			case "/v1/content/u1":
-				w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
-				mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"pluginId":"help-doc","unitId":"u1","parserVersion":1,"language":"en","title":"Unit 1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"prose","runs":[{"kind":"text","text":"Hello"}]}],"warnings":[]}`))
-			case "/v1/help":
-				if r.Header.Get("If-None-Match") == `"h1"` {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.Header().Set("ETag", `"h1"`)
-				w.Header().Set("Content-Type", "application/vnd.longmorse.help+json")
-				mustWriteTCKResp(t, w, []byte(`{"schemaVersion":1,"language":"en","sections":[{"id":"start","title":"Start","blocks":[{"kind":"paragraph","runs":[{"kind":"text","text":"Hi"}]}]}]}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
+		srv := newHelpCapabilityServer(t)
 		defer srv.Close()
 
-		runner, err := tck.NewRunner(tck.Config{BaseURL: srv.URL})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		report := runner.Run(context.Background())
+		report := runTCK(t, tck.Config{BaseURL: srv.URL})
 		if !report.Passed {
 			t.Fatalf("expected TCK pass with capabilities.help, got %+v", report)
 		}

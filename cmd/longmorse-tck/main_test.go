@@ -18,6 +18,32 @@ func mustWriteMock(t *testing.T, w http.ResponseWriter, body string) {
 	}
 }
 
+func newConformantTCKServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/manifest":
+			if r.Header.Get("If-None-Match") == `"1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"1"`)
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteMock(t, w, `{"apiVersion":1,"id":"sample-text","version":"0.1.0","displayName":"Sample","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false}}`)
+		case "/v1/browse":
+			w.Header().Set("Content-Type", "application/json")
+			mustWriteMock(t, w, `{"nodes":[{"id":"u1","kind":"unit","title":"U1","workId":"w1","workTitle":"W1"}]}`)
+		case "/v1/content/u1":
+			w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
+			mustWriteMock(t, w, `{"schemaVersion":1,"pluginId":"sample-text","unitId":"u1","parserVersion":1,"language":"en","title":"U1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"divider"}],"warnings":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
 func TestTCKCLIMainExitCodes(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
@@ -40,28 +66,7 @@ func TestTCKCLIMainExitCodes(t *testing.T) {
 	}
 
 	// Conformant server -> exit 0 (text and --json).
-	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/healthz":
-			w.WriteHeader(http.StatusOK)
-		case "/v1/manifest":
-			if r.Header.Get("If-None-Match") == `"1"` {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
-			w.Header().Set("ETag", `"1"`)
-			w.Header().Set("Content-Type", "application/json")
-			mustWriteMock(t, w, `{"apiVersion":1,"id":"sample-text","version":"0.1.0","displayName":"Sample","minCoreDocumentSchemaVersion":1,"maxCoreDocumentSchemaVersion":1,"requiresAuthenticatedUser":false,"capabilities":{"browse":true,"search":false,"localExtensions":[],"userCleanup":false}}`)
-		case "/v1/browse":
-			w.Header().Set("Content-Type", "application/json")
-			mustWriteMock(t, w, `{"nodes":[{"id":"u1","kind":"unit","title":"U1","workId":"w1","workTitle":"W1"}]}`)
-		case "/v1/content/u1":
-			w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
-			mustWriteMock(t, w, `{"schemaVersion":1,"pluginId":"sample-text","unitId":"u1","parserVersion":1,"language":"en","title":"U1","role":"bodymatter","blocks":[{"blockId":"b1","kind":"divider"}],"warnings":[]}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
+	goodSrv := newConformantTCKServer(t)
 	defer goodSrv.Close()
 
 	out.Reset()

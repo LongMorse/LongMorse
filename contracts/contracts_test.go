@@ -158,7 +158,13 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewValidator() failed: %v", err)
 	}
+	assertManifestAndSettingsRejections(t, v)
+	assertBrowseTopBarAndEditionDetail(t, v)
+	assertWorkOutlineRejections(t, v)
+}
 
+func assertManifestAndSettingsRejections(t *testing.T, v *contracts.Validator) {
+	t.Helper()
 	validManifest := readFixture(t, "manifest.valid.json")
 	if err := v.ValidatePluginManifest(mutateJSON(t, validManifest, func(m map[string]any) {
 		m["minCoreDocumentSchemaVersion"] = 2
@@ -166,7 +172,6 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 	})); err == nil {
 		t.Fatal("expected error when maxCoreDocumentSchemaVersion < minCoreDocumentSchemaVersion")
 	}
-
 	if err := v.ValidatePluginManifest(mutateJSON(t, validManifest, func(m map[string]any) {
 		m["clientPlugin"] = map[string]any{
 			"entry":  "/not-client/worker.js",
@@ -176,23 +181,6 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 	})); err == nil {
 		t.Fatal("expected error when clientPlugin.entry does not start with /v1/client/")
 	}
-
-	validBrowse := readFixture(t, "browse.valid.json")
-	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
-		m["nodes"] = []any{
-			map[string]any{
-				"id":        "u1",
-				"kind":      "unit",
-				"title":     "Unit",
-				"workId":    "w1",
-				"workTitle": "Work",
-				"language":  "invalid_lang_tag!",
-			},
-		}
-	})); err == nil {
-		t.Fatal("expected error for invalid BCP-47 language tag in BrowseNode")
-	}
-
 	validSettings := readFixture(t, "settings_schema.valid.json")
 	if err := v.ValidateSettingsSchema(mutateJSON(t, validSettings, func(m map[string]any) {
 		m["properties"] = map[string]any{
@@ -209,58 +197,69 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 	})); err == nil {
 		t.Fatal("expected error when integer step < 1")
 	}
-
 	if err := v.ValidateJSON("NonExistent.schema.json", validManifest); err == nil {
 		t.Fatal("expected error for unknown schema name")
 	}
+}
 
+func assertBrowseTopBarAndEditionDetail(t *testing.T, v *contracts.Validator) {
+	t.Helper()
+	validBrowse := readFixture(t, "browse.valid.json")
 	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
-		m["nodes"] = []any{
-			map[string]any{
-				"id":              "g1",
-				"kind":            "group",
-				"title":           "Group",
-				"workId":          "w1",
-				"workTitle":       "Work",
-				"libraryEntry":    true,
-				"acquisition":     "on-demand",
-				"canonicalWorkId": "Bad UpperCase!",
-			},
-		}
+		m["nodes"] = []any{map[string]any{
+			"id": "u1", "kind": "unit", "title": "Unit", "workId": "w1", "workTitle": "Work", "language": "invalid_lang_tag!",
+		}}
+	})); err == nil {
+		t.Fatal("expected error for invalid BCP-47 language tag in BrowseNode")
+	}
+	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["nodes"] = []any{map[string]any{
+			"id": "g1", "kind": "group", "title": "Group", "workId": "w1", "workTitle": "Work",
+			"libraryEntry": true, "acquisition": "on-demand", "canonicalWorkId": "Bad UpperCase!",
+		}}
 	})); err == nil {
 		t.Fatal("expected error for invalid canonicalWorkId in BrowseNode")
 	}
-
 	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
-		m["nodes"] = []any{
-			map[string]any{
-				"id":             "g1",
-				"kind":           "group",
-				"title":          "Group",
-				"workId":         "w1",
-				"workTitle":      "Work",
-				"topBarNavDepth": 3,
-			},
-		}
+		m["nodes"] = []any{map[string]any{
+			"id": "g1", "kind": "group", "title": "Group", "workId": "w1", "workTitle": "Work", "topBarNavDepth": 3,
+		}}
 	})); err != nil {
 		t.Fatalf("expected topBarNavDepth=3 to be valid in BrowseNode, got %v", err)
 	}
-
 	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
-		m["nodes"] = []any{
-			map[string]any{
-				"id":             "g1",
-				"kind":           "group",
-				"title":          "Group",
-				"workId":         "w1",
-				"workTitle":      "Work",
-				"topBarNavDepth": 4,
-			},
-		}
+		m["nodes"] = []any{map[string]any{
+			"id": "g1", "kind": "group", "title": "Group", "workId": "w1", "workTitle": "Work", "topBarNavDepth": 4,
+		}}
 	})); err == nil {
 		t.Fatal("expected error for out-of-range topBarNavDepth=4 in BrowseNode")
 	}
+	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+		m["nodes"] = []any{map[string]any{
+			"id": "u1", "kind": "unit", "title": "A Christmas Carol", "workId": "gutenberg/24022",
+			"workTitle": "A Christmas Carol", "editionDetail": "PG #24022 · Illus. Rackham · 151 KB",
+		}}
+	})); err != nil {
+		t.Fatalf("expected valid editionDetail in BrowseNode, got %v", err)
+	}
+	longDetail := make([]byte, 257)
+	for i := range longDetail {
+		longDetail[i] = 'a'
+	}
+	for _, detailVal := range []string{"", string(longDetail)} {
+		if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
+			m["nodes"] = []any{map[string]any{
+				"id": "u1", "kind": "unit", "title": "A Christmas Carol", "workId": "gutenberg/24022",
+				"workTitle": "A Christmas Carol", "editionDetail": detailVal,
+			}}
+		})); err == nil {
+			t.Fatalf("expected error for invalid editionDetail len=%d in BrowseNode", len(detailVal))
+		}
+	}
+}
 
+func assertWorkOutlineRejections(t *testing.T, v *contracts.Validator) {
+	t.Helper()
 	outlineDepth3 := []byte(`{"workId":"w1","workTitle":"Work","topBarNavDepth":3,"nodes":[{"nodeId":"w1/u1","kind":"unit","title":"Unit 1","unitId":"w1/u1"}]}`)
 	if err := v.ValidateWorkOutlineResponse(outlineDepth3); err != nil {
 		t.Fatalf("expected topBarNavDepth=3 to be valid in WorkOutlineResponse, got %v", err)
@@ -268,46 +267,6 @@ func TestManifestBrowseAndSettingsRejections(t *testing.T) {
 	outlineDepth4 := []byte(`{"workId":"w1","workTitle":"Work","topBarNavDepth":4,"nodes":[{"nodeId":"w1/u1","kind":"unit","title":"Unit 1","unitId":"w1/u1"}]}`)
 	if err := v.ValidateWorkOutlineResponse(outlineDepth4); err == nil {
 		t.Fatal("expected error for out-of-range topBarNavDepth=4 in WorkOutlineResponse")
-	}
-
-	if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
-		m["nodes"] = []any{
-			map[string]any{
-				"id":            "u1",
-				"kind":          "unit",
-				"title":         "A Christmas Carol",
-				"workId":        "gutenberg/24022",
-				"workTitle":     "A Christmas Carol",
-				"editionDetail": "PG #24022 · Illus. Rackham · 151 KB",
-			},
-		}
-	})); err != nil {
-		t.Fatalf("expected valid editionDetail in BrowseNode, got %v", err)
-	}
-
-	for _, badDetail := range []string{"", string(make([]byte, 257))} {
-		detailVal := badDetail
-		if len(detailVal) == 257 {
-			b := make([]byte, 257)
-			for i := range b {
-				b[i] = 'a'
-			}
-			detailVal = string(b)
-		}
-		if err := v.ValidateBrowseResponse(mutateJSON(t, validBrowse, func(m map[string]any) {
-			m["nodes"] = []any{
-				map[string]any{
-					"id":            "u1",
-					"kind":          "unit",
-					"title":         "A Christmas Carol",
-					"workId":        "gutenberg/24022",
-					"workTitle":     "A Christmas Carol",
-					"editionDetail": detailVal,
-				},
-			}
-		})); err == nil {
-			t.Fatalf("expected error for invalid editionDetail len=%d in BrowseNode", len(detailVal))
-		}
 	}
 
 	validOutline := readFixture(t, "work_outline.valid.json")
@@ -482,6 +441,11 @@ func TestBrowseSearchAndFacetsValidation(t *testing.T) {
 		})
 	}
 
+	assertHelpDocumentValidation(t, v)
+}
+
+func assertHelpDocumentValidation(t *testing.T, v *contracts.Validator) {
+	t.Helper()
 	validHelp := []byte(`{
 		"schemaVersion": 1,
 		"language": "en",

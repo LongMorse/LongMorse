@@ -108,6 +108,33 @@ func TestRegistrationDisabledReturns404(t *testing.T) {
 	}
 }
 
+func extractRegToken(t *testing.T, body, kind string) string {
+	t.Helper()
+	m := tokenRe.FindStringSubmatch(body)
+	if len(m) != 2 {
+		t.Fatalf("no %s token in email body: %s", kind, body)
+	}
+	return m[1]
+}
+
+func assertRegResetFlow(t *testing.T, h http.Handler, mailer *stubMailer) {
+	t.Helper()
+	// Password reset request -> always 202.
+	rRec := postJSONCSRF(h, "/auth/password-reset/request", `{"identifier":"alice@example.com"}`, "en")
+	assertRespCodeAndContains(t, "reset request", rRec, http.StatusAccepted)
+	if len(mailer.sent) != 2 {
+		t.Fatalf("reset request mails=%d, want 2", len(mailer.sent))
+	}
+	resetTok := extractRegToken(t, mailer.sent[1].body, "reset")
+
+	// Confirm reset -> 204 without Set-Cookie.
+	cRec := postJSONCSRF(h, "/auth/password-reset/confirm", `{"token":"`+resetTok+`","newPassword":"new-correct-horse-battery"}`, "")
+	assertRespCodeAndContains(t, "reset confirm", cRec, http.StatusNoContent)
+	if cRec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("reset confirm unexpected cookie=%q body=%s", cRec.Header().Get("Set-Cookie"), cRec.Body.String())
+	}
+}
+
 func TestRegistrationVerifyResetAndReferrerPolicy(t *testing.T) {
 	_, h, mailer, _, _ := newRegHarness(t, true)
 
@@ -121,33 +148,27 @@ func TestRegistrationVerifyResetAndReferrerPolicy(t *testing.T) {
 
 	// Register in Spanish.
 	rec := postJSONCSRF(h, "/auth/register", `{"username":"alice","password":"correct-horse-battery","email":"alice@example.com"}`, "es-ES,es;q=0.9")
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("register got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertRespCodeAndContains(t, "register", rec, http.StatusAccepted)
 	if len(mailer.sent) != 1 || !strings.Contains(mailer.sent[0].subject, "Verifica") {
 		t.Fatalf("expected Spanish verification email, got %+v", mailer.sent)
 	}
 
 	// Pending user login rejected with 403 email_not_verified after password check.
-	loginRec := postJSONCSRF(h, "/auth/login", `{"username":"alice","password":"correct-horse-battery"}`, "")
-	if loginRec.Code != http.StatusForbidden || !strings.Contains(loginRec.Body.String(), "email_not_verified") {
-		t.Fatalf("pending login got %d: %s", loginRec.Code, loginRec.Body.String())
-	}
+	assertRespCodeAndContains(t, "pending login", postJSONCSRF(h, "/auth/login", `{"username":"alice","password":"correct-horse-battery"}`, ""), http.StatusForbidden, "email_not_verified")
 
 	// Duplicate email with different username returns 202 without sending another email.
 	dupEmail := postJSONCSRF(h, "/auth/register", `{"username":"alice2","password":"correct-horse-battery","email":"alice@example.com"}`, "")
-	if dupEmail.Code != http.StatusAccepted || len(mailer.sent) != 1 {
-		t.Fatalf("duplicate email got %d mails=%d", dupEmail.Code, len(mailer.sent))
+	assertRespCodeAndContains(t, "duplicate email", dupEmail, http.StatusAccepted)
+	if len(mailer.sent) != 1 {
+		t.Fatalf("duplicate email mails=%d, want 1", len(mailer.sent))
 	}
 
 	// Extract verify token and verify -> 200 with session cookie.
-	m := tokenRe.FindStringSubmatch(mailer.sent[0].body)
-	if len(m) != 2 {
-		t.Fatalf("no verify token in email body: %s", mailer.sent[0].body)
-	}
-	vRec := postJSONCSRF(h, "/auth/verify-email", `{"token":"`+m[1]+`"}`, "")
-	if vRec.Code != http.StatusOK || vRec.Header().Get("Set-Cookie") == "" {
-		t.Fatalf("verify got %d cookie=%q body=%s", vRec.Code, vRec.Header().Get("Set-Cookie"), vRec.Body.String())
+	verifyTok := extractRegToken(t, mailer.sent[0].body, "verify")
+	vRec := postJSONCSRF(h, "/auth/verify-email", `{"token":"`+verifyTok+`"}`, "")
+	assertRespCodeAndContains(t, "verify", vRec, http.StatusOK)
+	if vRec.Header().Get("Set-Cookie") == "" {
+		t.Fatalf("verify missing Set-Cookie body=%s", vRec.Body.String())
 	}
 	var vp struct {
 		Principal struct {
@@ -158,26 +179,11 @@ func TestRegistrationVerifyResetAndReferrerPolicy(t *testing.T) {
 		t.Fatalf("unexpected verify payload: %s", vRec.Body.String())
 	}
 
-	// Password reset request -> always 202.
-	rRec := postJSONCSRF(h, "/auth/password-reset/request", `{"identifier":"alice@example.com"}`, "en")
-	if rRec.Code != http.StatusAccepted || len(mailer.sent) != 2 {
-		t.Fatalf("reset request got %d mails=%d", rRec.Code, len(mailer.sent))
-	}
-	rm := tokenRe.FindStringSubmatch(mailer.sent[1].body)
-	if len(rm) != 2 {
-		t.Fatalf("no reset token in email body: %s", mailer.sent[1].body)
-	}
-
-	// Confirm reset -> 204 without Set-Cookie.
-	cRec := postJSONCSRF(h, "/auth/password-reset/confirm", `{"token":"`+rm[1]+`","newPassword":"new-correct-horse-battery"}`, "")
-	if cRec.Code != http.StatusNoContent || cRec.Header().Get("Set-Cookie") != "" {
-		t.Fatalf("reset confirm got %d cookie=%q body=%s", cRec.Code, cRec.Header().Get("Set-Cookie"), cRec.Body.String())
-	}
+	assertRegResetFlow(t, h, mailer)
 }
 
-func TestRegistrationSecurityBoundaries(t *testing.T) {
-	_, h, mailer, st, logBuf := newRegHarness(t, true)
-
+func assertRegCSRFEnforcement(t *testing.T, h http.Handler) {
+	t.Helper()
 	// 1. CSRF enforcement on all 4 new endpoints.
 	for _, p := range []string{"/auth/register", "/auth/verify-email", "/auth/password-reset/request", "/auth/password-reset/confirm"} {
 		req := httptest.NewRequest(http.MethodPost, p, strings.NewReader(`{}`))
@@ -188,59 +194,67 @@ func TestRegistrationSecurityBoundaries(t *testing.T) {
 			t.Errorf("%s without CSRF got %d: %s", p, rec.Code, rec.Body.String())
 		}
 	}
+}
 
+func assertRegVerifyAndCrossPurpose(t *testing.T, h http.Handler, mailer *stubMailer, email string) (*http.Cookie, string) {
+	t.Helper()
 	// 2. Register user; wrong password on pending account MUST return 401 (not 403 email_not_verified).
-	const email = "secuser@example.com"
 	reg := postJSONCSRF(h, "/auth/register", `{"username":"secuser","password":"correct-horse-battery","email":"`+email+`"}`, "en")
-	if reg.Code != http.StatusAccepted || len(mailer.sent) != 1 {
-		t.Fatalf("register got %d mails=%d body=%s", reg.Code, len(mailer.sent), reg.Body.String())
+	assertRespCodeAndContains(t, "register", reg, http.StatusAccepted)
+	if len(mailer.sent) != 1 {
+		t.Fatalf("register mails=%d, want 1", len(mailer.sent))
 	}
-	verifyTok := tokenRe.FindStringSubmatch(mailer.sent[0].body)[1]
+	verifyTok := extractRegToken(t, mailer.sent[0].body, "verify")
 
 	wrongPw := postJSONCSRF(h, "/auth/login", `{"username":"secuser","password":"wrong-password-attempt"}`, "")
-	if wrongPw.Code != http.StatusUnauthorized || strings.Contains(wrongPw.Body.String(), "email_not_verified") {
+	assertRespCodeAndContains(t, "wrong password on pending user", wrongPw, http.StatusUnauthorized)
+	if strings.Contains(wrongPw.Body.String(), "email_not_verified") {
 		t.Fatalf("wrong password on pending user leaked status: %d %s", wrongPw.Code, wrongPw.Body.String())
 	}
 
 	// 3. Cross-purpose rejection: verify token rejected on password-reset/confirm.
-	cross1 := postJSONCSRF(h, "/auth/password-reset/confirm", `{"token":"`+verifyTok+`","newPassword":"another-valid-password"}`, "")
-	if cross1.Code != http.StatusBadRequest || !strings.Contains(cross1.Body.String(), "invalid_or_expired_token") {
-		t.Fatalf("verify token accepted on reset confirm: %d %s", cross1.Code, cross1.Body.String())
-	}
+	assertRespCodeAndContains(t, "verify token on reset confirm",
+		postJSONCSRF(h, "/auth/password-reset/confirm", `{"token":"`+verifyTok+`","newPassword":"another-valid-password"}`, ""),
+		http.StatusBadRequest, "invalid_or_expired_token")
 
 	// 4. Verify once -> 200 with session cookie; replay -> 400.
 	vOK := postJSONCSRF(h, "/auth/verify-email", `{"token":"`+verifyTok+`"}`, "")
-	if vOK.Code != http.StatusOK || len(vOK.Result().Cookies()) == 0 {
-		t.Fatalf("verify failed: %d %s", vOK.Code, vOK.Body.String())
+	assertRespCodeAndContains(t, "verify", vOK, http.StatusOK)
+	if len(vOK.Result().Cookies()) == 0 {
+		t.Fatalf("verify missing cookie: %d %s", vOK.Code, vOK.Body.String())
 	}
 	sessionCookie := vOK.Result().Cookies()[0]
-	vReplay := postJSONCSRF(h, "/auth/verify-email", `{"token":"`+verifyTok+`"}`, "")
-	if vReplay.Code != http.StatusBadRequest || !strings.Contains(vReplay.Body.String(), "invalid_or_expired_token") {
-		t.Fatalf("replayed verify token accepted: %d %s", vReplay.Code, vReplay.Body.String())
-	}
+	assertRespCodeAndContains(t, "replayed verify token",
+		postJSONCSRF(h, "/auth/verify-email", `{"token":"`+verifyTok+`"}`, ""),
+		http.StatusBadRequest, "invalid_or_expired_token")
 
 	// 5. Taken active username with different email -> 409 username_taken.
-	dupUser := postJSONCSRF(h, "/auth/register", `{"username":"secuser","password":"correct-horse-battery","email":"other@example.com"}`, "")
-	if dupUser.Code != http.StatusConflict || !strings.Contains(dupUser.Body.String(), "username_taken") {
-		t.Fatalf("duplicate username got %d: %s", dupUser.Code, dupUser.Body.String())
-	}
+	assertRespCodeAndContains(t, "duplicate username",
+		postJSONCSRF(h, "/auth/register", `{"username":"secuser","password":"correct-horse-battery","email":"other@example.com"}`, ""),
+		http.StatusConflict, "username_taken")
 
+	return sessionCookie, verifyTok
+}
+
+func assertRegResetRevokesSession(t *testing.T, h http.Handler, mailer *stubMailer, sessionCookie *http.Cookie) string {
+	t.Helper()
 	// 6. Password reset revokes existing session cookie and does not accept old password.
 	rReq := postJSONCSRF(h, "/auth/password-reset/request", `{"identifier":"secuser"}`, "en")
-	if rReq.Code != http.StatusAccepted || len(mailer.sent) != 2 {
-		t.Fatalf("reset request got %d mails=%d", rReq.Code, len(mailer.sent))
+	assertRespCodeAndContains(t, "reset request", rReq, http.StatusAccepted)
+	if len(mailer.sent) != 2 {
+		t.Fatalf("reset request mails=%d, want 2", len(mailer.sent))
 	}
-	resetTok := tokenRe.FindStringSubmatch(mailer.sent[1].body)[1]
+	resetTok := extractRegToken(t, mailer.sent[1].body, "reset")
 
 	// Cross-purpose: reset token rejected on verify-email.
-	cross2 := postJSONCSRF(h, "/auth/verify-email", `{"token":"`+resetTok+`"}`, "")
-	if cross2.Code != http.StatusBadRequest {
-		t.Fatalf("reset token accepted on verify-email: %d %s", cross2.Code, cross2.Body.String())
-	}
+	assertRespCodeAndContains(t, "reset token on verify-email",
+		postJSONCSRF(h, "/auth/verify-email", `{"token":"`+resetTok+`"}`, ""),
+		http.StatusBadRequest)
 
 	rConfirm := postJSONCSRF(h, "/auth/password-reset/confirm", `{"token":"`+resetTok+`","newPassword":"brand-new-strong-pass"}`, "")
-	if rConfirm.Code != http.StatusNoContent || rConfirm.Header().Get("Set-Cookie") != "" {
-		t.Fatalf("reset confirm got %d cookie=%q", rConfirm.Code, rConfirm.Header().Get("Set-Cookie"))
+	assertRespCodeAndContains(t, "reset confirm", rConfirm, http.StatusNoContent)
+	if rConfirm.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("reset confirm unexpected cookie=%q", rConfirm.Header().Get("Set-Cookie"))
 	}
 
 	// Old session cookie is now unauthenticated on /api/me/bootstrap.
@@ -253,15 +267,13 @@ func TestRegistrationSecurityBoundaries(t *testing.T) {
 	}
 
 	// Old password fails; new password succeeds.
-	oldLogin := postJSONCSRF(h, "/auth/login", `{"username":"secuser","password":"correct-horse-battery"}`, "")
-	if oldLogin.Code != http.StatusUnauthorized {
-		t.Fatalf("old password succeeded after reset: %d", oldLogin.Code)
-	}
-	newLogin := postJSONCSRF(h, "/auth/login", `{"username":"secuser","password":"brand-new-strong-pass"}`, "")
-	if newLogin.Code != http.StatusOK {
-		t.Fatalf("new password failed after reset: %d %s", newLogin.Code, newLogin.Body.String())
-	}
+	assertRespCodeAndContains(t, "old password after reset", postJSONCSRF(h, "/auth/login", `{"username":"secuser","password":"correct-horse-battery"}`, ""), http.StatusUnauthorized)
+	assertRespCodeAndContains(t, "new password after reset", postJSONCSRF(h, "/auth/login", `{"username":"secuser","password":"brand-new-strong-pass"}`, ""), http.StatusOK)
+	return resetTok
+}
 
+func assertRegUnknownRollbackAndLogHygiene(t *testing.T, h http.Handler, mailer *stubMailer, st *sqlite.Store, logBuf *bytes.Buffer, secrets []string) {
+	t.Helper()
 	// 7. Unknown/malformed reset identifier returns uniform 202 without sending email.
 	sentBefore := len(mailer.sent)
 	for _, id := range []string{"nobody", "nobody@example.com"} {
@@ -276,21 +288,30 @@ func TestRegistrationSecurityBoundaries(t *testing.T) {
 
 	// 8. SMTP failure on new register rolls back pending row and returns 503.
 	mailer.err = context.DeadlineExceeded
-	failReg := postJSONCSRF(h, "/auth/register", `{"username":"rollbackme","password":"correct-horse-battery","email":"rollback@example.com"}`, "")
-	if failReg.Code != http.StatusServiceUnavailable {
-		t.Fatalf("SMTP failure got %d, want 503: %s", failReg.Code, failReg.Body.String())
-	}
+	assertRespCodeAndContains(t, "SMTP failure",
+		postJSONCSRF(h, "/auth/register", `{"username":"rollbackme","password":"correct-horse-battery","email":"rollback@example.com"}`, ""),
+		http.StatusServiceUnavailable)
 	if _, err := st.GetUserByUsername(context.Background(), "rollbackme"); err == nil {
 		t.Fatal("expected pending user rolled back after SMTP failure")
 	}
 
 	// 9. Structured logs must never contain raw email addresses or raw tokens.
 	logs := logBuf.String()
-	for _, secretVal := range []string{email, "rollback@example.com", verifyTok, resetTok} {
+	for _, secretVal := range secrets {
 		if strings.Contains(logs, secretVal) {
 			t.Fatalf("structured logs leaked sensitive value %q:\n%s", secretVal, logs)
 		}
 	}
+}
+
+func TestRegistrationSecurityBoundaries(t *testing.T) {
+	_, h, mailer, st, logBuf := newRegHarness(t, true)
+	const email = "secuser@example.com"
+
+	assertRegCSRFEnforcement(t, h)
+	sessionCookie, verifyTok := assertRegVerifyAndCrossPurpose(t, h, mailer, email)
+	resetTok := assertRegResetRevokesSession(t, h, mailer, sessionCookie)
+	assertRegUnknownRollbackAndLogHygiene(t, h, mailer, st, logBuf, []string{email, "rollback@example.com", verifyTok, resetTok})
 }
 
 func TestRegistrationRateLimitAndAlertDeduplication(t *testing.T) {

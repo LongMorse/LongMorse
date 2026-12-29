@@ -42,8 +42,15 @@ func TestRegistrationStoreLifecycle(t *testing.T) {
 		t.Fatalf("unexpected pending user: %+v", u1)
 	}
 
+	assertPendingResendAndCollisions(t, ctx, st, now, hash2)
+	assertVerifyAndPasswordReset(t, ctx, st, u1.UserID, now, hash1, hash2)
+	assertSweepExpiredPending(t, ctx, st, now, hash1)
+}
+
+func assertPendingResendAndCollisions(t *testing.T, ctx context.Context, st *sqlite.Store, now time.Time, hash2 store.PasswordHash) {
+	t.Helper()
 	// Resend allowed: inserts second token without deleting first, keeps original password hash.
-	_, err = st.CreatePendingLocalUser(ctx, "alice", "alice@example.com", hash2, "tok-hash-2", now.Add(time.Minute), now.Add(25*time.Hour), func() bool { return true })
+	_, err := st.CreatePendingLocalUser(ctx, "alice", "alice@example.com", hash2, "tok-hash-2", now.Add(time.Minute), now.Add(25*time.Hour), func() bool { return true })
 	if !errors.Is(err, store.ErrPendingResent) {
 		t.Fatalf("expected ErrPendingResent, got %v", err)
 	}
@@ -65,7 +72,10 @@ func TestRegistrationStoreLifecycle(t *testing.T) {
 	if !errors.Is(err, store.ErrEmailTaken) {
 		t.Fatalf("expected ErrEmailTaken, got %v", err)
 	}
+}
 
+func assertVerifyAndPasswordReset(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time, hash1, hash2 store.PasswordHash) {
+	t.Helper()
 	// Consuming the FIRST token still works and activates the user.
 	verified, err := st.ConsumeVerifyEmailToken(ctx, "tok-hash-1", now.Add(5*time.Minute))
 	if err != nil {
@@ -88,19 +98,19 @@ func TestRegistrationStoreLifecycle(t *testing.T) {
 
 	// Lookup by email and username for reset.
 	byEmail, err := st.GetActiveUserByIdentifierWithEmail(ctx, "alice@example.com")
-	if err != nil || byEmail.UserID != u1.UserID {
+	if err != nil || byEmail.UserID != userID {
 		t.Fatalf("lookup by email failed: %v", err)
 	}
 	byName, err := st.GetActiveUserByIdentifierWithEmail(ctx, "alice")
-	if err != nil || byName.UserID != u1.UserID {
+	if err != nil || byName.UserID != userID {
 		t.Fatalf("lookup by username failed: %v", err)
 	}
 
 	// Issue session, create reset token, consume reset token -> revokes session & updates password.
-	if err := st.CreateSession(ctx, "sess-1", u1.UserID, now, now.Add(24*time.Hour)); err != nil {
+	if err := st.CreateSession(ctx, "sess-1", userID, now, now.Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	if err := st.CreatePasswordResetToken(ctx, u1.UserID, "rst-1", now, now.Add(time.Hour)); err != nil {
+	if err := st.CreatePasswordResetToken(ctx, userID, "rst-1", now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	if _, err := st.ConsumePasswordResetToken(ctx, "rst-1", hash2, now.Add(10*time.Minute)); err != nil {
@@ -109,9 +119,12 @@ func TestRegistrationStoreLifecycle(t *testing.T) {
 	if _, err := st.GetSession(ctx, "sess-1", now.Add(11*time.Minute)); !errors.Is(err, apperr.ErrUnauthorized) {
 		t.Fatalf("expected session revoked after password reset, got %v", err)
 	}
+}
 
+func assertSweepExpiredPending(t *testing.T, ctx context.Context, st *sqlite.Store, now time.Time, hash1 store.PasswordHash) {
+	t.Helper()
 	// Sweep expired pending user.
-	_, err = st.CreatePendingLocalUser(ctx, "stale", "stale@example.com", hash1, "stale-tok", now, now.Add(time.Hour), func() bool { return true })
+	_, err := st.CreatePendingLocalUser(ctx, "stale", "stale@example.com", hash1, "stale-tok", now, now.Add(time.Hour), func() bool { return true })
 	if err != nil {
 		t.Fatalf("create stale pending user: %v", err)
 	}
@@ -146,10 +159,16 @@ func TestRegistrationStoreSecurityInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateLocalUser: %v", err)
 	}
-	if err := st.DeletePendingUser(ctx, active.UserID); err != nil {
+	assertDeletePendingInvariants(t, ctx, st, active.UserID, now, hash1)
+	assertReclaimAndTokenPurposeInvariants(t, ctx, st, active.UserID, now, hash1)
+}
+
+func assertDeletePendingInvariants(t *testing.T, ctx context.Context, st *sqlite.Store, activeUserID string, now time.Time, hash1 store.PasswordHash) {
+	t.Helper()
+	if err := st.DeletePendingUser(ctx, activeUserID); err != nil {
 		t.Fatalf("DeletePendingUser(active): %v", err)
 	}
-	if _, err := st.GetUserByID(ctx, active.UserID); err != nil {
+	if _, err := st.GetUserByID(ctx, activeUserID); err != nil {
 		t.Fatalf("DeletePendingUser must not delete active user: %v", err)
 	}
 
@@ -163,7 +182,10 @@ func TestRegistrationStoreSecurityInvariants(t *testing.T) {
 	if _, err := st.GetUserByID(ctx, pending.UserID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("expected pending user deleted, got %v", err)
 	}
+}
 
+func assertReclaimAndTokenPurposeInvariants(t *testing.T, ctx context.Context, st *sqlite.Store, activeUserID string, now time.Time, hash1 store.PasswordHash) {
+	t.Helper()
 	// Expired pending user is reclaimed on fresh signup for the same username or email.
 	if _, err := st.CreatePendingLocalUser(ctx, "reclaimme", "reclaim@example.com", hash1, "exp-tok", now, now.Add(time.Hour), func() bool { return true }); err != nil {
 		t.Fatalf("create expiring pending user: %v", err)
@@ -178,10 +200,10 @@ func TestRegistrationStoreSecurityInvariants(t *testing.T) {
 	}
 
 	// CreatePasswordResetToken invalidates prior unused reset tokens for the same user.
-	if err := st.CreatePasswordResetToken(ctx, active.UserID, "rst-old", now, now.Add(time.Hour)); err != nil {
+	if err := st.CreatePasswordResetToken(ctx, activeUserID, "rst-old", now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("CreatePasswordResetToken old: %v", err)
 	}
-	if err := st.CreatePasswordResetToken(ctx, active.UserID, "rst-new", now.Add(time.Minute), now.Add(time.Hour)); err != nil {
+	if err := st.CreatePasswordResetToken(ctx, activeUserID, "rst-new", now.Add(time.Minute), now.Add(time.Hour)); err != nil {
 		t.Fatalf("CreatePasswordResetToken new: %v", err)
 	}
 	if _, err := st.ConsumePasswordResetToken(ctx, "rst-old", hash1, now.Add(2*time.Minute)); err == nil {

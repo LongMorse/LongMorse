@@ -25,40 +25,52 @@ var createTableBlockRe = regexp.MustCompile(`(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s
 func checkMigrationSecretColumns(migrations []sqlite.Migration) []string {
 	var violations []string
 	for _, m := range migrations {
-		matches := createTableBlockRe.FindAllStringSubmatch(m.SQL, -1)
-		for _, match := range matches {
-			tableName := match[1]
-			body := match[2]
-			for _, rawLine := range strings.Split(body, "\n") {
-				line := strings.TrimSpace(rawLine)
-				if line == "" || strings.HasPrefix(line, "--") {
-					continue
-				}
-				upper := strings.ToUpper(line)
-				if strings.HasPrefix(upper, "PRIMARY KEY") ||
-					strings.HasPrefix(upper, "UNIQUE") ||
-					strings.HasPrefix(upper, "FOREIGN KEY") ||
-					strings.HasPrefix(upper, "CHECK") ||
-					strings.HasPrefix(upper, "CONSTRAINT") {
-					continue
-				}
-				if strings.Contains(line, "-- allowlist-plaintext:") {
-					continue
-				}
-				fields := strings.Fields(line)
-				if len(fields) == 0 {
-					continue
-				}
-				colName := strings.ToLower(strings.Trim(fields[0], `"`))
-				if isSecretColumnName(colName) &&
-					!strings.HasSuffix(colName, "_hash") &&
-					!strings.HasSuffix(colName, "_ciphertext") {
-					violations = append(violations, tableName+"."+colName+" (migration "+m.Name+")")
-				}
-			}
+		for _, match := range createTableBlockRe.FindAllStringSubmatch(m.SQL, -1) {
+			violations = append(violations, checkCreateTableBody(m.Name, match[1], match[2])...)
 		}
 	}
 	return violations
+}
+
+func checkCreateTableBody(migrationName, tableName, body string) []string {
+	var violations []string
+	for _, rawLine := range strings.Split(body, "\n") {
+		colName, ok := secretColumnViolation(rawLine)
+		if ok {
+			violations = append(violations, tableName+"."+colName+" (migration "+migrationName+")")
+		}
+	}
+	return violations
+}
+
+func secretColumnViolation(rawLine string) (string, bool) {
+	line := strings.TrimSpace(rawLine)
+	if line == "" || strings.HasPrefix(line, "--") || strings.Contains(line, "-- allowlist-plaintext:") {
+		return "", false
+	}
+	if isSQLConstraintLine(strings.ToUpper(line)) {
+		return "", false
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return "", false
+	}
+	colName := strings.ToLower(strings.Trim(fields[0], `"`))
+	if !isSecretColumnName(colName) ||
+		strings.HasSuffix(colName, "_hash") ||
+		strings.HasSuffix(colName, "_ciphertext") {
+		return "", false
+	}
+	return colName, true
+}
+
+func isSQLConstraintLine(upper string) bool {
+	for _, prefix := range []string{"PRIMARY KEY", "UNIQUE", "FOREIGN KEY", "CHECK", "CONSTRAINT"} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSecretColumnName(col string) bool {
@@ -187,20 +199,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 	}
 }
 
-func TestMigrateV1ToV2PreservesExistingUsersAndIsIdempotent(t *testing.T) {
-	ctx := context.Background()
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "upgrade.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := st.Close(); closeErr != nil {
-			t.Errorf("Close: %v", closeErr)
-		}
-	})
-
-	// 1. Seed a real v1 database with two pre-existing users (no email columns yet).
-	migrateToVersion(t, st, 1)
+func seedV1Users(t *testing.T, ctx context.Context, st *sqlite.Store) {
+	t.Helper()
 	const ts = "2026-12-01T00:00:00.000000000Z"
 	for _, u := range []struct{ id, name, role string }{
 		{"u-admin", "admin", store.RoleAdmin},
@@ -219,6 +219,43 @@ func TestMigrateV1ToV2PreservesExistingUsersAndIsIdempotent(t *testing.T) {
 			t.Fatalf("seed v1 identity %s: %v", u.name, err)
 		}
 	}
+}
+
+func assertTokenDeleteCascade(t *testing.T, ctx context.Context, st *sqlite.Store) {
+	t.Helper()
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO email_verification_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)`,
+		"tok-cascade", "u-alice", store.TokenPurposeVerifyEmail, "2026-12-30T00:00:00.000000000Z",
+	); err != nil {
+		t.Fatalf("insert token: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `DELETE FROM users WHERE user_id = ?`, "u-alice"); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	var remaining int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(1) FROM email_verification_tokens WHERE token_hash = ?`, "tok-cascade").Scan(&remaining); err != nil {
+		t.Fatalf("count remaining tokens: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected ON DELETE CASCADE to remove token, found %d", remaining)
+	}
+}
+
+func TestMigrateV1ToV2PreservesExistingUsersAndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "upgrade.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	})
+
+	// 1. Seed a real v1 database with two pre-existing users (no email columns yet).
+	migrateToVersion(t, st, 1)
+	seedV1Users(t, ctx, st)
 
 	// 2. Run Migrate to exercise the v1 -> v2 upgrade path, then confirm idempotency.
 	if err := st.Migrate(ctx); err != nil {
@@ -250,22 +287,7 @@ func TestMigrateV1ToV2PreservesExistingUsersAndIsIdempotent(t *testing.T) {
 	}
 
 	// 4. Deleting a user cascades to email_verification_tokens.
-	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO email_verification_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)`,
-		"tok-cascade", "u-alice", store.TokenPurposeVerifyEmail, "2026-12-30T00:00:00.000000000Z",
-	); err != nil {
-		t.Fatalf("insert token: %v", err)
-	}
-	if _, err := st.DB().ExecContext(ctx, `DELETE FROM users WHERE user_id = ?`, "u-alice"); err != nil {
-		t.Fatalf("delete user: %v", err)
-	}
-	var remaining int
-	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(1) FROM email_verification_tokens WHERE token_hash = ?`, "tok-cascade").Scan(&remaining); err != nil {
-		t.Fatalf("count remaining tokens: %v", err)
-	}
-	if remaining != 0 {
-		t.Fatalf("expected ON DELETE CASCADE to remove token, found %d", remaining)
-	}
+	assertTokenDeleteCascade(t, ctx, st)
 }
 
 func sqliteMasterExists(t *testing.T, st *sqlite.Store, kind, name string) bool {

@@ -80,20 +80,41 @@ func TestUsersSessionsAndDeleteCascade(t *testing.T) {
 		t.Fatalf("ListUsers: %+v / %v", users, err)
 	}
 
+	assertSessionLifecycle(t, ctx, st, alice.UserID, now)
+	assertDeleteUserGrantCascade(t, ctx, st, alice.UserID, now)
+}
+
+func assertDeleteUserGrantCascade(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
+	// Grant + delete user cascades and enqueues cleanup jobs.
+	if err := st.GrantPlugin(ctx, "private-plugin", userID, "vip", now); err != nil {
+		t.Fatalf("GrantPlugin: %v", err)
+	}
+	jobs, err := st.DeleteUserAndEnqueueCleanup(ctx, userID, []string{"private-plugin", "auth-plugin", "private-plugin"}, now)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("DeleteUserAndEnqueueCleanup = %+v / %v, want 2 deduplicated jobs", jobs, err)
+	}
+	if has, err := st.HasActiveGrant(ctx, "private-plugin", userID); err != nil || has {
+		t.Fatalf("expected cascaded grant deletion, got has=%v err=%v", has, err)
+	}
+}
+
+func assertSessionLifecycle(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
 	// Sessions: create, resolve, extend, revoke other, sweep.
-	if err := st.CreateSession(ctx, "sess-1", alice.UserID, now, now.Add(30*24*time.Hour)); err != nil {
+	if err := st.CreateSession(ctx, "sess-1", userID, now, now.Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("CreateSession 1: %v", err)
 	}
-	if err := st.CreateSession(ctx, "sess-2", alice.UserID, now, now.Add(30*24*time.Hour)); err != nil {
+	if err := st.CreateSession(ctx, "sess-2", userID, now, now.Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("CreateSession 2: %v", err)
 	}
-	if p, err := st.GetSession(ctx, "sess-1", now.Add(time.Hour)); err != nil || p.UserID != alice.UserID {
+	if p, err := st.GetSession(ctx, "sess-1", now.Add(time.Hour)); err != nil || p.UserID != userID {
 		t.Fatalf("GetSession: %+v / %v", p, err)
 	}
 	if err := st.ExtendSession(ctx, "sess-1", now.Add(60*24*time.Hour)); err != nil {
 		t.Fatalf("ExtendSession: %v", err)
 	}
-	if err := st.RevokeOtherSessions(ctx, alice.UserID, "sess-1", now.Add(time.Minute)); err != nil {
+	if err := st.RevokeOtherSessions(ctx, userID, "sess-1", now.Add(time.Minute)); err != nil {
 		t.Fatalf("RevokeOtherSessions: %v", err)
 	}
 	if _, err := st.GetSession(ctx, "sess-2", now.Add(2*time.Minute)); !errors.Is(err, apperr.ErrUnauthorized) {
@@ -105,18 +126,6 @@ func TestUsersSessionsAndDeleteCascade(t *testing.T) {
 	swept, err := st.SweepExpiredSessions(ctx, now.Add(61*24*time.Hour), now.Add(10*24*time.Hour))
 	if err != nil || swept != 2 {
 		t.Fatalf("SweepExpiredSessions = %d / %v, want 2", swept, err)
-	}
-
-	// Grant + delete user cascades and enqueues cleanup jobs.
-	if err := st.GrantPlugin(ctx, "private-plugin", alice.UserID, "vip", now); err != nil {
-		t.Fatalf("GrantPlugin: %v", err)
-	}
-	jobs, err := st.DeleteUserAndEnqueueCleanup(ctx, alice.UserID, []string{"private-plugin", "auth-plugin", "private-plugin"}, now)
-	if err != nil || len(jobs) != 2 {
-		t.Fatalf("DeleteUserAndEnqueueCleanup = %+v / %v, want 2 deduplicated jobs", jobs, err)
-	}
-	if has, err := st.HasActiveGrant(ctx, "private-plugin", alice.UserID); err != nil || has {
-		t.Fatalf("expected cascaded grant deletion, got has=%v err=%v", has, err)
 	}
 }
 
@@ -148,12 +157,18 @@ func TestGrantsOutboxAndDeprovision(t *testing.T) {
 		t.Fatalf("RevokePluginAndEnqueueCleanup: %+v / %v", job, err)
 	}
 
+	assertOutboxLeaseAndRetry(t, ctx, st, bob.UserID, job.CleanupID, now)
+	assertOrphanDeprovision(t, ctx, st, bob.UserID, now)
+}
+
+func assertOutboxLeaseAndRetry(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, cleanupID int64, now time.Time) {
+	t.Helper()
 	// Claim due job with 30s lease and verify HasActiveLease.
 	claimed, err := st.ClaimDue(ctx, 10, now.Add(time.Second), now.Add(31*time.Second))
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("ClaimDue: %+v / %v", claimed, err)
 	}
-	activeLease, err := st.HasActiveLease(ctx, "p-one", bob.UserID, now.Add(5*time.Second))
+	activeLease, err := st.HasActiveLease(ctx, "p-one", userID, now.Add(5*time.Second))
 	if err != nil || !activeLease {
 		t.Fatalf("HasActiveLease = %v / %v, want true", activeLease, err)
 	}
@@ -165,29 +180,32 @@ func TestGrantsOutboxAndDeprovision(t *testing.T) {
 	}
 
 	// MarkRetry releases lease and bumps attempts.
-	if err := st.MarkRetry(ctx, job.CleanupID, now.Add(5*time.Minute), "503 down"); err != nil {
+	if err := st.MarkRetry(ctx, cleanupID, now.Add(5*time.Minute), "503 down"); err != nil {
 		t.Fatalf("MarkRetry: %v", err)
 	}
-	activeLease, err = st.HasActiveLease(ctx, "p-one", bob.UserID, now.Add(6*time.Second))
+	activeLease, err = st.HasActiveLease(ctx, "p-one", userID, now.Add(6*time.Second))
 	if err != nil || activeLease {
 		t.Fatalf("expected HasActiveLease=false after MarkRetry, got %v / %v", activeLease, err)
 	}
 
 	// GrantPlugin deletes idle pending outbox rows.
-	if err := st.GrantPlugin(ctx, "p-one", bob.UserID, "re-granted", now.Add(10*time.Second)); err != nil {
+	if err := st.GrantPlugin(ctx, "p-one", userID, "re-granted", now.Add(10*time.Second)); err != nil {
 		t.Fatalf("re-grant: %v", err)
 	}
 	pending, err := st.ListPending(ctx)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("expected idle outbox cleared on GrantPlugin, got %+v / %v", pending, err)
 	}
+}
 
+func assertOrphanDeprovision(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
 	// Revoke again, check orphaned plugin IDs, and deprovision without touching listening_threads.
-	job2, err := st.RevokePluginAndEnqueueCleanup(ctx, "p-one", bob.UserID, true, now.Add(time.Minute))
+	job2, err := st.RevokePluginAndEnqueueCleanup(ctx, "p-one", userID, true, now.Add(time.Minute))
 	if err != nil || job2 == nil {
 		t.Fatalf("second revoke: %v", err)
 	}
-	if err := st.GrantPlugin(ctx, "p-retired", bob.UserID, "", now.Add(time.Minute)); err != nil {
+	if err := st.GrantPlugin(ctx, "p-retired", userID, "", now.Add(time.Minute)); err != nil {
 		t.Fatalf("grant p-retired: %v", err)
 	}
 	orphaned, err := st.ListOrphanedPluginIDs(ctx, map[string]bool{"p-one": true})
@@ -201,7 +219,7 @@ func TestGrantsOutboxAndDeprovision(t *testing.T) {
 	if err := st.MarkSuccess(ctx, job2.CleanupID); err != nil {
 		t.Fatalf("MarkSuccess: %v", err)
 	}
-	activeThreads, err := st.ListActiveThreads(ctx, bob.UserID)
+	activeThreads, err := st.ListActiveThreads(ctx, userID)
 	if err != nil || len(activeThreads) != 1 {
 		t.Fatalf("DeprovisionPlugin must not touch listening_threads, got %+v / %v", activeThreads, err)
 	}
@@ -217,25 +235,34 @@ func TestSyncSettingsThreadsQuotasAndTombstones(t *testing.T) {
 		t.Fatalf("CreateLocalUser: %v", err)
 	}
 
-	// Settings latest-wins.
-	rec0, err := st.GetSettings(ctx, u.UserID)
+	assertSettingsLatestWins(t, ctx, st, u.UserID, now)
+	assertThreadQuotaAndConflicts(t, ctx, st, u.UserID, now)
+	assertThreadDeleteAndTombstones(t, ctx, st, u.UserID, now)
+}
+
+func assertSettingsLatestWins(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
+	rec0, err := st.GetSettings(ctx, userID)
 	if err != nil || rec0.Revision != 0 {
 		t.Fatalf("initial GetSettings = %+v / %v", rec0, err)
 	}
-	rec1, err := st.PutSettings(ctx, u.UserID, []byte(`{"wpm":20}`), now)
+	rec1, err := st.PutSettings(ctx, userID, []byte(`{"wpm":20}`), now)
 	if err != nil || rec1.Revision != 1 {
 		t.Fatalf("PutSettings 1 = %+v / %v", rec1, err)
 	}
-	rec2, err := st.PutSettings(ctx, u.UserID, []byte(`{"wpm":25}`), now.Add(time.Second))
+	rec2, err := st.PutSettings(ctx, userID, []byte(`{"wpm":25}`), now.Add(time.Second))
 	if err != nil || rec2.Revision != 2 {
 		t.Fatalf("PutSettings 2 = %+v / %v", rec2, err)
 	}
+}
 
-	// PutThread create + update + 412 conflict + quota alert + maxActive + tombstone pruning.
+func assertThreadQuotaAndConflicts(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
+	// PutThread create + update + 412 conflict + quota alert + maxActive.
 	// Use maxActive=5 (80% threshold is 4) and maxTotal=6 to test threshold & pruning cleanly.
 	for i := 1; i <= 4; i++ {
 		id := "t-" + string(rune('0'+i))
-		res, putErr := st.PutThread(ctx, u.UserID, id, 0, []byte(`{"pos":0}`), 5, 6, now.Add(time.Duration(i)*time.Second))
+		res, putErr := st.PutThread(ctx, userID, id, 0, []byte(`{"pos":0}`), 5, 6, now.Add(time.Duration(i)*time.Second))
 		if putErr != nil || res.Conflict != nil || res.Record.Revision != 1 {
 			t.Fatalf("PutThread %s: %+v / %v", id, res, putErr)
 		}
@@ -246,59 +273,62 @@ func TestSyncSettingsThreadsQuotasAndTombstones(t *testing.T) {
 	}
 
 	// Update t-1 from rev 1 -> rev 2.
-	upRes, err := st.PutThread(ctx, u.UserID, "t-1", 1, []byte(`{"pos":10}`), 5, 6, now.Add(10*time.Second))
+	upRes, err := st.PutThread(ctx, userID, "t-1", 1, []byte(`{"pos":10}`), 5, 6, now.Add(10*time.Second))
 	if err != nil || upRes.Conflict != nil || upRes.Record.Revision != 2 {
 		t.Fatalf("update t-1: %+v / %v", upRes, err)
 	}
 
 	// Stale expectedRev=1 yields 412 conflict snapshot with rev 2.
-	staleRes, err := st.PutThread(ctx, u.UserID, "t-1", 1, []byte(`{"pos":99}`), 5, 6, now.Add(11*time.Second))
+	staleRes, err := st.PutThread(ctx, userID, "t-1", 1, []byte(`{"pos":99}`), 5, 6, now.Add(11*time.Second))
 	if err != nil || staleRes.Conflict == nil || staleRes.Conflict.Revision != 2 {
 		t.Fatalf("expected 412 conflict rev 2, got %+v / %v", staleRes, err)
 	}
 
 	// Nonexistent/swept row with expectedRev > 0 yields Conflict with rev 0, deleted=true, payload={}.
-	sweptConflict, err := st.PutThread(ctx, u.UserID, "t-swept", 3, []byte(`{"pos":5}`), 5, 6, now.Add(12*time.Second))
+	sweptConflict, err := st.PutThread(ctx, userID, "t-swept", 3, []byte(`{"pos":5}`), 5, 6, now.Add(12*time.Second))
 	if err != nil || sweptConflict.Conflict == nil || sweptConflict.Conflict.Revision != 0 || !sweptConflict.Conflict.Deleted() {
 		t.Fatalf("expected swept 412 conflict, got %+v / %v", sweptConflict, err)
 	}
 
 	// Add 5th active thread (reaches maxActive=5), then 6th must fail with 422 ErrInvalidInput.
-	if _, err := st.PutThread(ctx, u.UserID, "t-5", 0, []byte(`{"pos":0}`), 5, 6, now.Add(13*time.Second)); err != nil {
+	if _, err := st.PutThread(ctx, userID, "t-5", 0, []byte(`{"pos":0}`), 5, 6, now.Add(13*time.Second)); err != nil {
 		t.Fatalf("PutThread t-5: %v", err)
 	}
-	if _, err := st.PutThread(ctx, u.UserID, "t-6", 0, []byte(`{"pos":0}`), 5, 6, now.Add(14*time.Second)); !errors.Is(err, apperr.ErrInvalidInput) {
+	if _, err := st.PutThread(ctx, userID, "t-6", 0, []byte(`{"pos":0}`), 5, 6, now.Add(14*time.Second)); !errors.Is(err, apperr.ErrInvalidInput) {
 		t.Fatalf("expected QuotaExceeded ErrInvalidInput, got %v", err)
 	}
+}
 
+func assertThreadDeleteAndTombstones(t *testing.T, ctx context.Context, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
 	// Delete with wrong If-Match returns Conflict; matching If-Match soft-deletes.
 	badRev := int64(99)
-	delConflict, err := st.DeleteThread(ctx, u.UserID, "t-1", &badRev, now.Add(15*time.Second))
+	delConflict, err := st.DeleteThread(ctx, userID, "t-1", &badRev, now.Add(15*time.Second))
 	if err != nil || delConflict.Conflict == nil || delConflict.Conflict.Revision != 2 {
 		t.Fatalf("expected DeleteThread conflict rev 2, got %+v / %v", delConflict, err)
 	}
 	goodRev := int64(2)
-	if delOK, err := st.DeleteThread(ctx, u.UserID, "t-1", &goodRev, now.Add(16*time.Second)); err != nil || delOK.Conflict != nil {
+	if delOK, err := st.DeleteThread(ctx, userID, "t-1", &goodRev, now.Add(16*time.Second)); err != nil || delOK.Conflict != nil {
 		t.Fatalf("DeleteThread match: %+v / %v", delOK, err)
 	}
-	if _, err := st.GetThread(ctx, u.UserID, "t-1"); !errors.Is(err, apperr.ErrGone) {
+	if _, err := st.GetThread(ctx, userID, "t-1"); !errors.Is(err, apperr.ErrGone) {
 		t.Fatalf("expected ErrGone on deleted thread, got %v", err)
 	}
 	// Delete t-2 too, leaving 3 active + 2 tombstones = 5 rows.
-	if _, err := st.DeleteThread(ctx, u.UserID, "t-2", nil, now.Add(17*time.Second)); err != nil {
+	if _, err := st.DeleteThread(ctx, userID, "t-2", nil, now.Add(17*time.Second)); err != nil {
 		t.Fatalf("DeleteThread t-2: %v", err)
 	}
 	// Insert t-6 and t-7 with maxTotal=6 -> triggers oldest tombstone pruning (t-1 deleted earliest).
-	if _, err := st.PutThread(ctx, u.UserID, "t-6", 0, []byte(`{"pos":0}`), 5, 6, now.Add(18*time.Second)); err != nil {
+	if _, err := st.PutThread(ctx, userID, "t-6", 0, []byte(`{"pos":0}`), 5, 6, now.Add(18*time.Second)); err != nil {
 		t.Fatalf("PutThread t-6: %v", err)
 	}
-	if _, err := st.PutThread(ctx, u.UserID, "t-7", 0, []byte(`{"pos":0}`), 5, 6, now.Add(19*time.Second)); err != nil {
+	if _, err := st.PutThread(ctx, userID, "t-7", 0, []byte(`{"pos":0}`), 5, 6, now.Add(19*time.Second)); err != nil {
 		t.Fatalf("PutThread t-7: %v", err)
 	}
-	if _, err := st.GetThread(ctx, u.UserID, "t-1"); !errors.Is(err, apperr.ErrNotFound) {
+	if _, err := st.GetThread(ctx, userID, "t-1"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("expected oldest tombstone t-1 pruned (ErrNotFound), got %v", err)
 	}
-	if _, err := st.GetThread(ctx, u.UserID, "t-2"); !errors.Is(err, apperr.ErrGone) {
+	if _, err := st.GetThread(ctx, userID, "t-2"); !errors.Is(err, apperr.ErrGone) {
 		t.Fatalf("expected newer tombstone t-2 kept (ErrGone), got %v", err)
 	}
 
@@ -325,18 +355,7 @@ func TestBackupVacuumIntoAndStaleTempSweep(t *testing.T) {
 	}
 
 	// Create stale (>24h), fresh (<24h), and unrelated temp files.
-	staleFile := filepath.Join(backupDir, ".longmorse-backup-old.tmp")
-	freshFile := filepath.Join(backupDir, ".longmorse-backup-fresh.tmp")
-	otherFile := filepath.Join(backupDir, "keep-me.txt")
-	for _, f := range []string{staleFile, freshFile, otherFile} {
-		if err := os.WriteFile(f, []byte("tmp"), 0o600); err != nil {
-			t.Fatalf("write %s: %v", f, err)
-		}
-	}
-	oldTime := now.Add(-(config.BackupStaleTempAge + time.Hour))
-	if err := os.Chtimes(staleFile, oldTime, oldTime); err != nil {
-		t.Fatalf("Chtimes staleFile: %v", err)
-	}
+	staleFile, freshFile, otherFile := seedBackupTempFiles(t, backupDir, now)
 
 	snapPath := filepath.Join(backupDir, "snap.db")
 	if err := st.BackupToFile(ctx, snapPath, now); err != nil {
@@ -375,8 +394,29 @@ func TestBackupVacuumIntoAndStaleTempSweep(t *testing.T) {
 		t.Fatalf("BackupToWriter output does not start with SQLite header (len=%d)", buf.Len())
 	}
 
-	// Ensure no leftover backup temp files remain in DB directory.
-	entries, err := os.ReadDir(filepath.Dir(dbPath))
+	assertNoLeftoverBackupTemps(t, filepath.Dir(dbPath))
+}
+
+func seedBackupTempFiles(t *testing.T, backupDir string, now time.Time) (staleFile, freshFile, otherFile string) {
+	t.Helper()
+	staleFile = filepath.Join(backupDir, ".longmorse-backup-old.tmp")
+	freshFile = filepath.Join(backupDir, ".longmorse-backup-fresh.tmp")
+	otherFile = filepath.Join(backupDir, "keep-me.txt")
+	for _, f := range []string{staleFile, freshFile, otherFile} {
+		if err := os.WriteFile(f, []byte("tmp"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	oldTime := now.Add(-(config.BackupStaleTempAge + time.Hour))
+	if err := os.Chtimes(staleFile, oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes staleFile: %v", err)
+	}
+	return staleFile, freshFile, otherFile
+}
+
+func assertNoLeftoverBackupTemps(t *testing.T, dbDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dbDir)
 	if err != nil {
 		t.Fatalf("ReadDir db dir: %v", err)
 	}
@@ -402,6 +442,17 @@ func TestSQLMockErrorWrapping(t *testing.T) {
 	boom := errors.New("disk I/O error")
 	now := time.Now().UTC()
 
+	assertSQLMockUserSessionErrors(t, ctx, st, mock, boom, now)
+	assertSQLMockOutboxGrantErrors(t, ctx, st, mock, boom, now)
+	assertSQLMockThreadAndTxErrors(t, ctx, st, mock, boom, now)
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+}
+
+func assertSQLMockUserSessionErrors(t *testing.T, ctx context.Context, st *sqlite.Store, mock sqlmock.Sqlmock, boom error, now time.Time) {
+	t.Helper()
 	mock.ExpectQuery("SELECT u.user_id").WillReturnError(boom)
 	if _, err := st.GetUserByUsername(ctx, "alice"); !errors.Is(err, boom) {
 		t.Fatalf("GetUserByUsername error wrapping: got %v, want %v", err, boom)
@@ -448,7 +499,10 @@ func TestSQLMockErrorWrapping(t *testing.T) {
 	if _, err := st.PutSettings(ctx, "u1", []byte(`{}`), now); !errors.Is(err, boom) {
 		t.Fatalf("PutSettings error wrapping: got %v, want %v", err, boom)
 	}
+}
 
+func assertSQLMockOutboxGrantErrors(t *testing.T, ctx context.Context, st *sqlite.Store, mock sqlmock.Sqlmock, boom error, now time.Time) {
+	t.Helper()
 	mock.ExpectExec("DELETE FROM plugin_cleanup_outbox").WillReturnError(boom)
 	if err := st.MarkSuccess(ctx, 1); !errors.Is(err, boom) {
 		t.Fatalf("MarkSuccess error wrapping: got %v, want %v", err, boom)
@@ -503,7 +557,10 @@ func TestSQLMockErrorWrapping(t *testing.T) {
 	if _, err := st.ListOrphanedPluginIDs(ctx, map[string]bool{}); !errors.Is(err, boom) {
 		t.Fatalf("ListOrphanedPluginIDs error wrapping: got %v, want %v", err, boom)
 	}
+}
 
+func assertSQLMockThreadAndTxErrors(t *testing.T, ctx context.Context, st *sqlite.Store, mock sqlmock.Sqlmock, boom error, now time.Time) {
+	t.Helper()
 	mock.ExpectBegin()
 	mock.ExpectExec("DELETE FROM plugin_grants").WillReturnError(boom)
 	mock.ExpectRollback()
@@ -558,10 +615,6 @@ func TestSQLMockErrorWrapping(t *testing.T) {
 	if _, err := st.DeleteThread(ctx, "u1", "t1", nil, now); !errors.Is(err, boom) {
 		t.Fatalf("DeleteThread error wrapping: got %v, want %v", err, boom)
 	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("unmet sqlmock expectations: %v", err)
-	}
 }
 
 func TestEdgeCasesNotFoundAndMemoryBackup(t *testing.T) {
@@ -582,6 +635,12 @@ func TestEdgeCasesNotFoundAndMemoryBackup(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
+	assertEdgeNotFoundCases(t, ctx, st, now)
+	assertTombstoneConflictAndMemoryBackup(t, ctx, st, now)
+}
+
+func assertEdgeNotFoundCases(t *testing.T, ctx context.Context, st *sqlite.Store, now time.Time) {
+	t.Helper()
 	if err := st.SetUserStatus(ctx, "missing", store.StatusDisabled); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound on SetUserStatus, got %v", err)
 	}
@@ -615,7 +674,10 @@ func TestEdgeCasesNotFoundAndMemoryBackup(t *testing.T) {
 	if n, err := sqlite.SweepStaleBackupTemps(filepath.Join(t.TempDir(), "nonexistent"), now, time.Hour); err != nil || n != 0 {
 		t.Fatalf("expected 0, nil for nonexistent backup dir, got %d / %v", n, err)
 	}
+}
 
+func assertTombstoneConflictAndMemoryBackup(t *testing.T, ctx context.Context, st *sqlite.Store, now time.Time) {
+	t.Helper()
 	u, err := st.CreateLocalUser(ctx, "eve", store.RoleUser, mustHash(t, "hash-eve"))
 	if err != nil {
 		t.Fatalf("CreateLocalUser: %v", err)

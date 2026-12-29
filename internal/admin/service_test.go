@@ -78,11 +78,9 @@ func setupAdminTestEnv(t *testing.T, pluginHandler http.HandlerFunc) (*admin.Ser
 	return svc, st, srv, &pluginsCfg, &pluginsErr
 }
 
-func TestAdminServiceLifecycleAndDependencySplit(t *testing.T) {
-	ctx := context.Background()
-	var deleteCalls atomic.Int32
-
-	svc, st, _, pluginsCfg, pluginsErr := setupAdminTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+func lifecycleManifestHandler(t *testing.T, deleteCalls *atomic.Int32) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/manifest":
 			raw, err := json.Marshal(map[string]any{
@@ -113,28 +111,11 @@ func TestAdminServiceLifecycleAndDependencySplit(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	})
-
-	alice, err := svc.CreateUser(ctx, admin.CreateUserInput{
-		Username: "alice",
-		Role:     store.RoleUser,
-		Password: "correct horse battery staple",
-	})
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
 	}
+}
 
-	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "alice", Note: "beta"}); err != nil {
-		t.Fatalf("AddGrant: %v", err)
-	}
-	grants, err := svc.ListGrants(ctx, "alice", "")
-	if err != nil || len(grants) != 1 {
-		t.Fatalf("ListGrants: %+v / %v", grants, err)
-	}
-
-	// Simulate invalid plugins.json: SQLite-only commands MUST succeed, plugin-dependent commands MUST fail fast.
-	*pluginsErr = errors.New("invalid plugins.json syntax")
-
+func assertInvalidPluginsSplit(t *testing.T, ctx context.Context, svc *admin.Service) {
+	t.Helper()
 	if _, err := svc.DisableUser(ctx, "alice"); err != nil {
 		t.Fatalf("DisableUser must succeed despite invalid plugins.json: %v", err)
 	}
@@ -166,6 +147,80 @@ func TestAdminServiceLifecycleAndDependencySplit(t *testing.T) {
 	if _, err := svc.FlushCleanupOutbox(ctx); err == nil {
 		t.Fatal("expected FlushCleanupOutbox to fail fast on invalid plugins.json")
 	}
+}
+
+func assertActiveLeaseConflict(t *testing.T, ctx context.Context, st *sqlite.Store, pluginsCfg *config.PluginsConfig, userID string) {
+	t.Helper()
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	if _, err := st.RevokePluginAndEnqueueCleanup(ctx, "private-src", userID, true, now); err != nil {
+		t.Fatalf("RevokePluginAndEnqueueCleanup: %v", err)
+	}
+	if _, err := st.ClaimDue(ctx, 1, now, now.Add(config.OutboxLeaseDuration)); err != nil {
+		t.Fatalf("ClaimDue: %v", err)
+	}
+	var clockCalls atomic.Int32
+	leaseSvc := admin.NewService(admin.Dependencies{
+		Users:  st,
+		Grants: st,
+		Outbox: st,
+		Hasher: auth.NewPasswordHasherWithOptions(4, time.Second, 1024, 1, 1),
+		LoadPlugins: func() (config.PluginsConfig, error) {
+			return *pluginsCfg, nil
+		},
+		Clock: func() time.Time {
+			if clockCalls.Add(1) <= 2 {
+				return now
+			}
+			return now.Add(config.GrantLeaseWaitTimeout + time.Second)
+		},
+	})
+	if err := leaseSvc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "bob"}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("expected ErrConflict when cleanup lease stays active, got %v", err)
+	}
+}
+
+func assertDeprovisionLifecycle(t *testing.T, ctx context.Context, svc *admin.Service, pluginsCfg *config.PluginsConfig) {
+	t.Helper()
+	if _, err := svc.DeprovisionPlugin(ctx, "private-src"); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("expected ErrConflict deprovisioning active plugin, got %v", err)
+	}
+	pluginsCfg.Plugins = nil
+	listRes, err := svc.ListPlugins(ctx)
+	if err != nil || len(listRes.Orphaned) != 1 || listRes.Orphaned[0] != "private-src" {
+		t.Fatalf("ListPlugins orphaned = %+v / %v", listRes, err)
+	}
+	deprov, err := svc.DeprovisionPlugin(ctx, "private-src")
+	if err != nil || deprov.OutboxDeleted != 1 {
+		t.Fatalf("DeprovisionPlugin = %+v / %v", deprov, err)
+	}
+}
+
+func TestAdminServiceLifecycleAndDependencySplit(t *testing.T) {
+	ctx := context.Background()
+	var deleteCalls atomic.Int32
+
+	svc, st, _, pluginsCfg, pluginsErr := setupAdminTestEnv(t, lifecycleManifestHandler(t, &deleteCalls))
+
+	alice, err := svc.CreateUser(ctx, admin.CreateUserInput{
+		Username: "alice",
+		Role:     store.RoleUser,
+		Password: "correct horse battery staple",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "alice", Note: "beta"}); err != nil {
+		t.Fatalf("AddGrant: %v", err)
+	}
+	grants, err := svc.ListGrants(ctx, "alice", "")
+	if err != nil || len(grants) != 1 {
+		t.Fatalf("ListGrants: %+v / %v", grants, err)
+	}
+
+	// Simulate invalid plugins.json: SQLite-only commands MUST succeed, plugin-dependent commands MUST fail fast.
+	*pluginsErr = errors.New("invalid plugins.json syntax")
+	assertInvalidPluginsSplit(t, ctx, svc)
 
 	// Restore valid plugins.json and flush outbox.
 	*pluginsErr = nil
@@ -205,47 +260,10 @@ func TestAdminServiceLifecycleAndDependencySplit(t *testing.T) {
 	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "bob"}); err != nil {
 		t.Fatalf("AddGrant bob: %v", err)
 	}
-
-	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-	if _, err := st.RevokePluginAndEnqueueCleanup(ctx, "private-src", bob.UserID, true, now); err != nil {
-		t.Fatalf("RevokePluginAndEnqueueCleanup: %v", err)
-	}
-	if _, err := st.ClaimDue(ctx, 1, now, now.Add(config.OutboxLeaseDuration)); err != nil {
-		t.Fatalf("ClaimDue: %v", err)
-	}
-	var clockCalls atomic.Int32
-	leaseSvc := admin.NewService(admin.Dependencies{
-		Users:  st,
-		Grants: st,
-		Outbox: st,
-		Hasher: auth.NewPasswordHasherWithOptions(4, time.Second, 1024, 1, 1),
-		LoadPlugins: func() (config.PluginsConfig, error) {
-			return *pluginsCfg, nil
-		},
-		Clock: func() time.Time {
-			if clockCalls.Add(1) <= 2 {
-				return now
-			}
-			return now.Add(config.GrantLeaseWaitTimeout + time.Second)
-		},
-	})
-	if err := leaseSvc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "bob"}); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("expected ErrConflict when cleanup lease stays active, got %v", err)
-	}
+	assertActiveLeaseConflict(t, ctx, st, pluginsCfg, bob.UserID)
 
 	// Deprovision fails while plugin is enabled, succeeds after plugin removed from pluginsCfg.
-	if _, err := svc.DeprovisionPlugin(ctx, "private-src"); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("expected ErrConflict deprovisioning active plugin, got %v", err)
-	}
-	pluginsCfg.Plugins = nil
-	listRes, err := svc.ListPlugins(ctx)
-	if err != nil || len(listRes.Orphaned) != 1 || listRes.Orphaned[0] != "private-src" {
-		t.Fatalf("ListPlugins orphaned = %+v / %v", listRes, err)
-	}
-	deprov, err := svc.DeprovisionPlugin(ctx, "private-src")
-	if err != nil || deprov.OutboxDeleted != 1 {
-		t.Fatalf("DeprovisionPlugin = %+v / %v", deprov, err)
-	}
+	assertDeprovisionLifecycle(t, ctx, svc, pluginsCfg)
 }
 
 func TestSignalReloadProcVerification(t *testing.T) {
@@ -366,12 +384,29 @@ func TestCleanupBackoffAndOutboxRetry(t *testing.T) {
 	}
 }
 
-func TestAdminErrorBranches(t *testing.T) {
-	ctx := context.Background()
-	svc, _, _, pluginsCfg, _ := setupAdminTestEnv(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	})
+func staticManifestHandler(t *testing.T, displayName, version string, requiresAuth, userCleanup bool) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/manifest" {
+			http.NotFound(w, r)
+			return
+		}
+		raw, err := json.Marshal(map[string]any{
+			"apiVersion": 1, "id": "private-src", "version": version, "displayName": displayName,
+			"minCoreDocumentSchemaVersion": 1, "maxCoreDocumentSchemaVersion": 1, "requiresAuthenticatedUser": requiresAuth,
+			"capabilities": map[string]any{"browse": true, "search": false, "localExtensions": []string{}, "userCleanup": userCleanup},
+		})
+		if err == nil {
+			w.Header().Set("Content-Type", "application/json")
+			if _, wErr := w.Write(raw); wErr != nil {
+				t.Errorf("write manifest: %v", wErr)
+			}
+		}
+	}
+}
 
+func assertNotFoundBranches(t *testing.T, ctx context.Context, svc *admin.Service) {
+	t.Helper()
 	if grants, err := svc.ListGrants(ctx, "nobody", ""); err != nil || len(grants) != 0 {
 		t.Fatalf("ListGrants unknown user = %+v / %v", grants, err)
 	}
@@ -396,16 +431,10 @@ func TestAdminErrorBranches(t *testing.T) {
 	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "nobody"}); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("AddGrant unknown user = %v, want ErrNotFound", err)
 	}
-	statusRes, err := svc.PluginStatus(ctx, false, "")
-	if err != nil || statusRes.AllHealthy {
-		t.Fatalf("expected AllHealthy=false when plugin returns 500, got %+v / %v", statusRes, err)
-	}
-	pluginsCfg.Plugins[0].Enabled = false
-	if _, err := svc.DeprovisionPlugin(ctx, "private-src"); err != nil {
-		t.Fatalf("DeprovisionPlugin disabled plugin = %v", err)
-	}
+}
 
-	// Test SignalReloadWithFS invalid PID / missing pidfile / signal error.
+func assertSignalReloadErrors(t *testing.T) {
+	t.Helper()
 	if err := admin.SignalReloadWithFS(filepath.Join(t.TempDir(), "missing.pid"), t.TempDir(), func(int, syscall.Signal) error { return nil }); err == nil {
 		t.Fatal("expected error for missing pidfile")
 	}
@@ -416,25 +445,11 @@ func TestAdminErrorBranches(t *testing.T) {
 	if err := admin.SignalReloadWithFS(badPIDFile, t.TempDir(), func(int, syscall.Signal) error { return nil }); err == nil {
 		t.Fatal("expected error for invalid PID")
 	}
+}
 
-	// Test RevokeGrant when manifest declares userCleanup=false (no outbox job enqueued).
-	noCleanupSvc, _, _, _, _ := setupAdminTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/manifest" {
-			raw, err := json.Marshal(map[string]any{
-				"apiVersion": 1, "id": "private-src", "version": "0.1.0", "displayName": "NoClean",
-				"minCoreDocumentSchemaVersion": 1, "maxCoreDocumentSchemaVersion": 1, "requiresAuthenticatedUser": false,
-				"capabilities": map[string]any{"browse": true, "search": false, "localExtensions": []string{}, "userCleanup": false},
-			})
-			if err == nil {
-				w.Header().Set("Content-Type", "application/json")
-				if _, wErr := w.Write(raw); wErr != nil {
-					t.Errorf("write manifest: %v", wErr)
-				}
-			}
-			return
-		}
-		http.NotFound(w, r)
-	})
+func assertRevokeGrantNoCleanup(t *testing.T, ctx context.Context) {
+	t.Helper()
+	noCleanupSvc, _, _, _, _ := setupAdminTestEnv(t, staticManifestHandler(t, "NoClean", "0.1.0", false, false))
 	if _, err := noCleanupSvc.CreateUser(ctx, admin.CreateUserInput{Username: "uc", Password: "valid password 123"}); !errors.Is(err, apperr.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for short username, got %v", err)
 	}
@@ -453,27 +468,28 @@ func TestAdminErrorBranches(t *testing.T) {
 	}
 }
 
-func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
+func TestAdminErrorBranches(t *testing.T) {
 	ctx := context.Background()
-	svc, st, srv, _, _ := setupAdminTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/manifest" {
-			raw, err := json.Marshal(map[string]any{
-				"apiVersion": 1, "id": "private-src", "version": "0.2.0", "displayName": "Private",
-				"minCoreDocumentSchemaVersion": 1, "maxCoreDocumentSchemaVersion": 1, "requiresAuthenticatedUser": true,
-				"capabilities": map[string]any{"browse": true, "search": false, "localExtensions": []string{}, "userCleanup": false},
-			})
-			if err == nil {
-				w.Header().Set("Content-Type", "application/json")
-				if _, wErr := w.Write(raw); wErr != nil {
-					t.Errorf("write manifest: %v", wErr)
-				}
-			}
-			return
-		}
-		http.NotFound(w, r)
+	svc, _, _, pluginsCfg, _ := setupAdminTestEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
 	})
 
-	// Empty list slices must be non-nil so JSON marshals [] rather than null.
+	assertNotFoundBranches(t, ctx, svc)
+	statusRes, err := svc.PluginStatus(ctx, false, "")
+	if err != nil || statusRes.AllHealthy {
+		t.Fatalf("expected AllHealthy=false when plugin returns 500, got %+v / %v", statusRes, err)
+	}
+	pluginsCfg.Plugins[0].Enabled = false
+	if _, err := svc.DeprovisionPlugin(ctx, "private-src"); err != nil {
+		t.Fatalf("DeprovisionPlugin disabled plugin = %v", err)
+	}
+
+	assertSignalReloadErrors(t)
+	assertRevokeGrantNoCleanup(t, ctx)
+}
+
+func assertEmptyListSlices(t *testing.T, ctx context.Context, svc *admin.Service) {
+	t.Helper()
 	if users, err := svc.ListUsers(ctx); err != nil || users == nil || len(users) != 0 {
 		t.Fatalf("ListUsers empty = %#v / %v", users, err)
 	}
@@ -483,17 +499,13 @@ func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
 	if jobs, err := svc.ListCleanupOutbox(ctx); err != nil || jobs == nil || len(jobs) != 0 {
 		t.Fatalf("ListCleanupOutbox empty = %#v / %v", jobs, err)
 	}
+}
 
-	u, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: "carol", Role: store.RoleUser, Password: "correct horse battery staple"})
-	if err != nil {
-		t.Fatalf("CreateUser carol: %v", err)
-	}
-	now := time.Now().UTC()
-	if err := st.CreateSession(ctx, "sess-1", u.UserID, now, now.Add(time.Hour)); err != nil {
+func assertDisableRevokesSessionsOnCancel(t *testing.T, ctx context.Context, svc *admin.Service, st *sqlite.Store, userID string, now time.Time) {
+	t.Helper()
+	if err := st.CreateSession(ctx, "sess-1", userID, now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("CreateSession sess-1: %v", err)
 	}
-
-	// DisableUser must revoke sessions even if request ctx cancels right after SetUserStatus commits.
 	cancelSvcCtx, cancelDisable := context.WithCancel(ctx)
 	disValidator, err := contracts.NewValidator()
 	if err != nil {
@@ -521,25 +533,10 @@ func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
 	if _, err := st.GetSession(ctx, "sess-1", now); !errors.Is(err, apperr.ErrUnauthorized) {
 		t.Fatalf("re-enabling user must not resurrect sess-1, got %v", err)
 	}
+}
 
-	// ResetPassword must revoke active sessions.
-	if err := st.CreateSession(ctx, "sess-2", u.UserID, now, now.Add(time.Hour)); err != nil {
-		t.Fatalf("CreateSession sess-2: %v", err)
-	}
-	if _, err := svc.ResetPassword(ctx, "carol", "a brand new strong passphrase"); err != nil {
-		t.Fatalf("ResetPassword: %v", err)
-	}
-	if _, err := st.GetSession(ctx, "sess-2", now); !errors.Is(err, apperr.ErrUnauthorized) {
-		t.Fatalf("expected sess-2 revoked on ResetPassword, got %v", err)
-	}
-
-	// Grant note > MaxGrantNoteBytes must fail with ErrInvalidInput.
-	tooLongNote := string(bytes.Repeat([]byte("n"), config.MaxGrantNoteBytes+1))
-	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "carol", Note: tooLongNote}); !errors.Is(err, apperr.ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for long grant note, got %v", err)
-	}
-
-	// ReloadPlugins hook used cleanly for in-process single-read PluginStatus(refresh=true).
+func assertPluginStatusReloadAndCancel(t *testing.T, ctx context.Context, st *sqlite.Store, serverURL string) {
+	t.Helper()
 	var reloadCalls atomic.Int32
 	var allowLoad atomic.Bool
 	validator, err := contracts.NewValidator()
@@ -550,7 +547,7 @@ func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
 	manifests := pluginproxy.NewManifestCache(validator, logger)
 	singleReadCfg := config.PluginsConfig{
 		SchemaVersion: 1,
-		Plugins:       []config.PluginConfig{{ID: "private-src", Endpoint: srv.URL, Visibility: config.VisibilityAdminGated, Enabled: true}},
+		Plugins:       []config.PluginConfig{{ID: "private-src", Endpoint: serverURL, Visibility: config.VisibilityAdminGated, Enabled: true}},
 	}
 	svcReload := admin.NewService(admin.Dependencies{
 		Users:     st,
@@ -584,6 +581,43 @@ func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
 	if _, err := svcReload.PluginStatus(canceledCtx, false, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from PluginStatus, got %v", err)
 	}
+}
+
+func TestAdminSessionRevocationSliceNormalizationAndBounds(t *testing.T) {
+	ctx := context.Background()
+	svc, st, srv, _, _ := setupAdminTestEnv(t, staticManifestHandler(t, "Private", "0.2.0", true, false))
+
+	// Empty list slices must be non-nil so JSON marshals [] rather than null.
+	assertEmptyListSlices(t, ctx, svc)
+
+	u, err := svc.CreateUser(ctx, admin.CreateUserInput{Username: "carol", Role: store.RoleUser, Password: "correct horse battery staple"})
+	if err != nil {
+		t.Fatalf("CreateUser carol: %v", err)
+	}
+	now := time.Now().UTC()
+
+	// DisableUser must revoke sessions even if request ctx cancels right after SetUserStatus commits.
+	assertDisableRevokesSessionsOnCancel(t, ctx, svc, st, u.UserID, now)
+
+	// ResetPassword must revoke active sessions.
+	if err := st.CreateSession(ctx, "sess-2", u.UserID, now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession sess-2: %v", err)
+	}
+	if _, err := svc.ResetPassword(ctx, "carol", "a brand new strong passphrase"); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+	if _, err := st.GetSession(ctx, "sess-2", now); !errors.Is(err, apperr.ErrUnauthorized) {
+		t.Fatalf("expected sess-2 revoked on ResetPassword, got %v", err)
+	}
+
+	// Grant note > MaxGrantNoteBytes must fail with ErrInvalidInput.
+	tooLongNote := string(bytes.Repeat([]byte("n"), config.MaxGrantNoteBytes+1))
+	if err := svc.AddGrant(ctx, admin.AddGrantInput{PluginID: "private-src", Username: "carol", Note: tooLongNote}); !errors.Is(err, apperr.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for long grant note, got %v", err)
+	}
+
+	// ReloadPlugins hook used cleanly for in-process single-read PluginStatus(refresh=true).
+	assertPluginStatusReloadAndCancel(t, ctx, st, srv.URL)
 }
 
 func TestCleanupRunnerChunkCapAndBudgetTimeout(t *testing.T) {
@@ -700,6 +734,30 @@ func (c *cancelOnSetStatusUserStore) SetUserStatus(ctx context.Context, userID, 
 	return err
 }
 
+func assertCreateUserDuplicateEmailRollback(t *testing.T, ctx context.Context, svc *admin.Service, st *sqlite.Store) {
+	t.Helper()
+	carol, err := svc.CreateUser(ctx, admin.CreateUserInput{
+		Username: "carol",
+		Role:     store.RoleUser,
+		Password: "valid password 123",
+		Email:    "  Carol@Example.com ",
+	})
+	if err != nil || carol.Email != "carol@example.com" || carol.EmailVerifiedAt == nil {
+		t.Fatalf("CreateUser with email = (%+v, %v)", carol, err)
+	}
+	if _, err := svc.CreateUser(ctx, admin.CreateUserInput{
+		Username: "dave",
+		Role:     store.RoleUser,
+		Password: "valid password 123",
+		Email:    "carol@example.com",
+	}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("expected conflict on duplicate create email, got %v", err)
+	}
+	if _, err := st.GetUserByUsername(ctx, "dave"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("expected dave rolled back after duplicate email conflict, got %v", err)
+	}
+}
+
 func TestSetUserEmail(t *testing.T) {
 	ctx := context.Background()
 	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "setemail.db"))
@@ -744,24 +802,5 @@ func TestSetUserEmail(t *testing.T) {
 	}
 
 	// CreateUser with optional email sets it, and rolls back if email is already taken.
-	carol, err := svc.CreateUser(ctx, admin.CreateUserInput{
-		Username: "carol",
-		Role:     store.RoleUser,
-		Password: "valid password 123",
-		Email:    "  Carol@Example.com ",
-	})
-	if err != nil || carol.Email != "carol@example.com" || carol.EmailVerifiedAt == nil {
-		t.Fatalf("CreateUser with email = (%+v, %v)", carol, err)
-	}
-	if _, err := svc.CreateUser(ctx, admin.CreateUserInput{
-		Username: "dave",
-		Role:     store.RoleUser,
-		Password: "valid password 123",
-		Email:    "carol@example.com",
-	}); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("expected conflict on duplicate create email, got %v", err)
-	}
-	if _, err := st.GetUserByUsername(ctx, "dave"); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("expected dave rolled back after duplicate email conflict, got %v", err)
-	}
+	assertCreateUserDuplicateEmailRollback(t, ctx, svc, st)
 }
