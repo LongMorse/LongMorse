@@ -165,6 +165,7 @@ export class PlayerView {
   private renderedTimeline: UnitTimeline | null = null;
   private lastRenderedTimeline: UnitTimeline | null = null;
   private lastRenderedReveal = -2;
+  private textHidden = false;
   private lastPrevContextRuns: readonly TranscriptRun[] = [];
   private activePointerId: number | null = null;
   private scrubStartY: number | null = null;
@@ -501,6 +502,20 @@ export class PlayerView {
     }
   }
 
+  setTextHidden(hidden: boolean): void {
+    if (this.textHidden === hidden) {
+      return;
+    }
+    this.textHidden = hidden;
+    this.lastRenderedReveal = -2;
+    if (hidden) {
+      this.el.transcriptContent.textContent = "";
+      this.el.prevContextWrap.hidden = true;
+    } else {
+      this.el.prevContextWrap.hidden = this.lastPrevContextRuns.length === 0;
+    }
+  }
+
   setCarryoverContext(runs: readonly TranscriptRun[] | null): void {
     const normalized = runs ?? [];
     if (sameTranscriptRuns(normalized, this.lastPrevContextRuns)) {
@@ -526,7 +541,7 @@ export class PlayerView {
       }
     }
     this.el.prevContextText.replaceChildren(fragment);
-    this.el.prevContextWrap.hidden = false;
+    this.el.prevContextWrap.hidden = this.textHidden;
   }
 
   renderTimeline(timeline: UnitTimeline, state: PlaybackState): void {
@@ -539,6 +554,11 @@ export class PlayerView {
   }
 
   private renderRevealedTranscript(state: PlaybackState): void {
+    if (this.textHidden) {
+      this.lastRenderedReveal = -2;
+      this.el.transcriptContent.textContent = "";
+      return;
+    }
     const timeline = this.renderedTimeline ?? state.timeline;
     const maxReveal = Math.min(
       state.revealedThroughIndex,

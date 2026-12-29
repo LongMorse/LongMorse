@@ -1745,3 +1745,129 @@ test("Issue #29: Reload App preserves offline caches and SW registration when se
   assert.equal(res.reloadCount, 1);
   assert.equal(res.cachedHelpVersion, "1.2.3");
 });
+
+test("Issue #38: changing Text Display to never hides transcript, preserves nav and exposeWordBeforePlaying, and persists", async () => {
+  resetIdbFactory();
+  const restoreOnline = stubOnline(true);
+  try {
+    const doc1 = makeDoc(
+      "local-src",
+      "u1",
+      "First sentence here. Second sentence here.",
+      "Chapter 1",
+    );
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    await idb.saveDeviceSettings({
+      ...createDefaultDeviceSettings(),
+      activeThreadId: "t-hide",
+    });
+    const libWork: LibraryWorkRecord = {
+      pluginId: "local-src",
+      workId: "work-hide",
+      workTitle: "Hide Book",
+      workRef: "work-hide",
+      origin: "local",
+      acquisition: "download",
+      topBarNavDepth: 1,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const node: CatalogNodeRecord = {
+      pluginId: "local-src",
+      nodeId: "work-hide:u1",
+      workId: "work-hide",
+      workTitle: "Hide Book",
+      parentId: null,
+      kind: "unit",
+      title: "Chapter 1",
+      unitId: "u1",
+      pluginRef: "u1",
+      orderIndex: 0,
+      origin: "local",
+    };
+    await idb.stageDocument("imp-hide-1", doc1, "work-hide", "local");
+    await idb.promoteImportStaging("imp-hide-1", [node], libWork);
+    const thread = makeThread({
+      id: "t-hide",
+      pluginId: "local-src",
+      workId: "work-hide",
+      workTitle: "Hide Book",
+      pluginRef: "u1",
+      unitId: "u1",
+      tokenIndex: 0,
+      origin: "local",
+    });
+    thread.currentThread.exposeWordBeforePlaying = true;
+    thread.currentThread.hideText = false;
+    await idb.saveThread(thread);
+    idb.close();
+
+    const document = loadAppDom();
+    const http = new LongMorseHttpClient({
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me/bootstrap") {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              principal: null,
+              coreDocSchemaVersion: 1,
+              allowedPlugins: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    const app = new LongMorseApp(document, http);
+    await app.init();
+
+    const transcript = document.getElementById("transcript-content") as HTMLElement;
+    const navLabel = document.getElementById("location-label") as HTMLElement;
+    await waitForCondition(() => (transcript.textContent ?? "").length > 0);
+    assert.ok((navLabel.textContent ?? "").includes("Chapter 1"));
+
+    (document.getElementById("settings-btn") as HTMLButtonElement).click();
+    const select = document.getElementById("set-text-display") as HTMLSelectElement;
+    const selectOption = (value: string): void => {
+      let target: HTMLOptionElement | null = null;
+      for (const opt of [...select.options]) {
+        if (opt.value === value) {
+          target = opt;
+        } else {
+          opt.selected = false;
+        }
+      }
+      if (target) {
+        target.selected = true;
+      }
+      select.dispatchEvent(new document.defaultView!.Event("change"));
+    };
+
+    selectOption("never");
+    await waitForCondition(() => (transcript.textContent ?? "") === "");
+    assert.ok((navLabel.textContent ?? "").includes("Chapter 1"));
+
+    const delayRow = document.getElementById("set-expose-delay")?.closest(".setting-row") as HTMLElement;
+    const leadRow = document.getElementById("set-expose-lead")?.closest(".setting-row") as HTMLElement;
+    assert.equal(delayRow.hidden, true);
+    assert.equal(leadRow.hidden, true);
+
+    const dbCheck = await openLongMorseDB();
+    const idbCheck = new LongMorseIDB(dbCheck);
+    const saved = await idbCheck.getThread("t-hide");
+    const devCheck = await idbCheck.getDeviceSettings();
+    idbCheck.close();
+    assert.equal(saved?.currentThread.hideText, true);
+    assert.equal(saved?.currentThread.exposeWordBeforePlaying, true);
+    assert.equal(devCheck?.defaultThreadPrefs.hideText, true);
+
+    selectOption("before");
+    await waitForCondition(() => (transcript.textContent ?? "").length > 0);
+    assert.equal(delayRow.hidden, false);
+    assert.equal(leadRow.hidden, false);
+  } finally {
+    restoreOnline();
+  }
+});

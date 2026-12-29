@@ -24,6 +24,7 @@ const THREAD_PREF_SCALAR_KEYS = [
   "effectiveWpm",
   "additionalWordSpaceMs",
   "exposeWordBeforePlaying",
+  "hideText",
   "wordExposeDelayMs",
   "wordExposeLeadMs",
   "autoAdvance",

@@ -2126,6 +2126,9 @@ export class LongMorseApp {
         (hasLoadedDoc && this.getAlignedEditionsForActive().length >= 2),
       canOpenThreads: this.threads.length > 0,
     });
+    this.playerView.setTextHidden(
+      active?.hideText ?? this.deviceSettings.defaultThreadPrefs.hideText,
+    );
     this.playerView.setCarryoverContext(this.carryoverContext);
     const activeUndo =
       this.playback.undoState !== null &&
@@ -2808,6 +2811,7 @@ export class LongMorseApp {
       effectiveWpm: seed.effectiveWpm,
       additionalWordSpaceMs: seed.additionalWordSpaceMs,
       exposeWordBeforePlaying: seed.exposeWordBeforePlaying,
+      hideText: seed.hideText,
       wordExposeDelayMs: seed.wordExposeDelayMs,
       wordExposeLeadMs: seed.wordExposeLeadMs,
       autoAdvance: seed.autoAdvance,
@@ -2878,6 +2882,7 @@ export class LongMorseApp {
       ...(patch.exposeWordBeforePlaying !== undefined
         ? { exposeWordBeforePlaying: patch.exposeWordBeforePlaying }
         : {}),
+      ...(patch.hideText !== undefined ? { hideText: patch.hideText } : {}),
       ...(patch.wordExposeDelayMs !== undefined
         ? { wordExposeDelayMs: patch.wordExposeDelayMs }
         : {}),
@@ -2940,6 +2945,12 @@ export class LongMorseApp {
         this.playback,
         patch.exposeWordBeforePlaying,
       );
+    }
+    if (patch.hideText !== undefined) {
+      this.playerView.setTextHidden(patch.hideText);
+      if (this.timeline) {
+        this.playerView.renderTimeline(this.timeline, this.playback);
+      }
     }
     if (patch.language !== undefined) {
       this.applyLocale(patch.language);

@@ -459,6 +459,7 @@ export interface ThreadPreferenceDefaults {
   effectiveWpm: number;
   additionalWordSpaceMs: number;
   exposeWordBeforePlaying: boolean;
+  hideText: boolean;
   wordExposeDelayMs: number;
   wordExposeLeadMs: number;
   autoAdvance: boolean;
@@ -513,6 +514,7 @@ export interface ListeningThread {
   effectiveWpm: number;
   additionalWordSpaceMs: number;
   exposeWordBeforePlaying: boolean;
+  hideText: boolean;
   wordExposeDelayMs: number;
   wordExposeLeadMs: number;
   autoAdvance: boolean;

@@ -1128,3 +1128,73 @@ test("Issue #39: Omit Punctuation modal configures omitted keys without Morse pa
   assert.equal(saved.includes("/"), false);
   assert.equal(saved.includes(";"), true);
 });
+
+test("Issue #38: Text Display select switches after/before/never and hides inapplicable sliders", () => {
+  const { document, controller, threadPatches } = createControllerHarness();
+  const baseDevice = createDefaultDeviceSettings("", "en");
+  const baseSynced = createDefaultSyncedSettings();
+  const baseThread = createDefaultListeningThread({
+    id: "t-display",
+    name: "Display Test",
+    pluginId: "text",
+    workId: "w1",
+    workTitle: "Work 1",
+    pluginRef: "ref1",
+    unitId: "u1",
+    language: "en",
+  });
+
+  const renderMode = (exposeWordBeforePlaying: boolean, hideText: boolean): void => {
+    controller.open(
+      {
+        device: baseDevice,
+        synced: baseSynced,
+        thread: { ...baseThread, exposeWordBeforePlaying, hideText },
+        activePlugin: null,
+        swStatusLabel: "Active",
+      },
+      "text",
+    );
+  };
+
+  renderMode(false, false);
+  const select = document.getElementById("set-text-display") as HTMLSelectElement;
+  const delayRow = document.getElementById("set-expose-delay")?.closest(".setting-row") as HTMLElement;
+  const leadRow = document.getElementById("set-expose-lead")?.closest(".setting-row") as HTMLElement;
+  assert.equal(select.value, "after");
+  assert.equal(delayRow.hidden, false);
+  assert.equal(leadRow.hidden, true);
+
+  const selectOption = (el: HTMLSelectElement, value: string): void => {
+    let target: HTMLOptionElement | null = null;
+    for (const opt of [...el.options]) {
+      if (opt.value === value) {
+        target = opt;
+      } else {
+        opt.selected = false;
+      }
+    }
+    if (target) {
+      target.selected = true;
+    }
+    el.dispatchEvent(new document.defaultView!.Event("change"));
+  };
+
+  // Switch to before
+  selectOption(select, "before");
+  assert.deepEqual(threadPatches.at(-1), { hideText: false, exposeWordBeforePlaying: true });
+  renderMode(true, false);
+  assert.equal(delayRow.hidden, false);
+  assert.equal(leadRow.hidden, false);
+
+  // Switch to never (preserves exposeWordBeforePlaying by patching only hideText)
+  selectOption(select, "never");
+  assert.deepEqual(threadPatches.at(-1), { hideText: true });
+  renderMode(true, true);
+  assert.equal(delayRow.hidden, true);
+  assert.equal(leadRow.hidden, true);
+
+  // Switch back to after
+  selectOption(select, "after");
+  assert.deepEqual(threadPatches.at(-1), { hideText: false, exposeWordBeforePlaying: false });
+});
