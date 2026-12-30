@@ -227,7 +227,49 @@
           </table>
         </div>
       </section>
+
+      <section id="section-honeypot" class="card-item" aria-labelledby="heading-honeypot">
+        <div class="card-item-row">
+          <h2 id="heading-honeypot" class="admin-section-heading">Honeypot Blocks</h2>
+          <button id="open-honeypot-modal-btn" type="button" class="secondary-btn">Manage Honeypot Blocks</button>
+        </div>
+        <p class="field-help">Blocked IPs are loaded on demand when you open the modal.</p>
+      </section>
     </main>
+
+    <div id="honeypot-modal-backdrop" class="admin-modal-backdrop" hidden>
+      <div
+        id="honeypot-modal"
+        class="admin-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="honeypot-modal-title"
+        tabindex="-1"
+      >
+        <div class="card-item-row">
+          <h2 id="honeypot-modal-title" class="admin-section-heading">Honeypot Blocks</h2>
+          <button id="honeypot-modal-close-btn" type="button" class="secondary-btn">Close</button>
+        </div>
+        <p id="honeypot-modal-error" class="field-error" hidden></p>
+        <div class="admin-modal-actions">
+          <button id="honeypot-refresh-btn" type="button" class="secondary-btn">Refresh</button>
+          <button id="honeypot-clear-all-btn" type="button" class="admin-danger-btn">Clear All</button>
+        </div>
+        <p id="honeypot-empty-note" class="field-help" hidden>No blocked IPs.</p>
+        <div class="admin-table-wrap">
+          <table id="honeypot-table" class="admin-table" hidden>
+            <thead>
+              <tr>
+                <th scope="col">IP Address</th>
+                <th scope="col">Expires At</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="honeypot-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
 
     <script type="module" src="/admin/admin.js"></script>
   </body>

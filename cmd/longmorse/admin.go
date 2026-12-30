@@ -51,11 +51,13 @@ var cliAdminOps = map[[2]string]admin.OperationName{
 	{"plugin", "deprovision"}:  admin.OpDeprovisionPlugin,
 	{"cleanup", "list"}:        admin.OpListCleanupOutbox,
 	{"cleanup", "flush"}:       admin.OpFlushCleanupOutbox,
+	{"honeypot", "list"}:       admin.OpListHoneypotBlocks,
+	{"honeypot", "clear"}:      admin.OpClearHoneypotBlocks,
 }
 
 func runAdmin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 2 {
-		_, _ = fmt.Fprintln(stderr, "usage: longmorse admin <user|grant|plugin|cleanup> <subcommand> [args...]") //nolint:errcheck // CLI stderr
+		_, _ = fmt.Fprintln(stderr, "usage: longmorse admin <user|grant|plugin|cleanup|honeypot> <subcommand> [args...]") //nolint:errcheck // CLI stderr
 		return exitUsage
 	}
 
@@ -76,7 +78,7 @@ func runAdmin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func printUnknownAdminCommand(stderr io.Writer, group, sub string) {
 	switch group {
-	case "user", "grant", "plugin", "cleanup":
+	case "user", "grant", "plugin", "cleanup", "honeypot":
 		_, _ = fmt.Fprintf(stderr, "unknown admin %s subcommand %q\n", group, sub) //nolint:errcheck // CLI stderr
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown admin group %q\n", group) //nolint:errcheck // CLI stderr
@@ -93,6 +95,8 @@ func dispatchAdminOp(op admin.OperationName, args []string, cfg config.ServerCon
 		return runAdminPlugin(args, cfg, stdin, stdout, stderr)
 	case admin.OpListCleanupOutbox, admin.OpFlushCleanupOutbox:
 		return runAdminCleanup(args, cfg, stdout, stderr)
+	case admin.OpListHoneypotBlocks, admin.OpClearHoneypotBlocks:
+		return runAdminHoneypot(args, cfg, stdout, stderr)
 	default:
 		return exitUsage
 	}
@@ -123,6 +127,7 @@ func openAdminService(ctx context.Context, common *adminCommonFlags, stderr io.W
 		Sessions:  st,
 		Grants:    st,
 		Outbox:    st,
+		Honeypot:  st,
 		Hasher:    auth.NewPasswordHasher(),
 		Manifests: manifests,
 		Logger:    logger,
@@ -379,6 +384,43 @@ func runAdminCleanup(args []string, base config.ServerConfig, stdout, stderr io.
 		return printResultOrErr(stdout, stderr, stats, err)
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown admin cleanup subcommand %q\n", sub) //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+}
+
+func runAdminHoneypot(args []string, base config.ServerConfig, stdout, stderr io.Writer) int {
+	sub := args[0]
+	fsFlags := flag.NewFlagSet("admin honeypot "+sub, flag.ContinueOnError)
+	fsFlags.SetOutput(stderr)
+	common := bindCommonFlags(fsFlags, base)
+	var ip string
+	if sub == "clear" {
+		fsFlags.StringVar(&ip, "ip", "", "Specific IP address to unblock (omit to clear all)")
+	}
+	if err := fsFlags.Parse(args[1:]); err != nil {
+		return exitUsage
+	}
+
+	ctx := context.Background()
+	svc, cleanup, code := openAdminService(ctx, common, stderr)
+	if code != exitOK {
+		return code
+	}
+	defer cleanup()
+
+	switch sub {
+	case "list":
+		blocks, err := svc.ListHoneypotBlocks(ctx)
+		return printResultOrErr(stdout, stderr, blocks, err)
+	case "clear":
+		deleted, err := svc.ClearHoneypotBlocks(ctx, ip)
+		code := printResultOrErr(stdout, stderr, map[string]int64{"deleted": deleted}, err)
+		if code == exitOK {
+			_, _ = fmt.Fprintln(stderr, "note: restart longmorse serve to clear matching entries from the running server's in-memory cache immediately") //nolint:errcheck // CLI stderr
+		}
+		return code
+	default:
+		_, _ = fmt.Fprintf(stderr, "unknown admin honeypot subcommand %q\n", sub) //nolint:errcheck // CLI stderr
 		return exitUsage
 	}
 }

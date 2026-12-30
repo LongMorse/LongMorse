@@ -3,6 +3,7 @@ import {
   AdminApiError,
   type AdminCleanupJob,
   type AdminCleanupStats,
+  type AdminHoneypotBlock,
   type AdminPluginConfig,
   type AdminPluginGrant,
   type AdminPluginListResult,
@@ -1084,6 +1085,117 @@ export async function mountAdminApp(
         await refreshCleanup();
       } catch (err) {
         setSectionError(cleanupErrEl, err);
+      }
+    })();
+  });
+
+  // Lazy-loaded Honeypot Blocks modal: never fetched during loadAll().
+  const openHoneypotBtn = byId<HTMLButtonElement>(doc, "open-honeypot-modal-btn");
+  const honeypotBackdrop = byId<HTMLElement>(doc, "honeypot-modal-backdrop");
+  const honeypotModal = byId<HTMLElement>(doc, "honeypot-modal");
+  const honeypotCloseBtn = byId<HTMLButtonElement>(doc, "honeypot-modal-close-btn");
+  const honeypotRefreshBtn = byId<HTMLButtonElement>(doc, "honeypot-refresh-btn");
+  const honeypotClearAllBtn = byId<HTMLButtonElement>(doc, "honeypot-clear-all-btn");
+  const honeypotErrEl = byId<HTMLElement>(doc, "honeypot-modal-error");
+  const honeypotEmptyNote = byId<HTMLElement>(doc, "honeypot-empty-note");
+  const honeypotTable = byId<HTMLElement>(doc, "honeypot-table");
+  const honeypotTbody = byId<HTMLElement>(doc, "honeypot-tbody");
+
+  function renderHoneypotBlocks(blocks: AdminHoneypotBlock[]): void {
+    clearChildren(honeypotTbody);
+    if (blocks.length === 0) {
+      honeypotEmptyNote.hidden = false;
+      honeypotTable.hidden = true;
+      return;
+    }
+    honeypotEmptyNote.hidden = true;
+    honeypotTable.hidden = false;
+    for (const blk of blocks) {
+      const tr = doc.createElement("tr");
+      const ipTd = doc.createElement("td");
+      ipTd.textContent = blk.ip;
+      const expTd = doc.createElement("td");
+      expTd.textContent = blk.expiresAt;
+      const actTd = doc.createElement("td");
+      const unblockBtn = doc.createElement("button");
+      unblockBtn.type = "button";
+      unblockBtn.className = "secondary-btn";
+      unblockBtn.textContent = "Unblock";
+      unblockBtn.addEventListener("click", () => {
+        void (async () => {
+          setSectionError(honeypotErrEl, null);
+          try {
+            await api.clearHoneypotBlocks(blk.ip);
+            setStatus(`Unblocked IP "${blk.ip}".`);
+            await refreshHoneypot();
+          } catch (err) {
+            setSectionError(honeypotErrEl, err);
+          }
+        })();
+      });
+      actTd.appendChild(unblockBtn);
+      tr.append(ipTd, expTd, actTd);
+      honeypotTbody.appendChild(tr);
+    }
+  }
+
+  async function refreshHoneypot(): Promise<void> {
+    const blocks = await api.listHoneypotBlocks();
+    renderHoneypotBlocks(blocks);
+  }
+
+  function closeHoneypotModal(): void {
+    honeypotBackdrop.hidden = true;
+    openHoneypotBtn.focus();
+  }
+
+  openHoneypotBtn.addEventListener("click", () => {
+    setSectionError(honeypotErrEl, null);
+    honeypotBackdrop.hidden = false;
+    honeypotModal.focus();
+    void (async () => {
+      try {
+        await refreshHoneypot();
+      } catch (err) {
+        setSectionError(honeypotErrEl, err);
+      }
+    })();
+  });
+
+  honeypotCloseBtn.addEventListener("click", closeHoneypotModal);
+  honeypotBackdrop.addEventListener("click", (ev) => {
+    if (ev.target === honeypotBackdrop) {
+      closeHoneypotModal();
+    }
+  });
+  doc.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !honeypotBackdrop.hidden) {
+      ev.preventDefault();
+      closeHoneypotModal();
+    }
+  });
+
+  honeypotRefreshBtn.addEventListener("click", () => {
+    void (async () => {
+      setSectionError(honeypotErrEl, null);
+      try {
+        await refreshHoneypot();
+        setStatus("Refreshed honeypot blocks.");
+      } catch (err) {
+        setSectionError(honeypotErrEl, err);
+      }
+    })();
+  });
+
+  honeypotClearAllBtn.addEventListener("click", () => {
+    void (async () => {
+      setSectionError(honeypotErrEl, null);
+      try {
+        const res = await api.clearHoneypotBlocks();
+        setStatus(`Cleared ${res.deleted} honeypot block(s).`);
+        await refreshHoneypot();
+      } catch (err) {
+        setSectionError(honeypotErrEl, err);
       }
     })();
   });

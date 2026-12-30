@@ -269,8 +269,9 @@ func TestMigrateV1ToV2PreservesExistingUsersAndIsIdempotent(t *testing.T) {
 	if err := st.DB().QueryRowContext(ctx, `SELECT MAX(version), COUNT(1) FROM schema_migrations`).Scan(&maxVer, &count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if maxVer != 2 || count != 2 {
-		t.Fatalf("schema_migrations max=%d count=%d, want 2/2", maxVer, count)
+	wantVer := len(sqlite.Migrations())
+	if maxVer != wantVer || count != wantVer {
+		t.Fatalf("schema_migrations max=%d count=%d, want %d/%d", maxVer, count, wantVer, wantVer)
 	}
 
 	// 3. Pre-existing users remain readable with empty Email, nil EmailVerifiedAt, and preserved password hash.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/LongMorse/LongMorse/internal/admin"
+	"github.com/LongMorse/LongMorse/internal/httpapi"
+	"github.com/LongMorse/LongMorse/internal/obs"
+	"github.com/LongMorse/LongMorse/internal/store/sqlite"
 )
 
 func mustWriteBytes(t *testing.T, w http.ResponseWriter, b []byte) {
@@ -152,5 +159,117 @@ func TestInitAlertsLoggerFailSafe(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"alerts_config_invalid"`) {
 		t.Fatalf("expected alerts_config_invalid error log, got: %s", out.String())
+	}
+}
+
+func TestCLIMainHoneypotListAndClear(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "longmorse.db")
+	st, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	expires := time.Now().UTC().Add(24 * time.Hour)
+	if err := st.UpsertHoneypotBlock(ctx, "198.51.100.1", expires); err != nil {
+		t.Fatalf("UpsertHoneypotBlock 1: %v", err)
+	}
+	if err := st.UpsertHoneypotBlock(ctx, "198.51.100.2", expires); err != nil {
+		t.Fatalf("UpsertHoneypotBlock 2: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	code, outStr, errStr := runCLI([]string{"admin", "honeypot", "list", "--db", dbPath}, "")
+	if code != exitOK || !strings.Contains(outStr, "198.51.100.1") || !strings.Contains(outStr, "198.51.100.2") {
+		t.Fatalf("honeypot list code=%d out=%s err=%s", code, outStr, errStr)
+	}
+
+	code, outStr, errStr = runCLI([]string{"admin", "honeypot", "clear", "--db", dbPath, "--ip", "198.51.100.1"}, "")
+	if code != exitOK || !strings.Contains(outStr, `"deleted": 1`) || !strings.Contains(errStr, "restart longmorse serve") {
+		t.Fatalf("honeypot clear single code=%d out=%s err=%s", code, outStr, errStr)
+	}
+
+	code, outStr, errStr = runCLI([]string{"admin", "honeypot", "list", "--db", dbPath}, "")
+	if code != exitOK || strings.Contains(outStr, "198.51.100.1") || !strings.Contains(outStr, "198.51.100.2") {
+		t.Fatalf("honeypot list after single clear code=%d out=%s err=%s", code, outStr, errStr)
+	}
+
+	code, outStr, errStr = runCLI([]string{"admin", "honeypot", "clear", "--db", dbPath}, "")
+	if code != exitOK || !strings.Contains(outStr, `"deleted": 1`) || !strings.Contains(errStr, "restart longmorse serve") {
+		t.Fatalf("honeypot clear all code=%d out=%s err=%s", code, outStr, errStr)
+	}
+
+	code, outStr, errStr = runCLI([]string{"admin", "honeypot", "list", "--db", dbPath}, "")
+	if code != exitOK || strings.TrimSpace(outStr) != "[]" {
+		t.Fatalf("honeypot list after clear all code=%d out=%s err=%s", code, outStr, errStr)
+	}
+}
+
+func TestRunMaintenanceTickSweepsHoneypotBlocks(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "longmorse.db")
+	st, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	var logBuf bytes.Buffer
+	logger := obs.NewLogger(&logBuf)
+	cleanup := admin.NewCleanupRunner(st, logger).WithClock(func() time.Time { return now })
+	apiSrv := httpapi.NewServer(httpapi.Options{
+		HoneypotPath: "/trap.txt",
+		Honeypot:     st,
+		Logger:       logger,
+		Clock:        func() time.Time { return now },
+	})
+	handler := apiSrv.Handler()
+
+	// Trigger a honeypot block for attacker; confirm blocked in both memory and SQLite.
+	req := httptest.NewRequest(http.MethodGet, "/trap.txt", nil)
+	req.RemoteAddr = "203.0.113.42:5555"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("GET /trap.txt = %d, want 500", rec.Code)
+	}
+
+	// Add an already-expired block alongside an active block directly in SQLite.
+	if err := st.UpsertHoneypotBlock(ctx, "203.0.113.43", now.Add(10*24*time.Hour)); err != nil {
+		t.Fatalf("UpsertHoneypotBlock active: %v", err)
+	}
+
+	// Advance mocked clock past 7 days (attacker expired, .43 still active) and tick.
+	now = now.Add(7*24*time.Hour + time.Minute)
+	runMaintenanceTickAt(ctx, st, cleanup, apiSrv, logger, now)
+
+	// SQLite retains only the unexpired entry.
+	active, err := st.ListActiveHoneypotBlocks(ctx, now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("ListActiveHoneypotBlocks: %v", err)
+	}
+	if len(active) != 1 || active[0].IP != "203.0.113.43" {
+		t.Fatalf("expected only 203.0.113.43 after maintenance sweep, got %+v", active)
+	}
+
+	// In-memory cache evicted attacker so /healthz returns 200.
+	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	healthReq.RemoteAddr = "203.0.113.42:5556"
+	healthRec := httptest.NewRecorder()
+	handler.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("attacker GET /healthz after maintenance tick = %d, want 200", healthRec.Code)
 	}
 }

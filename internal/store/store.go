@@ -188,3 +188,18 @@ type RegistrationStore interface {
 	ConsumePasswordResetToken(ctx context.Context, tokenHash string, newHash PasswordHash, now time.Time) (User, error)
 	SweepPendingAndTokens(ctx context.Context, now, usedTokenCutoff time.Time) (usersDeleted, tokensDeleted int64, err error)
 }
+
+// HoneypotBlock records a single blocked client IP and its expiry timestamp.
+type HoneypotBlock struct {
+	IP        string    `json:"ip"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// HoneypotStore persists IP blocks triggered by accessing LONGMORSE_HONEYPOT_PATH.
+type HoneypotStore interface {
+	ListActiveHoneypotBlocks(ctx context.Context, now time.Time) ([]HoneypotBlock, error)
+	UpsertHoneypotBlock(ctx context.Context, ip string, expiresAt time.Time) error
+	DeleteHoneypotBlock(ctx context.Context, ip string) error
+	ClearHoneypotBlocks(ctx context.Context) (int64, error)
+	SweepExpiredHoneypotBlocks(ctx context.Context, now time.Time) (int64, error)
+}

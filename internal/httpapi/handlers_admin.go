@@ -43,6 +43,8 @@ func (s *Server) adminAPIRoutes() []adminRoute {
 		{pattern: "POST /admin/api/plugins/status/refresh", op: admin.OpPluginStatus, handler: s.handleAdminPluginStatusRefresh},
 		{pattern: "GET /admin/api/cleanup", op: admin.OpListCleanupOutbox, handler: s.handleAdminListCleanup},
 		{pattern: "POST /admin/api/cleanup/flush", op: admin.OpFlushCleanupOutbox, handler: s.handleAdminFlushCleanup},
+		{pattern: "GET /admin/api/honeypot", op: admin.OpListHoneypotBlocks, handler: s.handleAdminListHoneypot},
+		{pattern: "POST /admin/api/honeypot/clear", op: admin.OpClearHoneypotBlocks, handler: s.handleAdminClearHoneypot},
 	}
 }
 
@@ -397,6 +399,40 @@ func (s *Server) handleAdminFlushCleanup(w http.ResponseWriter, r *http.Request)
 	}
 	s.auditAdminAction(r, admin.OpFlushCleanupOutbox, principal, "claimed", stats.Claimed, "succeeded", stats.Succeeded, "failed", stats.Failed, "orphaned", stats.Orphaned)
 	return writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleAdminListHoneypot(w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.prepareAdminRead(w, r); err != nil {
+		return err
+	}
+	blocks, err := s.admin.ListHoneypotBlocks(r.Context())
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, map[string]any{"blocks": blocks})
+}
+
+func (s *Server) handleAdminClearHoneypot(w http.ResponseWriter, r *http.Request) error {
+	principal, err := s.prepareAdminMutate(w, r, false, false)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		IP string `json:"ip"`
+	}
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, config.MaxAdminBodyBytes, &req); err != nil {
+			return err
+		}
+	}
+	targetIP := strings.TrimSpace(req.IP)
+	deleted, err := s.admin.ClearHoneypotBlocks(r.Context(), targetIP)
+	if err != nil {
+		return err
+	}
+	s.EvictHoneypotBlock(targetIP)
+	s.auditAdminAction(r, admin.OpClearHoneypotBlocks, principal, "ip", targetIP, "deleted", deleted)
+	return writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
 func (s *Server) handleAdminRedirect(w http.ResponseWriter, r *http.Request) error {

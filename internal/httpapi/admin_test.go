@@ -85,6 +85,7 @@ func newAdminHTTPHarness(t *testing.T, pluginHandler http.HandlerFunc) *adminHTT
 		Sessions:  st,
 		Grants:    st,
 		Outbox:    st,
+		Honeypot:  st,
 		Hasher:    hasher,
 		Manifests: manifests,
 		Logger:    logger,

@@ -242,3 +242,44 @@ func TestRegistrationConfigAndSecretRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestHoneypotPathValidation(t *testing.T) {
+	valid := []string{"", "/trap.txt", "/secret/do-not-read.html"}
+	for _, v := range valid {
+		cfg := config.DefaultServerConfig()
+		err := config.ApplyEnv(&cfg, func(k string) (string, bool) {
+			if k == config.EnvHoneypotPath {
+				return v, true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("expected valid honeypot path %q, got error: %v", v, err)
+		}
+		if cfg.HoneypotPath != v {
+			t.Fatalf("got HoneypotPath=%q, want %q", cfg.HoneypotPath, v)
+		}
+	}
+
+	invalid := []string{
+		"trap.txt",    // missing leading slash
+		"/",           // root path cannot be a honeypot
+		"/bad path",   // contains whitespace
+		"/bad?q=1",    // contains query string delimiter
+		"/bad#frag",   // contains URL fragment delimiter
+		"/bad\\path",  // contains backslash
+		"/foo/../bar", // contains parent-directory traversal
+	}
+	for _, v := range invalid {
+		cfg := config.DefaultServerConfig()
+		err := config.ApplyEnv(&cfg, func(k string) (string, bool) {
+			if k == config.EnvHoneypotPath {
+				return v, true
+			}
+			return "", false
+		})
+		if err == nil {
+			t.Errorf("expected error for invalid honeypot path %q", v)
+		}
+	}
+}

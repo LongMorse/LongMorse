@@ -26,6 +26,7 @@ var (
 	_ store.GrantStore         = (*Store)(nil)
 	_ store.SyncStore          = (*Store)(nil)
 	_ store.CleanupOutboxStore = (*Store)(nil)
+	_ store.HoneypotStore      = (*Store)(nil)
 )
 
 // Store implements LongMorse's storage interfaces over SQLite.

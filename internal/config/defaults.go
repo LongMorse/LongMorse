@@ -39,6 +39,7 @@ const (
 	EnvSMTPUser            = "LONGMORSE_SMTP_USER"
 	EnvSMTPPassword        = "LONGMORSE_SMTP_PASSWORD"
 	EnvAlertsFile          = "LONGMORSE_ALERTS_FILE"
+	EnvHoneypotPath        = "LONGMORSE_HONEYPOT_PATH"
 )
 
 // Schema and identifier validation constants.
@@ -169,6 +170,7 @@ type ServerConfig struct {
 	SMTPUser            string
 	SMTPPassword        secret.String
 	AlertsFile          string
+	HoneypotPath        string
 }
 
 // DefaultServerConfig returns compiled-in default configuration values.
@@ -195,6 +197,10 @@ func ApplyEnv(cfg *ServerConfig, lookup func(string) (string, bool)) error {
 	applyStringEnv(lookup, EnvSMTPHost, true, &cfg.SMTPHost)
 	applyStringEnv(lookup, EnvSMTPUser, false, &cfg.SMTPUser)
 	applyStringEnv(lookup, EnvAlertsFile, false, &cfg.AlertsFile)
+	applyStringEnv(lookup, EnvHoneypotPath, false, &cfg.HoneypotPath)
+	if err := validateHoneypotPath(cfg.HoneypotPath); err != nil {
+		return fmt.Errorf("%s: %w", EnvHoneypotPath, err)
+	}
 	if v, ok := lookup(EnvSMTPPassword); ok {
 		cfg.SMTPPassword = secret.New(v)
 	}
@@ -281,6 +287,22 @@ func ValidateRegistrationConfig(cfg ServerConfig) error {
 	hasPass := !cfg.SMTPPassword.IsZero()
 	if hasUser != hasPass {
 		return fmt.Errorf("%s and %s must both be set when using SMTP authentication", EnvSMTPUser, EnvSMTPPassword)
+	}
+	return nil
+}
+
+func validateHoneypotPath(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if !strings.HasPrefix(raw, "/") || raw == "/" {
+		return fmt.Errorf("must start with '/' and not be root")
+	}
+	if strings.ContainsAny(raw, " \t\r\n\\?#") {
+		return fmt.Errorf("must not contain whitespace, backslashes, query, or fragment")
+	}
+	if strings.Contains(raw, "..") {
+		return fmt.Errorf("must not contain '..'")
 	}
 	return nil
 }

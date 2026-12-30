@@ -39,9 +39,11 @@ type Options struct {
 	Grants              store.GrantStore
 	Sync                store.SyncStore
 	Registration        store.RegistrationStore
+	Honeypot            store.HoneypotStore
 	Mailer              mail.Sender
 	RegistrationEnabled bool
 	PublicOrigin        string
+	HoneypotPath        string
 	Hasher              *auth.PasswordHasher
 	UnauthHasher        *auth.PasswordHasher
 	Manifests           *pluginproxy.ManifestCache
@@ -63,9 +65,12 @@ type Server struct {
 	grants              store.GrantStore
 	syncStore           store.SyncStore
 	registration        store.RegistrationStore
+	honeypotStore       store.HoneypotStore
 	mailer              mail.Sender
 	registrationEnabled bool
 	publicOrigin        string
+	honeypotPath        string
+	honeypot            *honeypotBlocklist
 	hasher              *auth.PasswordHasher
 	unauthHasher        *auth.PasswordHasher
 	sessionMgr          *auth.SessionManager
@@ -129,9 +134,12 @@ func NewServer(opts Options) *Server {
 		grants:               opts.Grants,
 		syncStore:            opts.Sync,
 		registration:         opts.Registration,
+		honeypotStore:        opts.Honeypot,
 		mailer:               opts.Mailer,
 		registrationEnabled:  opts.RegistrationEnabled,
 		publicOrigin:         opts.PublicOrigin,
+		honeypotPath:         opts.HoneypotPath,
+		honeypot:             newHoneypotBlocklist(clock),
 		hasher:               opts.Hasher,
 		unauthHasher:         unauthHasher,
 		sessionMgr:           auth.NewSessionManager(opts.Sessions, opts.InsecureDevCookies).WithClock(clock),
@@ -198,12 +206,44 @@ func (s *Server) Handler() http.Handler {
 		ctx := obs.WithRequestID(r.Context(), reqID)
 		w.Header().Set("X-Request-ID", reqID)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if s.handleHoneypotGate(w, r, reqID) {
+			return
+		}
 		if isAdminHTTPPath(r.URL) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Add("Vary", "Cookie")
 		}
 		s.mux.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *Server) handleHoneypotGate(w http.ResponseWriter, r *http.Request, reqID string) bool {
+	if s.honeypotPath == "" || s.honeypot == nil {
+		return false
+	}
+	clientIP := auth.ClientIP(r, s.trustedProxies)
+	if s.honeypot.isBlocked(clientIP) {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return true
+	}
+	if matchesHoneypotPath(r.URL, s.honeypotPath) {
+		s.recordHoneypotHit(r, clientIP, reqID)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return true
+	}
+	return false
+}
+
+func (s *Server) recordHoneypotHit(r *http.Request, clientIP, reqID string) {
+	expiresAt := s.honeypot.block(clientIP)
+	if s.honeypotStore != nil && !expiresAt.IsZero() {
+		if err := s.honeypotStore.UpsertHoneypotBlock(r.Context(), clientIP, expiresAt.UTC()); err != nil && s.logger != nil {
+			s.logger.Warn("honeypot_persist_failed", "requestId", reqID, "clientIp", clientIP, "error", err.Error())
+		}
+	}
+	if s.logger != nil {
+		s.logger.Warn("honeypot_triggered", "requestId", reqID, "clientIp", clientIP, "method", r.Method, "path", r.URL.Path)
+	}
 }
 
 func isAdminHTTPPath(u *url.URL) bool {
@@ -220,6 +260,8 @@ func isAdminHTTPPath(u *url.URL) bool {
 
 func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /healthz", s.adapt(s.handleHealthz))
+	s.mux.Handle("GET /robots.txt", s.adapt(s.handleRobotsTxt))
+	s.mux.Handle("GET /llms.txt", s.adapt(s.handleLLMsTxt))
 	s.mux.Handle("POST /auth/login", s.adapt(s.handleLogin))
 	s.mux.Handle("POST /auth/logout", s.adapt(s.handleLogout))
 	s.mux.Handle("POST /auth/password", s.adapt(s.handleChangePassword))

@@ -140,9 +140,11 @@ func serveLoop(
 		Grants:              st,
 		Sync:                st,
 		Registration:        st,
+		Honeypot:            st,
 		Mailer:              mailer,
 		RegistrationEnabled: cfg.RegistrationEnabled,
 		PublicOrigin:        cfg.PublicOrigin,
+		HoneypotPath:        cfg.HoneypotPath,
 		Hasher:              hasher,
 		Manifests:           manifests,
 		Proxy:               proxy,
@@ -154,6 +156,15 @@ func serveLoop(
 		InsecureDevCookies:  cfg.InsecureDevCookies,
 		StaticFS:            staticFS,
 	})
+
+	if err := apiSrv.ValidateHoneypotPath(); err != nil {
+		logger.Error("invalid_honeypot_path", "error", err.Error())
+		_, _ = fmt.Fprintf(stderr, "invalid %s: %v\n", config.EnvHoneypotPath, err) //nolint:errcheck // CLI stderr
+		return exitUsage
+	}
+	if err := apiSrv.LoadHoneypotBlocks(ctx); err != nil {
+		logger.Warn("honeypot_load_failed", "error", err.Error())
+	}
 
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -190,7 +201,7 @@ func serveLoop(
 		case <-sighupCh:
 			reloadPluginsOnSIGHUP(&reloadMu, cfg.PluginsFile, allowlist, apiSrv, logger)
 		case <-ticker.C:
-			runMaintenanceTick(ctx, st, cleanup, apiSrv.CurrentPlugins(), logger)
+			runMaintenanceTick(ctx, st, cleanup, apiSrv, logger)
 		}
 	}
 }
@@ -224,10 +235,16 @@ func buildInProcessAdminService(
 	apiSrvPtr **httpapi.Server,
 ) *admin.Service {
 	return admin.NewService(admin.Dependencies{
-		Users:     st,
-		Sessions:  st,
-		Grants:    st,
-		Outbox:    st,
+		Users:    st,
+		Sessions: st,
+		Grants:   st,
+		Outbox:   st,
+		Honeypot: st,
+		OnHoneypotClear: func(ip string) {
+			if *apiSrvPtr != nil {
+				(*apiSrvPtr).EvictHoneypotBlock(ip)
+			}
+		},
 		Hasher:    hasher,
 		Manifests: manifests,
 		Logger:    logger,
@@ -274,8 +291,11 @@ func sanitizePluginsLoadError(err error) error {
 	return apperr.InvalidInput("invalid_plugins_config", err.Error()).WithStatus(http.StatusUnprocessableEntity)
 }
 
-func runMaintenanceTick(ctx context.Context, st *sqlite.Store, cleanup *admin.CleanupRunner, pluginsCfg config.PluginsConfig, logger *obs.Logger) {
-	now := time.Now().UTC()
+func runMaintenanceTick(ctx context.Context, st *sqlite.Store, cleanup *admin.CleanupRunner, apiSrv *httpapi.Server, logger *obs.Logger) {
+	runMaintenanceTickAt(ctx, st, cleanup, apiSrv, logger, time.Now().UTC())
+}
+
+func runMaintenanceTickAt(ctx context.Context, st *sqlite.Store, cleanup *admin.CleanupRunner, apiSrv *httpapi.Server, logger *obs.Logger, now time.Time) {
 	if _, err := st.SweepExpiredSessions(ctx, now, now.Add(-config.RevokedSessionRetention)); err != nil {
 		logger.Warn("maintenance_sweep_sessions_failed", "error", err.Error())
 	}
@@ -285,7 +305,11 @@ func runMaintenanceTick(ctx context.Context, st *sqlite.Store, cleanup *admin.Cl
 	if _, _, err := st.SweepPendingAndTokens(ctx, now, now.Add(-config.UsedTokenRetention)); err != nil {
 		logger.Warn("maintenance_sweep_pending_failed", "error", err.Error())
 	}
-	if _, err := cleanup.ProcessDueOutbox(ctx, pluginsCfg); err != nil {
+	if _, err := st.SweepExpiredHoneypotBlocks(ctx, now); err != nil {
+		logger.Warn("maintenance_sweep_honeypot_failed", "error", err.Error())
+	}
+	apiSrv.SweepExpiredHoneypotBlocks()
+	if _, err := cleanup.ProcessDueOutbox(ctx, apiSrv.CurrentPlugins()); err != nil {
 		logger.Warn("maintenance_outbox_failed", "error", err.Error())
 	}
 }

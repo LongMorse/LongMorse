@@ -183,6 +183,7 @@ Templates are provided at [nginx.conf](../../deploy/reverse-proxy/nginx.conf) an
 | *(env only)* | `LONGMORSE_SMTP_USER` | `""` | Optional SMTP auth username (must be paired with password) |
 | *(env only)* | `LONGMORSE_SMTP_PASSWORD` | `""` | Optional SMTP auth password (redacted in logs; env-only, never a CLI flag) |
 | *(env only)* | `LONGMORSE_ALERTS_FILE` | `""` | Optional path to JSON push-alert configuration (off by default) |
+| *(env only)* | `LONGMORSE_HONEYPOT_PATH` | `""` | Optional trap path (e.g. `/trap.txt`); any request blocks the client IP with `500` for 7 days |
 
 When `LONGMORSE_REGISTRATION_ENABLED=false` (the default), no SMTP or public-origin configuration is required, `/auth/register`, `/auth/verify-email`, and `/auth/password-reset/*` return `404`, and the client hides registration and password-recovery controls.
 
@@ -327,7 +328,7 @@ podman exec longmorse-core longmorse admin grant list --user alice
 podman exec longmorse-core longmorse admin grant revoke private-archive alice
 ```
 
-*   **Dependency-based `plugins.json` validation:** Commands requiring only SQLite (`admin user create|list|disable|enable|reset-password|set-email`, `admin grant list|revoke`, `admin cleanup list`) still operate during emergency lockouts even if `plugins.json` has a temporary syntax error. Commands that read plugin endpoints or definitions (`admin plugin *`, `admin grant add`, `admin user delete`, `admin cleanup flush`) validate `plugins.json` and fail fast before mutating SQLite.
+*   **Dependency-based `plugins.json` validation:** Commands requiring only SQLite (`admin user create|list|disable|enable|reset-password|set-email`, `admin grant list|revoke`, `admin cleanup list`, `admin honeypot list|clear`) still operate during emergency lockouts even if `plugins.json` has a temporary syntax error. Commands that read plugin endpoints or definitions (`admin plugin *`, `admin grant add`, `admin user delete`, `admin cleanup flush`) validate `plugins.json` and fail fast before mutating SQLite.
 
 ### Plugin Reloads, Upgrades & Deprovisioning
 ```sh
@@ -348,6 +349,24 @@ To inspect or retry queued upstream user-cleanup deletions:
 podman exec longmorse-core longmorse admin cleanup list
 podman exec longmorse-core longmorse admin cleanup flush
 ```
+
+### Crawler Policy (`robots.txt`, `llms.txt`) & Honeypot
+`longmorse serve` always serves:
+*   `GET /robots.txt`: allows `/help/` and disallows `/` (plus an explicit `Disallow: <LONGMORSE_HONEYPOT_PATH>` when configured).
+*   `GET /llms.txt`: instructs LLMs to ignore the SPA, expressly forbids autonomous agents from interacting with the site, points to the user manual (`/help/en.json`), and explicitly forbids reading `<LONGMORSE_HONEYPOT_PATH>` in prose when configured.
+
+When `LONGMORSE_HONEYPOT_PATH` is set (must start with `/`, cannot be `/`, cannot contain whitespace, `\`, `?`, `#`, or `..`, and must not conflict with any registered route or bundled static asset):
+*   Any request to that path (any HTTP method) blocks the client IP (resolved via `LONGMORSE_TRUSTED_PROXIES` when behind a reverse proxy) for **7 days**, returning `500 Internal Server Error` for that request and every subsequent request from that IP until expiry.
+*   Blocks are cached in memory and persisted in SQLite (`honeypot_blocks`), surviving restarts and swept automatically on the maintenance tick.
+*   Make sure `LONGMORSE_TRUSTED_PROXIES` includes your reverse proxy CIDR so scraper hits are never attributed to the proxy IP.
+
+To inspect or clear blocked IPs:
+```sh
+podman exec longmorse-core longmorse admin honeypot list
+podman exec longmorse-core longmorse admin honeypot clear --ip 203.0.113.10
+podman exec longmorse-core longmorse admin honeypot clear
+```
+Clearing via the **Honeypot Blocks** modal at the end of `/admin/` (loaded on demand when opened) removes entries from both SQLite and the running server's in-memory cache immediately. Clearing via the CLI updates SQLite directly; restart `longmorse serve` to immediately drop an already-cached block from memory before expiry.
 
 ---
 

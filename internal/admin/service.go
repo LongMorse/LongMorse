@@ -76,33 +76,37 @@ type PluginStatusResult struct {
 
 // Dependencies holds injected dependencies for constructing a Service.
 type Dependencies struct {
-	Users         store.UserStore
-	Sessions      store.SessionStore
-	Grants        store.GrantStore
-	Outbox        store.CleanupOutboxStore
-	Hasher        *auth.PasswordHasher
-	Manifests     *pluginproxy.ManifestCache
-	Logger        *obs.Logger
-	LoadPlugins   func() (config.PluginsConfig, error)
-	ReloadPlugins func(pidfile string) (config.PluginsConfig, error)
-	SignalReload  func(pidfile string) error
-	Clock         func() time.Time
+	Users           store.UserStore
+	Sessions        store.SessionStore
+	Grants          store.GrantStore
+	Outbox          store.CleanupOutboxStore
+	Honeypot        store.HoneypotStore
+	OnHoneypotClear func(ip string)
+	Hasher          *auth.PasswordHasher
+	Manifests       *pluginproxy.ManifestCache
+	Logger          *obs.Logger
+	LoadPlugins     func() (config.PluginsConfig, error)
+	ReloadPlugins   func(pidfile string) (config.PluginsConfig, error)
+	SignalReload    func(pidfile string) error
+	Clock           func() time.Time
 }
 
 // Service implements all administrative operations across CLI and HTTP Admin API.
 type Service struct {
-	users         store.UserStore
-	sessions      store.SessionStore
-	grants        store.GrantStore
-	outbox        store.CleanupOutboxStore
-	hasher        *auth.PasswordHasher
-	manifests     *pluginproxy.ManifestCache
-	cleanup       *CleanupRunner
-	logger        *obs.Logger
-	loadPlugins   func() (config.PluginsConfig, error)
-	reloadPlugins func(pidfile string) (config.PluginsConfig, error)
-	signalReload  func(pidfile string) error
-	now           func() time.Time
+	users           store.UserStore
+	sessions        store.SessionStore
+	grants          store.GrantStore
+	outbox          store.CleanupOutboxStore
+	honeypot        store.HoneypotStore
+	onHoneypotClear func(ip string)
+	hasher          *auth.PasswordHasher
+	manifests       *pluginproxy.ManifestCache
+	cleanup         *CleanupRunner
+	logger          *obs.Logger
+	loadPlugins     func() (config.PluginsConfig, error)
+	reloadPlugins   func(pidfile string) (config.PluginsConfig, error)
+	signalReload    func(pidfile string) error
+	now             func() time.Time
 }
 
 // NewService constructs a Service from deps.
@@ -117,18 +121,20 @@ func NewService(deps Dependencies) *Service {
 	}
 	runner := NewCleanupRunner(deps.Outbox, deps.Logger).WithClock(clock)
 	return &Service{
-		users:         deps.Users,
-		sessions:      deps.Sessions,
-		grants:        deps.Grants,
-		outbox:        deps.Outbox,
-		hasher:        deps.Hasher,
-		manifests:     deps.Manifests,
-		cleanup:       runner,
-		logger:        deps.Logger,
-		loadPlugins:   deps.LoadPlugins,
-		reloadPlugins: deps.ReloadPlugins,
-		signalReload:  sig,
-		now:           clock,
+		users:           deps.Users,
+		sessions:        deps.Sessions,
+		grants:          deps.Grants,
+		outbox:          deps.Outbox,
+		honeypot:        deps.Honeypot,
+		onHoneypotClear: deps.OnHoneypotClear,
+		hasher:          deps.Hasher,
+		manifests:       deps.Manifests,
+		cleanup:         runner,
+		logger:          deps.Logger,
+		loadPlugins:     deps.LoadPlugins,
+		reloadPlugins:   deps.ReloadPlugins,
+		signalReload:    sig,
+		now:             clock,
 	}
 }
 
@@ -660,6 +666,48 @@ func (s *Service) FlushCleanupOutbox(ctx context.Context) (CleanupStats, error) 
 		return CleanupStats{}, err
 	}
 	return s.cleanup.ProcessDueOutbox(ctx, pluginsCfg)
+}
+
+// ListHoneypotBlocks returns all active (unexpired) honeypot IP blocks.
+func (s *Service) ListHoneypotBlocks(ctx context.Context) ([]store.HoneypotBlock, error) {
+	if s.honeypot == nil {
+		return make([]store.HoneypotBlock, 0), nil
+	}
+	blocks, err := s.honeypot.ListActiveHoneypotBlocks(ctx, s.now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if blocks == nil {
+		return make([]store.HoneypotBlock, 0), nil
+	}
+	return blocks, nil
+}
+
+// ClearHoneypotBlocks clears a single IP (when ip is non-empty) or all honeypot IP blocks.
+func (s *Service) ClearHoneypotBlocks(ctx context.Context, ip string) (int64, error) {
+	trimmed := strings.TrimSpace(ip)
+	deleted, err := s.clearHoneypotStore(ctx, trimmed)
+	if err != nil {
+		return 0, err
+	}
+	if s.onHoneypotClear != nil {
+		s.onHoneypotClear(trimmed)
+	}
+	s.audit("admin_honeypot_clear", "ip", trimmed, "deleted", deleted)
+	return deleted, nil
+}
+
+func (s *Service) clearHoneypotStore(ctx context.Context, trimmedIP string) (int64, error) {
+	if s.honeypot == nil {
+		return 0, nil
+	}
+	if trimmedIP == "" {
+		return s.honeypot.ClearHoneypotBlocks(ctx)
+	}
+	if err := s.honeypot.DeleteHoneypotBlock(ctx, trimmedIP); err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 func (s *Service) audit(action string, args ...any) {

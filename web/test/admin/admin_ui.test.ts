@@ -578,3 +578,85 @@ test("admin_ui: Grants plugin <select> filters to admin-gated plugins and userna
     "legacy-rss",
   );
 });
+
+test("admin_ui: Honeypot Blocks modal is lazy-loaded and supports unblock and clear-all", async () => {
+  const doc = loadAdminDocument();
+  const calls: RecordedCall[] = [];
+  let blocks = [
+    { ip: "203.0.113.10", expiresAt: "2027-01-06T12:00:00Z" },
+    { ip: "203.0.113.20", expiresAt: "2027-01-06T12:05:00Z" },
+  ];
+
+  const fetchImpl: FetchLike = async (rawUrl, init) => {
+    const url = typeof rawUrl === "string" ? rawUrl : rawUrl.toString();
+    const method = init?.method ?? "GET";
+    const headers: Record<string, string> = {};
+    if (init?.headers) {
+      for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+        headers[k.toLowerCase()] = v;
+      }
+    }
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ method, url, headers, body });
+
+    if (url === "/api/me/bootstrap") {
+      return mockResp(200, { authenticated: true, principal: { username: "admin", role: "admin" } });
+    }
+    if (url === "/admin/api/users") return mockResp(200, { users: [] });
+    if (url === "/admin/api/grants") return mockResp(200, { grants: [] });
+    if (url === "/admin/api/plugins") return mockResp(200, { configured: [], orphaned: [] });
+    if (url === "/admin/api/plugins/status") return mockResp(200, { plugins: [], allHealthy: true });
+    if (url === "/admin/api/cleanup") return mockResp(200, { jobs: [] });
+    if (url === "/admin/api/honeypot" && method === "GET") {
+      return mockResp(200, { blocks });
+    }
+    if (url === "/admin/api/honeypot/clear" && method === "POST") {
+      const parsed = body ? (JSON.parse(body) as { ip?: string }) : {};
+      if (parsed.ip) {
+        blocks = blocks.filter((b) => b.ip !== parsed.ip);
+        return mockResp(200, { deleted: 1 });
+      }
+      const deleted = blocks.length;
+      blocks = [];
+      return mockResp(200, { deleted });
+    }
+    return mockResp(404, { error: { code: "not_found", message: url } });
+  };
+
+  const api = new AdminApiClient(fetchImpl);
+  await mountAdminApp(doc, api);
+  await flush();
+
+  // Must NOT fetch honeypot entries on initial page load.
+  assert.equal(calls.some((c) => c.url.includes("/admin/api/honeypot")), false);
+  const backdrop = doc.getElementById("honeypot-modal-backdrop") as HTMLElement;
+  assert.equal(backdrop.hidden, true);
+
+  // Open modal -> triggers lazy GET /admin/api/honeypot.
+  (doc.getElementById("open-honeypot-modal-btn") as HTMLButtonElement).click();
+  await flush();
+  assert.equal(backdrop.hidden, false);
+  assert.equal(calls.filter((c) => c.url === "/admin/api/honeypot").length, 1);
+  const tbody = doc.getElementById("honeypot-tbody") as HTMLElement;
+  assert.equal(tbody.querySelectorAll("tr").length, 2);
+
+  // Unblock single IP with CSRF header.
+  const firstUnblock = tbody.querySelector("button") as HTMLButtonElement;
+  firstUnblock.click();
+  await flush();
+  const singleClear = calls.find((c) => c.url === "/admin/api/honeypot/clear");
+  assert.ok(singleClear);
+  assert.equal(singleClear.headers["x-longmorse-csrf"], "1");
+  assert.equal(singleClear.body, JSON.stringify({ ip: "203.0.113.10" }));
+  assert.equal(tbody.querySelectorAll("tr").length, 1);
+
+  // Clear all remaining IPs.
+  (doc.getElementById("honeypot-clear-all-btn") as HTMLButtonElement).click();
+  await flush();
+  assert.equal(tbody.querySelectorAll("tr").length, 0);
+  assert.equal((doc.getElementById("honeypot-empty-note") as HTMLElement).hidden, false);
+
+  // Close modal via Close button.
+  (doc.getElementById("honeypot-modal-close-btn") as HTMLButtonElement).click();
+  assert.equal(backdrop.hidden, true);
+});

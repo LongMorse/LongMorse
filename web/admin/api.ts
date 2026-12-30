@@ -98,6 +98,11 @@ export interface AdminPluginStatusResult {
   allHealthy: boolean;
 }
 
+export interface AdminHoneypotBlock {
+  ip: string;
+  expiresAt: string;
+}
+
 export interface AdminAddGrantResponse {
   status: string;
   pluginId: string;
@@ -290,5 +295,19 @@ export class AdminApiClient {
 
   flushCleanup(): Promise<AdminCleanupStats> {
     return this.request("POST", "/admin/api/cleanup/flush");
+  }
+
+  async listHoneypotBlocks(): Promise<AdminHoneypotBlock[]> {
+    const res = await this.request<{ blocks: AdminHoneypotBlock[] }>(
+      "GET",
+      "/admin/api/honeypot",
+    );
+    return res.blocks ?? [];
+  }
+
+  clearHoneypotBlocks(ip?: string): Promise<{ deleted: number }> {
+    const trimmed = ip?.trim() ?? "";
+    const body = trimmed ? { ip: trimmed } : {};
+    return this.request("POST", "/admin/api/honeypot/clear", body);
   }
 }

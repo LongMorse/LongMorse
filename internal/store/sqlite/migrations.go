@@ -114,6 +114,19 @@ CREATE INDEX idx_email_tokens_expires
     ON email_verification_tokens(expires_at);
 `,
 	},
+	{
+		Version: 3,
+		Name:    "honeypot_blocks",
+		SQL: `
+CREATE TABLE honeypot_blocks (
+    ip TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_honeypot_blocks_expires
+    ON honeypot_blocks(expires_at);
+`,
+	},
 }
 
 // Migrations returns a defensive copy of all registered SQLite migrations.
