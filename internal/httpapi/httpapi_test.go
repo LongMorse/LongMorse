@@ -61,6 +61,7 @@ func newTestHarness(t *testing.T, pluginSrv *httptest.Server, plugins []config.P
 
 	staticFS := fstest.MapFS{
 		"index.html":   {Data: []byte("<!doctype html><html><body>LongMorse</body></html>")},
+		"favicon.ico":  {Data: []byte{0, 0, 1, 0}},
 		"sw.js":        {Data: []byte("const SHELL_CACHE = \"longmorse-shell-dev\";\n")},
 		"help/en.json": {Data: []byte(`{"schemaVersion":1,"language":"en","sections":[]}`)},
 		".gitkeep":     {Data: []byte("")},
@@ -458,6 +459,7 @@ func TestStaticAssetNoCacheAndETag(t *testing.T) {
 		wantCT string
 	}{
 		{path: "/", wantCT: "text/html"},
+		{path: "/favicon.ico", wantCT: "icon"},
 		{path: "/sw.js", wantCT: "javascript"},
 		{path: "/help/en.json", wantCT: "application/json"},
 	} {

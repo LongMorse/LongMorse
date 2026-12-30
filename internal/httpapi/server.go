@@ -351,6 +351,9 @@ func (s *Server) serveFSFile(w http.ResponseWriter, r *http.Request, cleaned, ht
 
 	ext := path.Ext(cleaned)
 	ct := mime.TypeByExtension(ext)
+	if ct == "" && ext == ".ico" {
+		ct = "image/x-icon"
+	}
 	if ct == "" {
 		ct = "application/octet-stream"
 	}

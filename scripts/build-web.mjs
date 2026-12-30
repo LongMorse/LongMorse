@@ -11,6 +11,7 @@ const CLEAN_TARGETS = [
   "web/dist/index.html",
   "web/dist/styles.css",
   "web/dist/manifest.webmanifest",
+  "web/dist/favicon.ico",
   "web/dist/sw.js",
 ];
 
@@ -70,7 +71,12 @@ function cleanDist() {
 
 function copyAndStampDist() {
   fs.mkdirSync("web/dist/admin", { recursive: true });
-  for (const file of ["index.html", "styles.css", "manifest.webmanifest"]) {
+  for (const file of [
+    "index.html",
+    "styles.css",
+    "manifest.webmanifest",
+    "favicon.ico",
+  ]) {
     const src = path.join("web", file);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join("web/dist", file));
