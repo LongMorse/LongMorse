@@ -688,3 +688,91 @@ test("per-work settings app: global affectsOutline setting refreshes outline wit
     ctx.cleanup();
   }
 });
+
+test("Issue #52: changing per-thread affectsOutline preserves another thread's cached outline variant", async () => {
+  const ctx = await setupAppScenario();
+  try {
+    // Seed a second thread sharing the same workId with includePsalms=true and its own outline variant.
+    const db = await openLongMorseDB();
+    const idb = new LongMorseIDB(db);
+    const otherWork: LibraryWorkRecord = {
+      pluginId: "plan-src",
+      workId: "five-day-2027",
+      workTitle: "Five Day Plan",
+      workRef: "plan/five-day-2027",
+      canonicalWorkId: "reading-plan/five-day-2027",
+      origin: "remote",
+      acquisition: "on-demand",
+      topBarNavDepth: 2,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const otherThread: ThreadRecord = {
+      id: "t-plan-other",
+      currentThread: createDefaultListeningThread({
+        id: "t-plan-other",
+        name: "Five Day Plan (With Psalms)",
+        pluginId: "plan-src",
+        workId: "five-day-2027",
+        workTitle: "Five Day Plan",
+        workRef: "plan/five-day-2027",
+        pluginRef: "plan/gen-1",
+        unitId: "plan/gen-1",
+        pluginSettings: { includePsalms: true },
+        lastUsedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      lastSyncedRevision: 1,
+      lastSyncedSnapshot: null,
+      syncedOwnerUserId: null,
+      conflictOfThreadId: null,
+      origin: "remote",
+    };
+    await idb.saveThread(otherThread);
+    await idb.putWorkOutline(
+      otherWork,
+      [
+        {
+          pluginId: "plan-src",
+          nodeId: "five-day-2027::other-only",
+          workId: "five-day-2027",
+          workTitle: "Five Day Plan",
+          parentId: null,
+          orderIndex: 0,
+          kind: "unit",
+          title: "Other Variant Unit",
+          unitId: "plan/gen-1",
+          origin: "remote",
+          pluginRef: "plan/gen-1",
+          role: "bodymatter",
+        },
+      ],
+      "includePsalms=true",
+    );
+    idb.close();
+
+    // Update the active thread's includePsalms=false (re-fetching outline for t-plan).
+    ctx.openSourceTab();
+    ctx.requests.length = 0;
+    ctx.toggleCheckbox("src-plan-src-thread-includePsalms", false);
+    await waitForCondition(() =>
+      ctx.requests.some((u) => u.pathname.includes("/api/outline/")),
+    );
+    // Allow putWorkOutline + prune to finish.
+    await new Promise((r) => setTimeout(r, 20));
+
+    const verifyDB = new LongMorseIDB(await openLongMorseDB());
+    const allNodes = await verifyDB.listCatalogNodes();
+    verifyDB.close();
+
+    // The other thread's includePsalms=true variant must remain intact!
+    assert.ok(
+      allNodes.some(
+        (n) =>
+          n.outlineSettingsKey === "includePsalms=true" &&
+          n.nodeId === "five-day-2027::other-only",
+      ),
+      "expected other thread's outline variant to remain intact",
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});

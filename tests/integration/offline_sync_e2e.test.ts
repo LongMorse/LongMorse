@@ -454,7 +454,7 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
 
   await page.evaluate(async () => {
     await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.open("longmorse", 1);
+      const req = indexedDB.open("longmorse");
       req.onerror = () => reject(req.error);
       req.onsuccess = () => {
         const db = req.result;
@@ -492,7 +492,7 @@ test("e2e: offline boot past session expiry, 412 conflict UI, navigator.locks or
   await page.reload({ waitUntil: "networkidle" });
   const remainingStagingIds = await page.evaluate(async () => {
     return new Promise<string[]>((resolve, reject) => {
-      const req = indexedDB.open("longmorse", 1);
+      const req = indexedDB.open("longmorse");
       req.onerror = () => reject(req.error);
       req.onsuccess = () => {
         const db = req.result;

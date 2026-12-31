@@ -8,6 +8,6 @@ export const CARRYOVER_CONTEXT_LINES = 3;
 export const CORE_DOC_SCHEMA_VERSION = 1;
 
 export const IDB_NAME = "longmorse";
-export const IDB_VERSION = 1;
+export const IDB_VERSION = 2;
 export const WORKERS_CACHE_NAME = "longmorse-workers";
 export const SHELL_CACHE_NAME = "longmorse-shell-v1";

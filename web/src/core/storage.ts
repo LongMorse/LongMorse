@@ -336,6 +336,40 @@ export function encodeContentVariantQuery(
 }
 
 /**
+ * Computes a deterministic key representing the active thread's `affectsOutline: true`
+ * thread-scoped settings for a work. Returns `""` when no such settings apply.
+ */
+export function computeOutlineSettingsKey(
+  schema: SettingsSchema | undefined,
+  thread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+  canonicalWorkId?: string,
+): string {
+  if (!schema) {
+    return "";
+  }
+  const threadMap = thread?.pluginSettings ?? {};
+  const lang = thread?.language ?? "en";
+  const parts: string[] = [];
+  for (const key of Object.keys(schema.properties).sort()) {
+    const spec = schema.properties[key];
+    if (
+      !spec ||
+      spec.presentation ||
+      spec.scope !== "thread" ||
+      spec.affectsOutline !== true
+    ) {
+      continue;
+    }
+    if (!isFieldVisibleForWork(spec, schema, canonicalWorkId)) {
+      continue;
+    }
+    const raw = threadMap[key] ?? resolveFieldDefault(spec, lang, threadMap);
+    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(raw))}`);
+  }
+  return parts.join("&");
+}
+
+/**
  * Builds `/v1/browse` and `/v1/search` query params combining non-presentation
  * content-variant settings with optional `node`, `q`, `cursor`, `scope`, and
  * dot-less `field_<name>` parameters.

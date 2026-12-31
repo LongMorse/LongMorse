@@ -317,6 +317,7 @@ export interface LibraryWorkRecord {
 
 export interface CatalogNodeRecord {
   pluginId: string;
+  outlineSettingsKey?: string;
   nodeId: string;
   parentId: string | null;
   orderIndex: number;

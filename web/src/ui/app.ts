@@ -57,6 +57,7 @@ import {
 } from "../core/remote_catalog.js";
 import {
   buildPluginBrowseParams,
+  computeOutlineSettingsKey,
   createDefaultDeviceSettings,
   createDefaultListeningThread,
   createDefaultSyncedSettings,
@@ -542,7 +543,125 @@ export class LongMorseApp {
   private coreHelpInFlight = new Map<string, Promise<void>>();
   private threads: ThreadRecord[] = [];
   private libraryWorks: LibraryWorkRecord[] = [];
-  private catalogNodes: CatalogNodeRecord[] = [];
+  private allCatalogNodes: CatalogNodeRecord[] = [];
+  private get catalogNodes(): CatalogNodeRecord[] {
+    return this.selectActiveCatalogNodes();
+  }
+  private set catalogNodes(nodes: CatalogNodeRecord[]) {
+    this.allCatalogNodes = nodes;
+  }
+
+  private getOutlineSettingsKeyForWork(
+    pluginId: string,
+    canonicalWorkId: string | undefined,
+    thread: Pick<ListeningThread, "language" | "pluginSettings"> | null,
+  ): string {
+    const plugin = this.plugins.find((p) => p.id === pluginId);
+    return computeOutlineSettingsKey(
+      plugin?.settingsSchema,
+      thread,
+      canonicalWorkId,
+    );
+  }
+
+  private selectActiveCatalogNodes(): CatalogNodeRecord[] {
+    if (this.allCatalogNodes.length === 0) {
+      return this.allCatalogNodes;
+    }
+    const active = this.getActiveThread()?.currentThread ?? null;
+    if (!active || !active.workId) {
+      return this.pickFirstVariantPerWork(this.allCatalogNodes);
+    }
+    const work = this.libraryWorks.find(
+      (w) => w.pluginId === active.pluginId && w.workId === active.workId,
+    );
+    const activeKey = this.getOutlineSettingsKeyForWork(
+      active.pluginId,
+      work?.canonicalWorkId,
+      active,
+    );
+    const hasExactActive = this.allCatalogNodes.some(
+      (n) =>
+        n.pluginId === active.pluginId &&
+        n.workId === active.workId &&
+        (n.outlineSettingsKey ?? "") === activeKey,
+    );
+    if (!hasExactActive) {
+      return this.pickFirstVariantPerWork(this.allCatalogNodes);
+    }
+    const out: CatalogNodeRecord[] = [];
+    const seenWorkVariant = new Map<string, string>();
+    for (const n of this.allCatalogNodes) {
+      const wk = `${n.pluginId}\0${n.workId}`;
+      const nv = n.outlineSettingsKey ?? "";
+      if (n.pluginId === active.pluginId && n.workId === active.workId) {
+        if (nv === activeKey) {
+          out.push(n);
+        }
+        continue;
+      }
+      const chosen = seenWorkVariant.get(wk);
+      if (chosen === undefined) {
+        seenWorkVariant.set(wk, nv);
+        out.push(n);
+      } else if (chosen === nv) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  private pickFirstVariantPerWork(
+    nodes: readonly CatalogNodeRecord[],
+  ): CatalogNodeRecord[] {
+    const out: CatalogNodeRecord[] = [];
+    const seenWorkVariant = new Map<string, string>();
+    for (const n of nodes) {
+      const wk = `${n.pluginId}\0${n.workId}`;
+      const nv = n.outlineSettingsKey ?? "";
+      const chosen = seenWorkVariant.get(wk);
+      if (chosen === undefined) {
+        seenWorkVariant.set(wk, nv);
+        out.push(n);
+      } else if (chosen === nv) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  private async pruneUnusedOutlineVariantsForWork(
+    pluginId: string,
+    workId: string,
+  ): Promise<void> {
+    if (!pluginId || !workId) {
+      return;
+    }
+    const work = this.libraryWorks.find(
+      (w) => w.pluginId === pluginId && w.workId === workId,
+    );
+    const keepKeys = new Set<string>();
+    for (const tr of this.threads) {
+      if (
+        tr.currentThread.pluginId === pluginId &&
+        tr.currentThread.workId === workId
+      ) {
+        keepKeys.add(
+          this.getOutlineSettingsKeyForWork(
+            pluginId,
+            work?.canonicalWorkId,
+            tr.currentThread,
+          ),
+        );
+      }
+    }
+    // Always preserve at least one variant if no threads currently reference the work.
+    if (keepKeys.size === 0) {
+      return;
+    }
+    await this.idb.pruneUnusedOutlineVariants(pluginId, workId, keepKeys);
+    this.catalogNodes = await this.idb.listCatalogNodes();
+  }
   private activeDocument: LongMorseDocument | null = null;
   private timeline: UnitTimeline | null = null;
   private playback: PlaybackState = createPlaybackState(EMPTY_TIMELINE);
@@ -3205,10 +3324,16 @@ export class LongMorseApp {
           ? { outlineSchemaVersion: plugin.outlineSchemaVersion }
           : {}),
       };
-      await this.idb.putWorkOutline(updatedWork, flatNodes);
+      const outlineKey = this.getOutlineSettingsKeyForWork(
+        work.pluginId,
+        updatedWork.canonicalWorkId,
+        thread,
+      );
+      await this.idb.putWorkOutline(updatedWork, flatNodes, outlineKey);
       if (seq !== this.outlineSettingRefreshSeq) {
         return;
       }
+      await this.pruneUnusedOutlineVariantsForWork(work.pluginId, work.workId);
       this.libraryWorks = await this.idb.listLibraryWorks();
       this.catalogNodes = await this.idb.listCatalogNodes();
 
@@ -3653,7 +3778,13 @@ export class LongMorseApp {
         : {}),
       addedAt: new Date().toISOString(),
     };
-    await this.idb.putWorkOutline(libWork, flatNodes);
+    const activeThread = this.getActiveThread()?.currentThread ?? null;
+    const outlineKey = this.getOutlineSettingsKeyForWork(
+      pluginId,
+      libWork.canonicalWorkId,
+      activeThread,
+    );
+    await this.idb.putWorkOutline(libWork, flatNodes, outlineKey);
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     return libWork;
@@ -3688,7 +3819,19 @@ export class LongMorseApp {
         ? { outlineSchemaVersion: plugin.outlineSchemaVersion }
         : {}),
     };
-    await this.idb.putWorkOutline(updatedWork, flatNodes);
+    const activeThread = this.getActiveThread()?.currentThread ?? null;
+    const matchingThread =
+      activeThread &&
+      activeThread.pluginId === work.pluginId &&
+      activeThread.workId === work.workId
+        ? activeThread
+        : null;
+    const outlineKey = this.getOutlineSettingsKeyForWork(
+      work.pluginId,
+      updatedWork.canonicalWorkId,
+      matchingThread,
+    );
+    await this.idb.putWorkOutline(updatedWork, flatNodes, outlineKey);
   }
 
   private async refreshStaleOnDemandOutlines(): Promise<void> {
@@ -4372,6 +4515,10 @@ export class LongMorseApp {
       });
     }
     this.threads = await this.idb.listThreads();
+    await this.pruneUnusedOutlineVariantsForWork(
+      rec.currentThread.pluginId,
+      rec.currentThread.workId,
+    );
     this.refreshOpenDrawers();
   }
 
@@ -4416,6 +4563,10 @@ export class LongMorseApp {
       await this.idb.saveDeviceSettings(this.deviceSettings);
     }
     this.threads = await this.idb.listThreads();
+    await this.pruneUnusedOutlineVariantsForWork(
+      copy.currentThread.pluginId,
+      copy.currentThread.workId,
+    );
     this.refreshOpenDrawers();
     await this.loadActiveThreadDocument(null, undefined, {
       allowRemoteFetch: true,

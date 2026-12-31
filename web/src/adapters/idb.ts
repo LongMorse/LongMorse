@@ -112,8 +112,10 @@ function txDone(tx: IDBTransaction): Promise<void> {
 function openOnce(idbFactory: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = idbFactory.open(IDB_NAME, IDB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
+      const upgradeTx = req.transaction;
+      const oldVersion = event.oldVersion;
       if (!db.objectStoreNames.contains(STORE_LIBRARY_WORKS)) {
         const s = db.createObjectStore(STORE_LIBRARY_WORKS, {
           keyPath: ["pluginId", "workId"],
@@ -123,10 +125,38 @@ function openOnce(idbFactory: IDBFactory): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_CATALOG_NODES)) {
         const s = db.createObjectStore(STORE_CATALOG_NODES, {
-          keyPath: ["pluginId", "nodeId"],
+          keyPath: ["pluginId", "workId", "outlineSettingsKey", "nodeId"],
         });
         s.createIndex("by_work", ["pluginId", "workId"], { unique: false });
+        s.createIndex(
+          "by_work_variant",
+          ["pluginId", "workId", "outlineSettingsKey"],
+          { unique: false },
+        );
         s.createIndex("by_origin", "origin", { unique: false });
+      } else if (oldVersion < 2 && upgradeTx) {
+        const oldStore = upgradeTx.objectStore(STORE_CATALOG_NODES);
+        const getReq = oldStore.getAll();
+        getReq.onsuccess = () => {
+          const rows = (getReq.result ?? []) as CatalogNodeRecord[];
+          db.deleteObjectStore(STORE_CATALOG_NODES);
+          const s = db.createObjectStore(STORE_CATALOG_NODES, {
+            keyPath: ["pluginId", "workId", "outlineSettingsKey", "nodeId"],
+          });
+          s.createIndex("by_work", ["pluginId", "workId"], { unique: false });
+          s.createIndex(
+            "by_work_variant",
+            ["pluginId", "workId", "outlineSettingsKey"],
+            { unique: false },
+          );
+          s.createIndex("by_origin", "origin", { unique: false });
+          for (const row of rows) {
+            s.put({
+              ...row,
+              outlineSettingsKey: row.outlineSettingsKey ?? "",
+            });
+          }
+        };
       }
       if (!db.objectStoreNames.contains(STORE_DOCUMENTS)) {
         const s = db.createObjectStore(STORE_DOCUMENTS, {
@@ -306,7 +336,10 @@ export class LongMorseIDB {
       stagingStore.delete([row.importId, row.unitId]);
     }
     for (const node of catalogNodes) {
-      catStore.put(node);
+      catStore.put({
+        ...node,
+        outlineSettingsKey: node.outlineSettingsKey ?? "",
+      });
     }
     if (libraryWork) {
       tx.objectStore(STORE_LIBRARY_WORKS).put(libraryWork);
@@ -345,6 +378,7 @@ export class LongMorseIDB {
   async putWorkOutline(
     work: LibraryWorkRecord,
     catalogNodes: readonly CatalogNodeRecord[],
+    outlineSettingsKey = "",
   ): Promise<void> {
     const tx = this.db.transaction(
       [STORE_LIBRARY_WORKS, STORE_CATALOG_NODES],
@@ -353,17 +387,44 @@ export class LongMorseIDB {
     const catStore = tx.objectStore(STORE_CATALOG_NODES);
     const existingKeys = await reqPromise(
       catStore
-        .index("by_work")
-        .getAllKeys(IDBKeyRange.only([work.pluginId, work.workId])),
+        .index("by_work_variant")
+        .getAllKeys(
+          IDBKeyRange.only([work.pluginId, work.workId, outlineSettingsKey]),
+        ),
     );
     for (const k of existingKeys) {
       catStore.delete(k);
     }
     for (const node of catalogNodes) {
-      catStore.put(node);
+      catStore.put({
+        ...node,
+        outlineSettingsKey,
+      });
     }
     tx.objectStore(STORE_LIBRARY_WORKS).put(work);
     await txDone(tx);
+  }
+
+  async pruneUnusedOutlineVariants(
+    pluginId: string,
+    workId: string,
+    keepKeys: ReadonlySet<string>,
+  ): Promise<number> {
+    const tx = this.db.transaction([STORE_CATALOG_NODES], "readwrite");
+    const catStore = tx.objectStore(STORE_CATALOG_NODES);
+    const rows = (await reqPromise(
+      catStore.index("by_work").getAll(IDBKeyRange.only([pluginId, workId])),
+    )) as CatalogNodeRecord[];
+    let deleted = 0;
+    for (const row of rows) {
+      const variant = row.outlineSettingsKey ?? "";
+      if (!keepKeys.has(variant)) {
+        catStore.delete([row.pluginId, row.workId, variant, row.nodeId]);
+        deleted++;
+      }
+    }
+    await txDone(tx);
+    return deleted;
   }
 
   async sweepOrphanedStaging(
