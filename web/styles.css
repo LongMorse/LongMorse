@@ -365,6 +365,7 @@ input[type="checkbox"] {
   #top-bar[data-nav-depth="3"] #menu-btn {
     grid-column: 1;
     grid-row: 1;
+    justify-self: start;
     margin-right: 0;
   }
 
