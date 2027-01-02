@@ -1335,3 +1335,151 @@ test("Issue #57: Omit Punctuation modal renders mode selects, syncs bulk buttons
   (document.getElementById("omit-punctuation-done-btn") as HTMLButtonElement).click();
   assert.deepEqual(syncedChanges.at(-1)?.omittedPunctuationModes, {});
 });
+
+test("Issue #60: ThreadsModalController shows quota status at >=80%, Not synced badge, and disable precedence", () => {
+  const { document } = loadShellDom();
+  const quotaStatusEl = document.getElementById("threads-quota-status") as HTMLElement;
+  const newThreadBtn = document.getElementById("new-thread-btn") as HTMLButtonElement;
+  const ctrl = new ThreadsModalController({
+    modal: document.getElementById("threads-modal") as HTMLElement,
+    backdrop: document.getElementById("threads-backdrop") as HTMLElement,
+    closeBtn: document.getElementById("threads-close-btn") as HTMLButtonElement,
+    conflictBanner: document.getElementById("threads-conflict-banner") as HTMLElement,
+    searchWrap: document.getElementById("threads-search-wrap") as HTMLElement,
+    searchInput: document.getElementById("threads-search-input") as HTMLInputElement,
+    currentSection: document.getElementById("threads-current-section") as HTMLElement,
+    otherList: document.getElementById("threads-other-list") as HTMLElement,
+    quotaStatusEl,
+    newThreadBtn,
+    onSelectThread: () => {},
+    onCreateThread: () => {},
+    onRenameThread: () => {},
+    onDeleteThread: () => {},
+    onDownloadWork: () => {},
+    onResolveKeepOffline: () => {},
+    onResolveUseServer: () => {},
+    onResolveKeepBoth: () => {},
+  });
+
+  const makeRec = (
+    id: string,
+    origin: "remote" | "local" = "remote",
+    conflictOfThreadId: string | null = null,
+  ): ThreadRecord => ({
+    id,
+    currentThread: createDefaultListeningThread({
+      id,
+      name: `Thread ${id}`,
+      pluginId: "demo",
+      workId: "w1",
+      workTitle: "Work 1",
+      pluginRef: "u1",
+      unitId: "u1",
+    }),
+    lastSyncedRevision: 0,
+    lastSyncedSnapshot: null,
+    syncedOwnerUserId: null,
+    conflictOfThreadId,
+    origin,
+  });
+
+  const baseData = {
+    downloadedWorkIds: new Set(["demo\u0000w1"]),
+    plugins: [{ id: "demo", displayName: "Demo", status: "ready" as const }],
+    sourceNames: { demo: "Demo" },
+    signedIn: true,
+    maxActiveThreads: 5,
+  };
+
+  // 3 syncable + 1 local + 1 conflict copy => activeSyncedCount = 3 (60% < 80%): hidden.
+  ctrl.open({
+    ...baseData,
+    records: [
+      makeRec("t1"),
+      makeRec("t2"),
+      makeRec("t3"),
+      makeRec("local1", "local"),
+      makeRec("conf1", "remote", "t1"),
+    ],
+    activeThreadId: "t1",
+    threadSyncErrors: new Map([
+      ["t3", { code: "thread_quota_exceeded", message: "Active limit reached" }],
+    ]),
+  });
+  assert.equal(quotaStatusEl.hidden, true);
+  assert.equal(newThreadBtn.disabled, false);
+  const failedCard = document.querySelector<HTMLElement>('[data-thread-id="t3"]');
+  assert.equal(failedCard?.dataset["syncError"], "thread_quota_exceeded");
+  assert.match(failedCard?.textContent ?? "", /Not synced \(Thread limit reached\)/);
+
+  // 4 syncable (80%): quota status visible, + New thread still enabled.
+  ctrl.update({
+    ...baseData,
+    records: [makeRec("t1"), makeRec("t2"), makeRec("t3"), makeRec("t4")],
+    activeThreadId: "t1",
+  });
+  assert.equal(quotaStatusEl.hidden, false);
+  assert.equal(quotaStatusEl.textContent, "4 / 5 synced threads");
+  assert.equal(newThreadBtn.disabled, false);
+
+  // 5 syncable (100%): disabled for remote active thread, enabled for local active thread.
+  const fullRecords = [
+    makeRec("t1"),
+    makeRec("t2"),
+    makeRec("t3"),
+    makeRec("t4"),
+    makeRec("t5"),
+    makeRec("local-active", "local"),
+  ];
+  ctrl.update({
+    ...baseData,
+    records: fullRecords,
+    activeThreadId: "t1",
+  });
+  assert.equal(newThreadBtn.disabled, true);
+  assert.match(newThreadBtn.getAttribute("aria-label") ?? "", /server thread limit of 5/i);
+  assert.match(quotaStatusEl.textContent ?? "", /limit reached/i);
+
+  ctrl.update({
+    ...baseData,
+    records: fullRecords,
+    activeThreadId: "local-active",
+  });
+  assert.equal(newThreadBtn.disabled, false);
+
+  // Anonymous users see no quota UI or disable.
+  ctrl.update({
+    ...baseData,
+    signedIn: false,
+    records: fullRecords,
+    activeThreadId: "t1",
+  });
+  assert.equal(quotaStatusEl.hidden, true);
+  assert.equal(newThreadBtn.disabled, false);
+
+  // !hasActive takes precedence over quota-reached.
+  ctrl.update({
+    ...baseData,
+    records: fullRecords,
+    activeThreadId: null,
+  });
+  assert.equal(newThreadBtn.disabled, true);
+  assert.equal(
+    newThreadBtn.getAttribute("aria-label"),
+    getLocale("en").threads.newThreadUnavailableAriaLabel,
+  );
+
+  // Spanish labels for badge and quota status.
+  ctrl.setLocale(getLocale("es"));
+  ctrl.update({
+    ...baseData,
+    records: fullRecords,
+    activeThreadId: "t1",
+    threadSyncErrors: new Map([
+      ["t5", { code: "thread_quota_exceeded", message: "Active limit reached" }],
+    ]),
+  });
+  const esFailed = document.querySelector<HTMLElement>('[data-thread-id="t5"]');
+  assert.match(esFailed?.textContent ?? "", /No sincronizado \(Límite de hilos alcanzado\)/);
+  assert.match(quotaStatusEl.textContent ?? "", /límite alcanzado/i);
+});

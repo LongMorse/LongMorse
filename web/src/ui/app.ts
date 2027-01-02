@@ -680,6 +680,7 @@ export class LongMorseApp {
   private unitNavigationPending = false;
   private swStatusLabel = "Checking";
   private pendingOutboxCount = 0;
+  private threadSyncErrors = new Map<string, { code: string; message: string }>();
   private principal: { userId: string; username: string; role: string } | null =
     null;
   private registrationEnabled = false;
@@ -916,6 +917,7 @@ export class LongMorseApp {
       searchInput: byId(doc, "threads-search-input"),
       currentSection: byId(doc, "threads-current-section"),
       otherList: byId(doc, "threads-other-list"),
+      quotaStatusEl: doc.getElementById("threads-quota-status") ?? undefined,
       newThreadBtn: byId(doc, "new-thread-btn"),
       onSelectThread: (id) => void this.switchToThread(id),
       onCreateThread: () => void this.handleCreateThread(),
@@ -1251,7 +1253,9 @@ export class LongMorseApp {
       lastSignedInUser: null,
     };
     this.threads = await this.idb.listThreads();
-    this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
+    const outbox = await this.idb.listSyncOutbox();
+    this.pendingOutboxCount = outbox.length;
+    this.hydrateThreadSyncErrors(outbox);
     this.libraryWorks = await this.idb.listLibraryWorks();
     this.catalogNodes = await this.idb.listCatalogNodes();
     const metaList = await this.idb.listPluginMetadata();
@@ -1522,7 +1526,10 @@ export class LongMorseApp {
       if (boot.authenticated && boot.principal) {
         this.principal = boot.principal;
         this.refreshOpenDrawers();
-        this.sessionMeta = { lastSignedInUser: boot.principal };
+        this.sessionMeta = {
+          ...this.sessionMeta,
+          lastSignedInUser: boot.principal,
+        };
         await this.idb.saveSessionMeta(this.sessionMeta);
         this.playerView.showAuthBanner(null);
         await this.syncNow();
@@ -1545,14 +1552,47 @@ export class LongMorseApp {
     this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
   }
 
+  private hydrateThreadSyncErrors(outbox: readonly SyncOutboxOp[]): void {
+    this.threadSyncErrors.clear();
+    for (const op of outbox) {
+      if (op.kind === "put_thread" && op.lastErrorCode) {
+        this.threadSyncErrors.set(op.threadId, {
+          code: op.lastErrorCode,
+          message: op.lastErrorMessage ?? op.lastErrorCode,
+        });
+      }
+    }
+  }
+
+  private getQuotaBlockedBannerMessage(): string {
+    const count = Array.from(this.threadSyncErrors.values()).filter(
+      (e) => e.code === "thread_quota_exceeded",
+    ).length;
+    const isEs = this.getUiLanguage().startsWith("es");
+    return isEs
+      ? `${count} hilo(s) no se pudieron sincronizar porque se alcanzó el límite del servidor. Elimina un hilo para sincronizarlos.`
+      : `${count} thread(s) could not sync because the server thread limit was reached. Delete a thread to sync them.`;
+  }
+
   async syncNow(interactive = false): Promise<void> {
     if (!this.principal) return;
     try {
-      const [srvSettings, srvThreads, preOutbox] = await Promise.all([
+      const [srvSettings, srvThreadsResp, preOutbox] = await Promise.all([
         this.http.getSyncedSettings(),
         this.http.listRemoteThreads(),
         this.idb.listSyncOutbox(),
       ]);
+      const srvThreads = srvThreadsResp.threads;
+      if (
+        srvThreadsResp.maxActiveThreads !== undefined &&
+        srvThreadsResp.maxActiveThreads !== this.sessionMeta.maxActiveThreads
+      ) {
+        this.sessionMeta = {
+          ...this.sessionMeta,
+          maxActiveThreads: srvThreadsResp.maxActiveThreads,
+        };
+        await this.idb.saveSessionMeta(this.sessionMeta);
+      }
       const pendingDeletedIds = new Set(
         preOutbox
           .filter((op) => op.kind === "delete_thread")
@@ -1621,9 +1661,11 @@ export class LongMorseApp {
       this.threads = await this.idb.listThreads();
       this.pendingOutboxCount = (await this.idb.listSyncOutbox()).length;
       if (flushErr) {
-        if (interactive) {
+        if (interactive || this.threadSyncErrors.size > 0) {
           this.playerView.showErrorBanner(flushErr.message);
         }
+      } else if (this.threadSyncErrors.size > 0) {
+        this.playerView.showErrorBanner(this.getQuotaBlockedBannerMessage());
       } else {
         this.playerView.showErrorBanner(null);
       }
@@ -1648,6 +1690,8 @@ export class LongMorseApp {
   private async flushOutbox(): Promise<Error | null> {
     if (!this.principal) return null;
     const ops = await this.idb.listSyncOutbox();
+    const quotaBlockedOps: Array<Extract<SyncOutboxOp, { kind: "put_thread" }>> = [];
+    let deletedAny = false;
     for (const op of ops) {
       try {
         if (op.kind === "put_settings") {
@@ -1685,8 +1729,12 @@ export class LongMorseApp {
             }
           }
           await this.idb.removeSyncOp(op.opKey);
+          deletedAny = true;
         } else {
-          await this.flushPutThreadOp(op.opKey, op.threadId, op.expectedRevision, op.payload);
+          const status = await this.flushPutThreadOp(op);
+          if (status === "quota_exceeded") {
+            quotaBlockedOps.push(op);
+          }
         }
       } catch (err) {
         if (err instanceof HttpStatusError && err.status === 401) {
@@ -1696,16 +1744,27 @@ export class LongMorseApp {
         return err instanceof Error ? err : new Error("Sync failed.");
       }
     }
+
+    if (deletedAny && quotaBlockedOps.length > 0) {
+      for (const op of quotaBlockedOps) {
+        try {
+          await this.flushPutThreadOp(op);
+        } catch (err) {
+          if (err instanceof HttpStatusError && err.status === 401) {
+            throw err;
+          }
+          return err instanceof Error ? err : new Error("Sync failed.");
+        }
+      }
+    }
     return null;
   }
 
   private async flushPutThreadOp(
-    opKey: string,
-    threadId: string,
-    expectedRevision: number,
-    payload: ListeningThread,
-  ): Promise<void> {
-    if (!this.principal) return;
+    op: Extract<SyncOutboxOp, { kind: "put_thread" }>,
+  ): Promise<"ok" | "quota_exceeded"> {
+    if (!this.principal) return "ok";
+    const { opKey, threadId, expectedRevision, payload } = op;
     try {
       const saved = await this.http.putRemoteThread(
         threadId,
@@ -1722,8 +1781,24 @@ export class LongMorseApp {
           syncedOwnerUserId: this.principal.userId,
         });
       }
+      this.threadSyncErrors.delete(threadId);
       await this.idb.removeSyncOp(opKey);
+      return "ok";
     } catch (err) {
+      if (
+        err instanceof HttpStatusError &&
+        err.status === 422 &&
+        err.code === "thread_quota_exceeded"
+      ) {
+        const message = err.message || "Active thread limit reached.";
+        this.threadSyncErrors.set(threadId, { code: err.code, message });
+        await this.idb.enqueueSyncOp({
+          ...op,
+          lastErrorCode: err.code,
+          lastErrorMessage: message,
+        });
+        return "quota_exceeded";
+      }
       if (err instanceof HttpStatusError && err.status === 412) {
         let serverThread: ServerThreadPayload | null = null;
         try {
@@ -1735,8 +1810,9 @@ export class LongMorseApp {
         }
         const localRec = await this.idb.getThread(threadId);
         if (!localRec) {
+          this.threadSyncErrors.delete(threadId);
           await this.idb.removeSyncOp(opKey);
-          return;
+          return "ok";
         }
         const existingNames = this.threads.map((t) => t.currentThread.name);
         const resolvedServerThread: ServerThreadPayload = serverThread ?? {
@@ -1778,8 +1854,9 @@ export class LongMorseApp {
             syncedOwnerUserId: this.principal.userId,
           });
         }
+        this.threadSyncErrors.delete(threadId);
         await this.idb.removeSyncOp(opKey);
-        return;
+        return "ok";
       }
       throw err;
     }
@@ -3616,6 +3693,11 @@ export class LongMorseApp {
       plugins: this.plugins,
       sourceNames,
       libraryWorks: this.libraryWorks,
+      signedIn: Boolean(this.principal),
+      maxActiveThreads: this.principal
+        ? (this.sessionMeta.maxActiveThreads ?? null)
+        : null,
+      threadSyncErrors: this.threadSyncErrors,
     };
   }
 
@@ -4413,7 +4495,10 @@ export class LongMorseApp {
     role: string;
   }): Promise<void> {
     this.principal = principal;
-    this.sessionMeta = { lastSignedInUser: principal };
+    this.sessionMeta = {
+      ...this.sessionMeta,
+      lastSignedInUser: principal,
+    };
     await this.idb.saveSessionMeta(this.sessionMeta);
     this.playerView.showAuthBanner(null);
     await this.syncNow();
@@ -4457,7 +4542,8 @@ export class LongMorseApp {
   private async handleLogout(): Promise<void> {
     await this.http.logout();
     this.principal = null;
-    this.sessionMeta = { lastSignedInUser: null };
+    this.threadSyncErrors.clear();
+    this.sessionMeta = { lastSignedInUser: null, maxActiveThreads: null };
     await this.idb.saveSessionMeta(this.sessionMeta);
     await this.openNavDrawer("account");
   }
@@ -4527,6 +4613,7 @@ export class LongMorseApp {
     const rec = this.threads.find((t) => t.id === threadId);
     if (!rec) return;
     await this.idb.deleteThread(threadId);
+    this.threadSyncErrors.delete(threadId);
     if (rec.syncedOwnerUserId && rec.lastSyncedRevision > 0) {
       await this.enqueueAndRefreshOutbox({
         opKey: `thread:${threadId}`,
@@ -4542,6 +4629,9 @@ export class LongMorseApp {
       rec.currentThread.workId,
     );
     this.refreshOpenDrawers();
+    if (this.isOnline() && this.principal && this.threadSyncErrors.size > 0) {
+      void this.syncNow(false);
+    }
   }
 
   private async resolveConflictKeepOffline(conflictId: string): Promise<void> {
@@ -4651,6 +4741,8 @@ export class LongMorseApp {
     this.remoteWorkGroupId.clear();
     this.navDrawer.invalidateBrowseCache();
     this.principal = null;
+    this.threadSyncErrors.clear();
+    this.sessionMeta = { lastSignedInUser: null, maxActiveThreads: null };
     try {
       this.idb.close();
       await deleteLongMorseDB();

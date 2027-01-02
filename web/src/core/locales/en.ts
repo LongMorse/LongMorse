@@ -248,6 +248,13 @@ export const EN_LOCALE: AppLocale = {
     renameInputAriaLabel: (name) => `Rename ${name}`,
     confirmDelete: (name) => `Delete listening thread "${name}"?`,
     newThreadUnavailableAriaLabel: "New thread (inactive — no active reading)",
+    newThreadQuotaReachedAriaLabel: (max) =>
+      `New thread (disabled — server thread limit of ${max} reached; delete a thread to create a new one)`,
+    notSyncedBadge: "Not synced",
+    quotaExceededReason: "Thread limit reached",
+    quotaStatus: (count, max) => `${count} / ${max} synced threads`,
+    quotaReachedStatus: (count, max) =>
+      `${count} / ${max} synced threads — limit reached; delete a thread to sync or create another`,
   },
   errors: {
     schemaTooNew:

@@ -88,6 +88,11 @@ export interface AppLocale {
     readonly renameInputAriaLabel: (name: string) => string;
     readonly confirmDelete: (name: string) => string;
     readonly newThreadUnavailableAriaLabel: string;
+    readonly newThreadQuotaReachedAriaLabel: (max: number) => string;
+    readonly notSyncedBadge: string;
+    readonly quotaExceededReason: string;
+    readonly quotaStatus: (count: number, max: number) => string;
+    readonly quotaReachedStatus: (count: number, max: number) => string;
   };
   readonly errors: AppErrorMessages;
 }

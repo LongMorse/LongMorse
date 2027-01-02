@@ -324,7 +324,7 @@ func assertSyncThreadETagFlows(t *testing.T, h *testHarness, cookies []*http.Coo
 	if recGetT1.Header().Get("ETag") != `"rev-1"` {
 		t.Fatalf("get th-1 etag=%q, want rev-1", recGetT1.Header().Get("ETag"))
 	}
-	assertRespCodeAndContains(t, "list threads", doReq(t, h.handler, http.MethodGet, "/api/sync/threads", "", cookies, nil), http.StatusOK, `"th-1"`)
+	assertRespCodeAndContains(t, "list threads", doReq(t, h.handler, http.MethodGet, "/api/sync/threads", "", cookies, nil), http.StatusOK, `"th-1"`, `"maxActiveThreads":5`)
 	assertRespCodeAndContains(t, "missing If-Match", doReq(t, h.handler, http.MethodPut, "/api/sync/threads/th-1", `{"payload":{"pos":1}}`, cookies, nil), http.StatusBadRequest)
 	bigThread := `{"payload":{"pad":"` + strings.Repeat("x", config.MaxThreadBodyBytes+10) + `"}}`
 	assertRespCodeAndContains(t, "oversized thread", doReq(t, h.handler, http.MethodPut, "/api/sync/threads/th-1", bigThread, cookies, map[string]string{"If-Match": `"rev-1"`}), http.StatusRequestEntityTooLarge)

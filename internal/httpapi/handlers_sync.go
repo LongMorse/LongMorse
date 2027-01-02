@@ -120,7 +120,10 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) error
 	for _, rec := range records {
 		out = append(out, toThreadDTO(rec))
 	}
-	return writeJSON(w, http.StatusOK, map[string]any{"threads": out})
+	return writeJSON(w, http.StatusOK, map[string]any{
+		"threads":          out,
+		"maxActiveThreads": s.maxActiveThreads,
+	})
 }
 
 func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request) error {

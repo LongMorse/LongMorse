@@ -725,7 +725,15 @@ export class LongMorseIDB {
       tx.objectStore(STORE_DEVICE_SETTINGS).get("sessionMeta"),
     )) as ({ key: string } & SessionMeta) | undefined;
     await txDone(tx);
-    return row ? { lastSignedInUser: row.lastSignedInUser } : { lastSignedInUser: null };
+    if (!row) {
+      return { lastSignedInUser: null };
+    }
+    return {
+      lastSignedInUser: row.lastSignedInUser,
+      ...(row.maxActiveThreads !== undefined
+        ? { maxActiveThreads: row.maxActiveThreads }
+        : {}),
+    };
   }
 
   async saveSessionMeta(meta: SessionMeta): Promise<void> {
@@ -733,6 +741,9 @@ export class LongMorseIDB {
     tx.objectStore(STORE_DEVICE_SETTINGS).put({
       key: "sessionMeta",
       lastSignedInUser: meta.lastSignedInUser,
+      ...(meta.maxActiveThreads !== undefined
+        ? { maxActiveThreads: meta.maxActiveThreads }
+        : {}),
     });
     await txDone(tx);
   }

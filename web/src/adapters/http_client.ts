@@ -328,10 +328,25 @@ export class LongMorseHttpClient {
     };
   }
 
-  async listRemoteThreads(): Promise<ServerThreadPayload[]> {
+  async listRemoteThreads(): Promise<{
+    threads: ServerThreadPayload[];
+    maxActiveThreads?: number;
+  }> {
     const resp = await this.request("GET", "/api/sync/threads");
-    const data = (await resp.json()) as { threads: ServerThreadPayload[] };
-    return data.threads;
+    const data = (await resp.json()) as {
+      threads: ServerThreadPayload[];
+      maxActiveThreads?: unknown;
+    };
+    const maxActiveThreads =
+      typeof data.maxActiveThreads === "number" &&
+      Number.isInteger(data.maxActiveThreads) &&
+      data.maxActiveThreads > 0
+        ? data.maxActiveThreads
+        : undefined;
+    return {
+      threads: data.threads,
+      ...(maxActiveThreads !== undefined ? { maxActiveThreads } : {}),
+    };
   }
 
   async getRemoteThread(id: string): Promise<ServerThreadPayload> {

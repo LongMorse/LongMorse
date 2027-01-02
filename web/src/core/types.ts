@@ -548,6 +548,7 @@ export interface SessionMeta {
     username: string;
     role: string;
   } | null;
+  maxActiveThreads?: number | null;
 }
 
 export type SyncOutboxOp =
@@ -564,6 +565,8 @@ export type SyncOutboxOp =
       queuedAt: number;
       expectedRevision: number;
       payload: ListeningThread;
+      lastErrorCode?: string;
+      lastErrorMessage?: string;
     }
   | {
       opKey: string;

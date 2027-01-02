@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft — awaiting review.
+Implemented.
 
 ## Problem
 

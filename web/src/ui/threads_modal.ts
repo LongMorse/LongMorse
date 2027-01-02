@@ -1,6 +1,6 @@
 import { THREAD_SEARCH_MIN_COUNT } from "../core/constants.js";
 import { getLocale, type AppLocale } from "../core/i18n.js";
-import { groupThreadsByWork } from "../core/threads.js";
+import { groupThreadsByWork, isSyncableThread } from "../core/threads.js";
 import type {
   BootstrapPlugin,
   LibraryWorkRecord,
@@ -21,6 +21,7 @@ export interface ThreadsModalOptions {
   searchInput: HTMLInputElement;
   currentSection: HTMLElement;
   otherList: HTMLElement;
+  quotaStatusEl?: HTMLElement;
   newThreadBtn: HTMLButtonElement;
   onSelectThread: (threadId: string) => void;
   onCreateThread: () => void;
@@ -45,6 +46,9 @@ export interface ThreadsModalOpenData {
   plugins: readonly BootstrapPlugin[];
   sourceNames: Readonly<Record<string, string>>;
   libraryWorks?: readonly LibraryWorkRecord[];
+  signedIn?: boolean;
+  maxActiveThreads?: number | null;
+  threadSyncErrors?: ReadonlyMap<string, { code: string; message: string }>;
 }
 
 export class ThreadsModalController {
@@ -128,7 +132,18 @@ export class ThreadsModalController {
       libWork?.canonicalWorkId && libWork.editionLabel
         ? ` · ${libWork.editionLabel}`
         : "";
-    meta.textContent = `${t.wpm} WPM · ${secWord} ${t.unitId}${editionTag}${originTag}${conflictTag}`;
+    const syncError = data.threadSyncErrors?.get(t.id);
+    const syncErrorTag = syncError
+      ? ` · ${this.locale.threads.notSyncedBadge} (${
+          syncError.code === "thread_quota_exceeded"
+            ? this.locale.threads.quotaExceededReason
+            : syncError.message
+        })`
+      : "";
+    if (syncError) {
+      card.dataset["syncError"] = syncError.code;
+    }
+    meta.textContent = `${t.wpm} WPM · ${secWord} ${t.unitId}${editionTag}${originTag}${conflictTag}${syncErrorTag}`;
 
     topRow.append(title, meta);
     card.appendChild(topRow);
@@ -248,14 +263,55 @@ export class ThreadsModalController {
 
     this.opts.searchWrap.hidden = data.records.length < THREAD_SEARCH_MIN_COUNT;
     const hasActive = Boolean(activeRecord);
-    this.opts.newThreadBtn.disabled = !hasActive;
-    if (hasActive) {
-      this.opts.newThreadBtn.removeAttribute("aria-label");
-    } else {
+    const maxActiveThreads =
+      typeof data.maxActiveThreads === "number" && data.maxActiveThreads > 0
+        ? data.maxActiveThreads
+        : null;
+    const activeSyncedCount = data.records.filter(isSyncableThread).length;
+    const isQuotaReached =
+      Boolean(data.signedIn) &&
+      maxActiveThreads !== null &&
+      activeSyncedCount >= maxActiveThreads;
+    const showQuotaStatus =
+      Boolean(data.signedIn) &&
+      maxActiveThreads !== null &&
+      activeSyncedCount * 100 >= maxActiveThreads * 80;
+
+    if (this.opts.quotaStatusEl) {
+      if (showQuotaStatus && maxActiveThreads !== null) {
+        this.opts.quotaStatusEl.hidden = false;
+        this.opts.quotaStatusEl.textContent = isQuotaReached
+          ? this.locale.threads.quotaReachedStatus(
+              activeSyncedCount,
+              maxActiveThreads,
+            )
+          : this.locale.threads.quotaStatus(activeSyncedCount, maxActiveThreads);
+      } else {
+        this.opts.quotaStatusEl.hidden = true;
+        this.opts.quotaStatusEl.textContent = "";
+      }
+    }
+
+    if (!hasActive) {
+      this.opts.newThreadBtn.disabled = true;
       this.opts.newThreadBtn.setAttribute(
         "aria-label",
         this.locale.threads.newThreadUnavailableAriaLabel,
       );
+    } else if (
+      isQuotaReached &&
+      activeRecord &&
+      activeRecord.origin !== "local" &&
+      maxActiveThreads !== null
+    ) {
+      this.opts.newThreadBtn.disabled = true;
+      this.opts.newThreadBtn.setAttribute(
+        "aria-label",
+        this.locale.threads.newThreadQuotaReachedAriaLabel(maxActiveThreads),
+      );
+    } else {
+      this.opts.newThreadBtn.disabled = false;
+      this.opts.newThreadBtn.removeAttribute("aria-label");
     }
 
     const grouped = groupThreadsByWork(

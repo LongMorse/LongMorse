@@ -257,6 +257,13 @@ export const ES_LOCALE: AppLocale = {
     renameInputAriaLabel: (name) => `Renombrar ${name}`,
     confirmDelete: (name) => `¿Eliminar el hilo de escucha "${name}"?`,
     newThreadUnavailableAriaLabel: "Nuevo hilo (inactivo — sin lectura activa)",
+    newThreadQuotaReachedAriaLabel: (max) =>
+      `Nuevo hilo (deshabilitado — se alcanzó el límite del servidor de ${max} hilos; elimina un hilo para crear uno nuevo)`,
+    notSyncedBadge: "No sincronizado",
+    quotaExceededReason: "Límite de hilos alcanzado",
+    quotaStatus: (count, max) => `${count} / ${max} hilos sincronizados`,
+    quotaReachedStatus: (count, max) =>
+      `${count} / ${max} hilos sincronizados — límite alcanzado; elimina un hilo para sincronizar o crear otro`,
   },
   errors: {
     schemaTooNew:
