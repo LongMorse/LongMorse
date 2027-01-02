@@ -2,6 +2,7 @@ import { transformWordTokenForAbbreviation } from "./abbreviations.js";
 import { CORE_DOC_SCHEMA_VERSION } from "./constants.js";
 import {
   INTER_WORD_GAP_DITS,
+  type OmitPunctuationMode,
   type ParsedSeparatorSpec,
   encodeProsignElements,
   encodeTextToCharacters,
@@ -62,6 +63,11 @@ export interface CompileUnitTimelineOptions {
    * to `kind: "header"` or `kind: "separator"` tokens.
    */
   omitPunctuation?: readonly string[];
+  /**
+   * Optional per-mark omission mode overrides (`"delete"` or `"space"`).
+   * Missing marks fall back to `DEFAULT_OMIT_PUNCTUATION_MODES`.
+   */
+  omitPunctuationModes?: Readonly<Record<string, OmitPunctuationMode>>;
   presentationStates?: Readonly<Record<string, PresentationSettingState>>;
 }
 
@@ -237,6 +243,7 @@ export function compileUnitTimeline(
   );
   const abbreviationOptions = options.abbreviationOptions;
   const omittedPunctSet = new Set(options.omitPunctuation ?? []);
+  const omittedPunctModes = options.omitPunctuationModes;
   const presentationStates = options.presentationStates ?? {};
 
   const rawTokens: PendingRawToken[] = [];
@@ -286,6 +293,7 @@ export function compileUnitTimeline(
       const encodeText = stripOmittedPunctuation(
         transformed.encodeText,
         omittedPunctSet,
+        omittedPunctModes,
       );
       pushToken({
         kind: "word",
@@ -303,7 +311,11 @@ export function compileUnitTimeline(
     }
 
     // Punctuation omission applies only to `kind: "word"` tokens (never headers or separators).
-    const encodeText = stripOmittedPunctuation(word, omittedPunctSet);
+    const encodeText = stripOmittedPunctuation(
+      word,
+      omittedPunctSet,
+      omittedPunctModes,
+    );
     pushToken({
       kind: "word",
       text: word,
@@ -536,6 +548,27 @@ export function compileUnitTimeline(
   const tokens: TimelineToken[] = [];
   const wordTokenIndices: number[] = [];
 
+  // Pre-encode tokens so empty-character omitted word tokens do not emit extra
+  // word gaps or cause a preceding word to emit a trailing gap at the end of a unit.
+  const preEncoded = rawTokens.map((raw) =>
+    encodeTextToCharacters(
+      raw.encodeText ?? raw.text,
+      0,
+      extraWordSpaceDits,
+      raw.allowProsigns === true,
+    ),
+  );
+  let lastNonEmptyIndex = -1;
+  for (let i = rawTokens.length - 1; i >= 0; i--) {
+    const raw = rawTokens[i];
+    const enc = preEncoded[i];
+    if (!raw || !enc) continue;
+    if (enc.characters.length > 0 || raw.kind !== "word") {
+      lastNonEmptyIndex = i;
+      break;
+    }
+  }
+
   for (let i = 0; i < rawTokens.length; i++) {
     const raw = rawTokens[i];
     if (!raw) {
@@ -576,10 +609,15 @@ export function compileUnitTimeline(
     const endSpaceDits = startSpaceDits + tokenSpaceDits;
     const endWordSpaces = startWordSpaces + tokenWordSpaces;
 
-    const isFinalToken = i === rawTokens.length - 1;
-    const trailingGapDits = isFinalToken
-      ? 0
-      : INTER_WORD_GAP_DITS + extraWordSpaceDits + raw.trailingPauseDits;
+    const isOmittedEmptyWord = raw.kind === "word" && characters.length === 0;
+    const isFinalNonEmpty = lastNonEmptyIndex >= 0 && i >= lastNonEmptyIndex;
+    const emitWordGap = !isFinalNonEmpty && !isOmittedEmptyWord;
+    const wordGapDits = emitWordGap
+      ? INTER_WORD_GAP_DITS + extraWordSpaceDits
+      : 0;
+    const trailingPauseDits =
+      i === rawTokens.length - 1 ? 0 : raw.trailingPauseDits;
+    const trailingGapDits = wordGapDits + trailingPauseDits;
     const nextStartDit = endDit + trailingGapDits;
 
     tokens.push({
@@ -614,7 +652,7 @@ export function compileUnitTimeline(
     cursorDit = nextStartDit;
     cursorKeyedDits = endKeyedDits;
     cursorSpaceDits = endSpaceDits + trailingGapDits;
-    cursorWordSpaces = endWordSpaces + (isFinalToken ? 0 : 1);
+    cursorWordSpaces = endWordSpaces + (emitWordGap ? 1 : 0);
   }
 
   const lastToken = tokens[tokens.length - 1];

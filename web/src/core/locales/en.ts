@@ -77,7 +77,7 @@ export const EN_LOCALE: AppLocale = {
     "text-omit-punctuation-label": "Omit some punctuation",
     "omit-punct-modal-title": "Omit Punctuation",
     "omit-punct-modal-hint":
-      "Checked punctuation stays visible in the transcript but is omitted from keying. Does not apply to headers or separators.",
+      'Checked marks are not keyed. "Space" separates adjacent characters only; standalone marks collapse to one word space. Does not apply to headers or separators.',
     "omit-punct-keep-endings-btn": "Keep . , ? ! /",
     "omit-punct-omit-all-btn": "Omit All",
     "omit-punct-clear-btn": "Clear All",

@@ -1170,6 +1170,36 @@ input[type="checkbox"] {
   flex-shrink: 0;
 }
 
+.omit-punct-row {
+  justify-content: space-between;
+  gap: 8px;
+  cursor: default;
+}
+
+.omit-punct-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.omit-punct-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omit-punct-mode-select {
+  flex: 0 0 auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 0.85rem;
+}
+
 .abbrev-modal-done-btn {
   min-height: 48px;
   padding: 0 16px;

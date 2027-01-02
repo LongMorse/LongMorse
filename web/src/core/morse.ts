@@ -95,6 +95,36 @@ export const OMITTABLE_PUNCTUATION: readonly string[] = Object.freeze([
   "@",
 ]);
 
+export type OmitPunctuationMode = "delete" | "space";
+
+/**
+ * Default omission mode for each mark in `OMITTABLE_PUNCTUATION`.
+ * Word-separator marks insert a space strictly between kept characters;
+ * delete marks are removed with no space inserted.
+ */
+export const DEFAULT_OMIT_PUNCTUATION_MODES: Readonly<
+  Record<string, OmitPunctuationMode>
+> = Object.freeze({
+  ".": "delete",
+  ",": "delete",
+  "?": "delete",
+  "'": "delete",
+  '"': "delete",
+  "!": "delete",
+  "(": "delete",
+  ")": "delete",
+  "$": "delete",
+  "@": "delete",
+  "-": "space",
+  "/": "space",
+  "_": "space",
+  "&": "space",
+  ":": "space",
+  ";": "space",
+  "=": "space",
+  "+": "space",
+});
+
 const PUNCTUATION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   "\u2013": "-", // en dash
   "\u2014": "-", // em dash
@@ -105,22 +135,56 @@ const PUNCTUATION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
+ * Resolves the effective omission mode (`"delete"` or `"space"`) for a canonical mark.
+ */
+export function resolveOmitPunctuationMode(
+  ch: string,
+  modes?: Readonly<Record<string, OmitPunctuationMode>>,
+): OmitPunctuationMode {
+  if (modes && Object.hasOwn(modes, ch)) {
+    const m = modes[ch];
+    if (m === "delete" || m === "space") {
+      return m;
+    }
+  }
+  return DEFAULT_OMIT_PUNCTUATION_MODES[ch] ?? "delete";
+}
+
+/**
  * Removes any character in `omitted` (including typographic dash/quote aliases)
- * from `text` for keying-only encoding.
+ * from `text` for keying-only encoding. Marks in `"space"` mode become a single
+ * space only strictly between two kept characters; consecutive spaces collapse
+ * and leading/trailing spaces are trimmed.
  */
 export function stripOmittedPunctuation(
   text: string,
   omitted: ReadonlySet<string>,
+  modes?: Readonly<Record<string, OmitPunctuationMode>>,
 ): string {
   if (omitted.size === 0 || text.length === 0) {
     return text;
   }
   let out = "";
+  let pendingSpace = false;
   for (const ch of text) {
     const canonical = PUNCTUATION_ALIASES[ch] ?? ch;
-    if (!omitted.has(canonical)) {
-      out += ch;
+    if (omitted.has(canonical)) {
+      if (resolveOmitPunctuationMode(canonical, modes) === "space" && out.length > 0) {
+        pendingSpace = true;
+      }
+      continue;
     }
+    if (/\s/.test(ch)) {
+      if (out.length > 0) {
+        pendingSpace = true;
+      }
+      continue;
+    }
+    if (pendingSpace) {
+      out += " ";
+      pendingSpace = false;
+    }
+    out += ch;
   }
   return out;
 }

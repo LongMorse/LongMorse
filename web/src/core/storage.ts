@@ -3,6 +3,11 @@ import {
   normalizePrimaryLanguage,
   resolveUiLocale,
 } from "./i18n.js";
+import {
+  DEFAULT_OMIT_PUNCTUATION_MODES,
+  OMITTABLE_PUNCTUATION,
+  type OmitPunctuationMode,
+} from "./morse.js";
 import { PresentationSettingState } from "./timeline.js";
 import type {
   AudioBackend,
@@ -122,8 +127,38 @@ export function createDefaultSyncedSettings(): SyncedSettings {
     cwAbbreviationsByLanguage: {},
     omitPunctuationEnabled: false,
     omittedPunctuation: [],
+    omittedPunctuationModes: {},
     pluginSettings: {},
   };
+}
+
+const OMITTABLE_PUNCT_SET = new Set(OMITTABLE_PUNCTUATION);
+
+/**
+ * Normalizes untrusted `omittedPunctuationModes` input using `Object.hasOwn`
+ * against `OMITTABLE_PUNCTUATION`, keeping only valid non-default overrides.
+ */
+export function normalizeOmittedPunctuationModes(
+  raw: unknown,
+): Record<string, OmitPunctuationMode> {
+  const out: Record<string, OmitPunctuationMode> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return out;
+  }
+  const rec = raw as Record<string, unknown>;
+  for (const ch of OMITTABLE_PUNCTUATION) {
+    if (!OMITTABLE_PUNCT_SET.has(ch) || !Object.hasOwn(rec, ch)) {
+      continue;
+    }
+    const mode = rec[ch];
+    if (mode !== "delete" && mode !== "space") {
+      continue;
+    }
+    if (mode !== DEFAULT_OMIT_PUNCTUATION_MODES[ch]) {
+      out[ch] = mode;
+    }
+  }
+  return out;
 }
 
 export function createDefaultListeningThread(

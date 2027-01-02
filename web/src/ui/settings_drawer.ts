@@ -14,9 +14,12 @@ import {
 } from "../core/i18n.js";
 import {
   computeEffectiveRampSec,
+  DEFAULT_OMIT_PUNCTUATION_MODES,
   OMITTABLE_PUNCTUATION,
+  resolveOmitPunctuationMode,
   validateParagraphSeparator,
   validatePoetryLineSeparator,
+  type OmitPunctuationMode,
   type SeparatorValidation,
 } from "../core/morse.js";
 import { parseClampedSteppedNumber } from "../core/storage.js";
@@ -620,7 +623,11 @@ export class SettingsDrawerController {
   private currentLocale: AppLocale = getLocale("en");
   private modalBoxes: Array<{ id: string; checkbox: HTMLInputElement }> = [];
   private modalLang = "en";
-  private omitPunctBoxes: Array<{ ch: string; checkbox: HTMLInputElement }> = [];
+  private omitPunctBoxes: Array<{
+    ch: string;
+    checkbox: HTMLInputElement;
+    select: HTMLSelectElement;
+  }> = [];
   private selectedAbbrevLang: string | null = null;
   private lastContextAbbrevLang: string | null = null;
 
@@ -2029,13 +2036,21 @@ export class SettingsDrawerController {
     const uiLang = this.getUiLanguage(st);
     const isEs = uiLang.startsWith("es");
     const omittedSet = new Set(st.synced.omittedPunctuation ?? []);
+    const modes = st.synced.omittedPunctuationModes;
     const doc = this.el.omitPunctList.ownerDocument;
     const items: HTMLElement[] = [];
-    const boxes: Array<{ ch: string; checkbox: HTMLInputElement }> = [];
+    const boxes: Array<{
+      ch: string;
+      checkbox: HTMLInputElement;
+      select: HTMLSelectElement;
+    }> = [];
 
     for (const ch of OMITTABLE_PUNCTUATION) {
+      const row = doc.createElement("div");
+      row.className = "abbrev-modal-item omit-punct-row";
+
       const label = doc.createElement("label");
-      label.className = "abbrev-modal-item";
+      label.className = "omit-punct-label";
       const checkbox = doc.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = omittedSet.has(ch);
@@ -2043,10 +2058,34 @@ export class SettingsDrawerController {
         this.updateOmitPunctModalCount(),
       );
       const span = doc.createElement("span");
-      span.textContent = `${ch}  ${getPunctuationLabel(ch, isEs)}`;
+      span.className = "omit-punct-text";
+      const punctName = getPunctuationLabel(ch, isEs);
+      span.textContent = `${ch}  ${punctName}`;
       label.append(checkbox, span);
-      items.push(label);
-      boxes.push({ ch, checkbox });
+
+      const select = doc.createElement("select");
+      select.className = "omit-punct-mode-select";
+      select.setAttribute(
+        "aria-label",
+        isEs
+          ? `Modo al omitir ${punctName}`
+          : `Omission mode for ${punctName}`,
+      );
+      const initialMode = resolveOmitPunctuationMode(ch, modes);
+      const optDelete = doc.createElement("option");
+      optDelete.value = "delete";
+      optDelete.textContent = isEs ? "Eliminar" : "Delete";
+      optDelete.selected = initialMode === "delete";
+      const optSpace = doc.createElement("option");
+      optSpace.value = "space";
+      optSpace.textContent = isEs ? "Espacio" : "Space";
+      optSpace.selected = initialMode === "space";
+      select.append(optDelete, optSpace);
+      select.disabled = !checkbox.checked;
+
+      row.append(label, select);
+      items.push(row);
+      boxes.push({ ch, checkbox, select });
     }
 
     this.omitPunctBoxes = boxes;
@@ -2060,13 +2099,15 @@ export class SettingsDrawerController {
   }
 
   private updateOmitPunctModalCount(): void {
-    if (!this.el.omitPunctModalCount) return;
     const total = this.omitPunctBoxes.length;
     let omitted = 0;
     for (const box of this.omitPunctBoxes) {
+      box.select.disabled = !box.checkbox.checked;
       if (box.checkbox.checked) omitted += 1;
     }
-    this.el.omitPunctModalCount.textContent = `${omitted}/${total}`;
+    if (this.el.omitPunctModalCount) {
+      this.el.omitPunctModalCount.textContent = `${omitted}/${total}`;
+    }
   }
 
   private dismissOmitPunctModal(): void {
@@ -2083,8 +2124,21 @@ export class SettingsDrawerController {
     const nextOmitted = this.omitPunctBoxes
       .filter((b) => b.checkbox.checked)
       .map((b) => b.ch);
+    const nextModes: Record<string, OmitPunctuationMode> = {};
+    for (const b of this.omitPunctBoxes) {
+      const val = b.select.value;
+      if (val !== "delete" && val !== "space") {
+        continue;
+      }
+      if (val !== DEFAULT_OMIT_PUNCTUATION_MODES[b.ch]) {
+        nextModes[b.ch] = val;
+      }
+    }
     this.dismissOmitPunctModal();
-    this.cb.onSyncedChange({ omittedPunctuation: nextOmitted });
+    this.cb.onSyncedChange({
+      omittedPunctuation: nextOmitted,
+      omittedPunctuationModes: nextModes,
+    });
     this.omitPunctConfigureBtn.focus();
   }
 

@@ -63,6 +63,7 @@ import {
   createDefaultSyncedSettings,
   createDefaultThreadPrefs,
   encodeContentVariantQuery,
+  normalizeOmittedPunctuationModes,
   reconcileThreadPluginSettings,
   resolvePresentationStates,
 } from "../core/storage.js";
@@ -1573,7 +1574,12 @@ export class LongMorseApp {
         const res = await this.http.putSyncedSettings(plan.uploadSettings);
         this.syncedSettingsRec = {
           key: "current",
-          settings: res.settings,
+          settings: {
+            ...res.settings,
+            omittedPunctuationModes: normalizeOmittedPunctuationModes(
+              res.settings.omittedPunctuationModes,
+            ),
+          },
           lastSyncedRevision: res.revision,
           dirty: false,
         };
@@ -1581,7 +1587,12 @@ export class LongMorseApp {
       } else if (plan.adoptServerSettings) {
         this.syncedSettingsRec = {
           key: "current",
-          settings: plan.adoptServerSettings.settings,
+          settings: {
+            ...plan.adoptServerSettings.settings,
+            omittedPunctuationModes: normalizeOmittedPunctuationModes(
+              plan.adoptServerSettings.settings.omittedPunctuationModes,
+            ),
+          },
           lastSyncedRevision: plan.adoptServerSettings.revision,
           dirty: false,
         };
@@ -1643,7 +1654,12 @@ export class LongMorseApp {
           const res = await this.http.putSyncedSettings(op.payload);
           this.syncedSettingsRec = {
             key: "current",
-            settings: res.settings,
+            settings: {
+              ...res.settings,
+              omittedPunctuationModes: normalizeOmittedPunctuationModes(
+                res.settings.omittedPunctuationModes,
+              ),
+            },
             lastSyncedRevision: res.revision,
             dirty: false,
           };
@@ -1974,6 +1990,9 @@ export class LongMorseApp {
         ? {
             omitPunctuation:
               this.syncedSettingsRec.settings.omittedPunctuation ?? [],
+            omitPunctuationModes: normalizeOmittedPunctuationModes(
+              this.syncedSettingsRec.settings.omittedPunctuationModes,
+            ),
           }
         : {}),
       presentationStates,
@@ -4340,6 +4359,9 @@ export class LongMorseApp {
           ? {
               omitPunctuation:
                 this.syncedSettingsRec.settings.omittedPunctuation ?? [],
+              omitPunctuationModes: normalizeOmittedPunctuationModes(
+                this.syncedSettingsRec.settings.omittedPunctuationModes,
+              ),
             }
           : {}),
         presentationStates,

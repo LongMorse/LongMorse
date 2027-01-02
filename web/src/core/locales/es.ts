@@ -78,7 +78,7 @@ export const ES_LOCALE: AppLocale = {
     "text-omit-punctuation-label": "Omitir parte de la puntuación",
     "omit-punct-modal-title": "Omitir puntuación",
     "omit-punct-modal-hint":
-      "La puntuación marcada sigue visible en la transcripción pero no se transmite en Morse. No se aplica a encabezados ni separadores.",
+      'Los signos marcados no se transmiten. "Espacio" solo separa caracteres adyacentes; los signos aislados se reducen a un espacio. No se aplica a encabezados ni separadores.',
     "omit-punct-keep-endings-btn": "Conservar . , ? ! /",
     "omit-punct-omit-all-btn": "Omitir todo",
     "omit-punct-clear-btn": "Limpiar",

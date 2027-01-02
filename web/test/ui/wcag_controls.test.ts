@@ -1198,3 +1198,140 @@ test("Issue #38: Text Display select switches after/before/never and hides inapp
   selectOption(select, "after");
   assert.deepEqual(threadPatches.at(-1), { hideText: false, exposeWordBeforePlaying: false });
 });
+
+test("Issue #57: Omit Punctuation modal renders mode selects, syncs bulk buttons, prunes defaults, and localizes to Spanish", () => {
+  const { document } = loadShellDom();
+  const syncedChanges: Array<Partial<ReturnType<typeof createDefaultSyncedSettings>>> = [];
+  const ctrl = new SettingsDrawerController(
+    {
+      drawer: document.getElementById("settings-drawer") as HTMLElement,
+      backdrop: document.getElementById("settings-backdrop") as HTMLElement,
+      closeBtn: document.getElementById("settings-close-btn") as HTMLButtonElement,
+      resetBtn: document.getElementById("settings-reset-btn") as HTMLButtonElement,
+      tabButtons: Array.from(document.querySelectorAll<HTMLButtonElement>("[data-settings-tab]")),
+      panels: {
+        cw: document.getElementById("settings-panel-cw") as HTMLElement,
+        text: document.getElementById("settings-panel-text") as HTMLElement,
+        src: document.getElementById("settings-panel-src") as HTMLElement,
+        style: document.getElementById("settings-panel-style") as HTMLElement,
+        sys: document.getElementById("settings-panel-sys") as HTMLElement,
+      },
+      abbrevBackdrop: document.getElementById("cw-abbreviations-backdrop") as HTMLElement,
+      abbrevModal: document.getElementById("cw-abbreviations-modal") as HTMLElement,
+      abbrevModalTitle: document.getElementById("cw-abbreviations-modal-title") as HTMLElement,
+      abbrevModalCount: document.getElementById("cw-abbreviations-modal-count") as HTMLElement,
+      abbrevModalHint: document.getElementById("cw-abbreviations-modal-hint") as HTMLElement,
+      abbrevSelectAllBtn: document.getElementById("cw-abbreviations-select-all-btn") as HTMLButtonElement,
+      abbrevSelectNoneBtn: document.getElementById("cw-abbreviations-select-none-btn") as HTMLButtonElement,
+      abbrevList: document.getElementById("cw-abbreviations-list") as HTMLElement,
+      abbrevDoneBtn: document.getElementById("cw-abbreviations-done-btn") as HTMLButtonElement,
+      omitPunctBackdrop: document.getElementById("omit-punctuation-backdrop") as HTMLElement,
+      omitPunctModal: document.getElementById("omit-punctuation-modal") as HTMLElement,
+      omitPunctModalTitle: document.getElementById("omit-punctuation-modal-title") as HTMLElement,
+      omitPunctModalCount: document.getElementById("omit-punctuation-modal-count") as HTMLElement,
+      omitPunctModalHint: document.getElementById("omit-punctuation-modal-hint") as HTMLElement,
+      omitPunctKeepEndingsBtn: document.getElementById("omit-punctuation-keep-endings-btn") as HTMLButtonElement,
+      omitPunctSelectAllBtn: document.getElementById("omit-punctuation-select-all-btn") as HTMLButtonElement,
+      omitPunctSelectNoneBtn: document.getElementById("omit-punctuation-select-none-btn") as HTMLButtonElement,
+      omitPunctList: document.getElementById("omit-punctuation-list") as HTMLElement,
+      omitPunctDoneBtn: document.getElementById("omit-punctuation-done-btn") as HTMLButtonElement,
+    },
+    {
+      onDeviceChange: () => {},
+      onSyncedChange: (patch) => syncedChanges.push(patch),
+      onThreadChange: () => {},
+      onThreadPluginSettingChange: () => {},
+      onGlobalPluginSettingChange: () => {},
+      onClearRemoteContent: () => {},
+      onClearLocalImports: () => {},
+      onResetAllLocalData: () => {},
+      onReloadApp: () => {},
+      onExportDiagnostics: () => {},
+      onResetDefaults: () => {},
+    },
+  );
+
+  const synced = {
+    ...createDefaultSyncedSettings(),
+    omitPunctuationEnabled: true,
+    omittedPunctuation: ["-"],
+  };
+  ctrl.open({
+    device: createDefaultDeviceSettings(),
+    synced,
+    thread: null,
+    activePlugin: null,
+    swStatusLabel: "Ready",
+  });
+  ctrl.selectTab("text");
+  (document.getElementById("set-omit-punct-configure") as HTMLButtonElement).click();
+
+  const rows = Array.from(document.querySelectorAll<HTMLDivElement>(".omit-punct-row"));
+  assert.equal(rows.length, 18);
+  const findRow = (prefix: string) =>
+    rows.find((r) => (r.querySelector(".omit-punct-text")?.textContent ?? "").startsWith(prefix))!;
+
+  const hyphenSelect = findRow("- ").querySelector("select") as HTMLSelectElement;
+  const colonSelect = findRow(": ").querySelector("select") as HTMLSelectElement;
+  const commaSelect = findRow(", ").querySelector("select") as HTMLSelectElement;
+  assert.equal(hyphenSelect.value, "space");
+  assert.equal(hyphenSelect.disabled, false);
+  assert.equal(colonSelect.value, "space");
+  assert.equal(colonSelect.disabled, true);
+  assert.equal(commaSelect.value, "delete");
+  assert.equal(commaSelect.disabled, true);
+
+  // Bulk buttons update select.disabled without firing change events.
+  (document.getElementById("omit-punctuation-select-all-btn") as HTMLButtonElement).click();
+  assert.equal(colonSelect.disabled, false);
+  (document.getElementById("omit-punctuation-select-none-btn") as HTMLButtonElement).click();
+  assert.equal(hyphenSelect.disabled, true);
+  (document.getElementById("omit-punctuation-keep-endings-btn") as HTMLButtonElement).click();
+  assert.equal(commaSelect.disabled, true);
+  assert.equal(colonSelect.disabled, false);
+
+  // Override ':' to delete and save.
+  for (const opt of Array.from(colonSelect.options)) {
+    if (opt.value !== "delete") opt.selected = false;
+  }
+  Array.from(colonSelect.options).find((opt) => opt.value === "delete")!.selected = true;
+  (document.getElementById("omit-punctuation-done-btn") as HTMLButtonElement).click();
+  assert.deepEqual(syncedChanges.at(-1)?.omittedPunctuationModes, { ":": "delete" });
+
+  // Reopen in Spanish, verify labels, revert ':' to default 'space', and verify key is pruned.
+  ctrl.open({
+    device: createDefaultDeviceSettings(),
+    synced: {
+      ...synced,
+      omittedPunctuation: [":"],
+      omittedPunctuationModes: { ":": "delete" },
+    },
+    thread: createDefaultListeningThread({
+      id: "t-es",
+      name: "ES",
+      pluginId: "demo",
+      workId: "w",
+      workTitle: "W",
+      pluginRef: "u1",
+      unitId: "u1",
+      language: "es",
+    }),
+    activePlugin: null,
+    swStatusLabel: "Listo",
+  });
+  ctrl.selectTab("text");
+  (document.getElementById("set-omit-punct-configure") as HTMLButtonElement).click();
+  const esRows = Array.from(document.querySelectorAll<HTMLDivElement>(".omit-punct-row"));
+  const esColon = esRows
+    .find((r) => (r.querySelector(".omit-punct-text")?.textContent ?? "").startsWith(": "))!
+    .querySelector("select") as HTMLSelectElement;
+  assert.equal(esColon.options[0]?.textContent, "Eliminar");
+  assert.equal(esColon.options[1]?.textContent, "Espacio");
+  assert.equal(esColon.value, "delete");
+  for (const opt of Array.from(esColon.options)) {
+    if (opt.value !== "space") opt.selected = false;
+  }
+  Array.from(esColon.options).find((opt) => opt.value === "space")!.selected = true;
+  (document.getElementById("omit-punctuation-done-btn") as HTMLButtonElement).click();
+  assert.deepEqual(syncedChanges.at(-1)?.omittedPunctuationModes, {});
+});

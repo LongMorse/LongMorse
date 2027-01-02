@@ -488,6 +488,7 @@ export interface SyncedSettings {
   cwAbbreviationsByLanguage: Record<string, LanguageCwAbbreviationSettings>;
   omitPunctuationEnabled: boolean;
   omittedPunctuation: string[];
+  omittedPunctuationModes?: Record<string, "delete" | "space">;
   pluginSettings: Record<string, Record<string, SettingScalar>>;
 }
 
